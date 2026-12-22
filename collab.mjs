@@ -18,7 +18,7 @@ For the lead of a run:
   node collab.mjs status [<run>]
 
 To start one from an open chat (the slash command does this):
-  node collab.mjs start --brief <file> [--reviewers 1|2] [--goal pr|plan] [--lead claude|codex]
+  node collab.mjs start --brief <file> [--reviewers 1|2] [--goal pr|current-branch|plan] [--lead claude|codex]
 
 To add or remove the slash command, like the switch in the panel:
   node collab.mjs setup [--remove]`

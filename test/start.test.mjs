@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import { join } from 'node:path'
-import { fakeOrca, folderWith, newFolder, newProject, write } from './helpers.mjs'
+import { fakeOrca, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
 import { seePrompts, startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
 
@@ -105,6 +105,18 @@ describe('starting a run', { concurrency: 4 }, () => {
     assert.match(orca.launched.at(-1).prompt, /This is planning only/)
   })
 
+  test('work on this branch needs a branch, and remembers which one', async () => {
+    const orca = fakeOrca()
+    const workspace = newProject()
+    git(workspace, 'switch', '-q', '--detach')
+    await assert.rejects(startRun(request({ goal: 'current-branch', workspace }), { orca }), /isn't on a branch right now, so there's none to stay on/)
+    assert.equal(orca.launched.length, 0)
+    await startRun(request({ goal: 'pr', workspace }), { orca })
+    git(workspace, 'switch', '-qc', 'feature')
+    const { id, goal } = await startRun(request({ goal: 'current-branch', workspace }), { orca })
+    assert.deepEqual([goal, loadRun(id).goal, loadRun(id).start.branch], ['current-branch', 'current-branch', 'feature'])
+  })
+
   test('the preview is what the agents get, apart from the request and the run name', async () => {
     const orca = fakeOrca()
     const choices = request({ reviewers: 2, goal: 'pr', workspace: newProject() })
@@ -130,7 +142,7 @@ describe('starting a run', { concurrency: 4 }, () => {
     await fails({ task: '  \n' }, /Write what you want done/)
     await fails({ lead: 'gemini' }, /claude or codex/)
     await fails({ reviewers: 3 }, /1 or 2 reviewers/)
-    await fails({ goal: 'merge' }, /pr or plan/)
+    await fails({ goal: 'merge' }, /pr, current-branch or plan/)
     orca.installed = ['claude']
     await fails({}, /can't find Codex/)
     assert.equal(orca.launched.length, 0)

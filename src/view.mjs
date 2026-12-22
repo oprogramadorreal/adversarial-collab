@@ -1,7 +1,7 @@
 // What the panel says about a run. It's told what Orca and Git know, and calls neither.
 import { isDone } from './delivery.mjs'
 import { AGENTS } from './orca.mjs'
-import { commitsOf, pullRequestsOf } from './store.mjs'
+import { branchesOf, commitsOf, pullRequestsOf } from './store.mjs'
 
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
 const STILL_OPENING_MS = 5 * 60_000
@@ -39,7 +39,7 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     pullRequests: linksOf(run),
     plan: approvedRound(run)?.plan ?? null,
     // What to put back in the form when it has to be started again.
-    retry: status === 'failed' ? { task: run.task, reviewers: String(run.reviewers.length), goal: run.goal === 'plan' ? 'plan' : 'pr' } : null
+    retry: status === 'failed' ? { task: run.task, reviewers: String(run.reviewers.length), goal: run.goal === 'branch' ? 'pr' : run.goal } : null
   }
 }
 
@@ -115,6 +115,7 @@ function noticeFor(run, status, isStuck, tips) {
       text: `${where && `They're in ${where}. `}The approval was for ${shortTarget(run, round)}. Ask the lead to run the review again.`
     }
   }
+  const ending = { plan: '', 'current-branch': ` The work is on ${branchesOf(commitsOf(run, round))}.` }[run.goal] ?? ' Nothing was merged.'
   const by = run.reviewers.length === 2 ? 'both reviewers' : 'the reviewer'
-  return { tone: 'success', title: 'Approved', text: `By ${by}, on ${shortTarget(run, round)}.${run.goal === 'plan' ? '' : ' Nothing was merged.'}` }
+  return { tone: 'success', title: 'Approved', text: `By ${by}, on ${shortTarget(run, round)}.${ending}` }
 }

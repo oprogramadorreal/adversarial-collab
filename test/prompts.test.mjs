@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fakeOrca, folderWith, newFolder, newProject, write } from './helpers.mjs'
+import { fakeOrca, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
 import { fill, originalPrompt } from '../src/prompts.mjs'
 import { changePrompt, seePrompts, startRun, titleOf } from '../src/start.mjs'
 
@@ -47,6 +47,36 @@ test('every combination gives clean prompts for the right agents', async () => {
         }))
       }
     }
+  }
+})
+
+test('work on this branch gives clean prompts that never ask for a new branch or pull request', async () => {
+  const branch = (project) => (git(project, 'switch', '-qc', 'my-branch'), project)
+  const places = {
+    remote: branch(newProject()),
+    local: branch(newProject({ remote: false })),
+    several: folderWith({ api: newProject(), site: newProject({ remote: false }) }),
+    folder: newFolder('plain')
+  }
+  for (const [lead, reviewers] of [['claude', 1], ['codex', 2]]) {
+    await Promise.all(Object.entries(places).map(async ([place, workspace]) => {
+      const name = `${lead} ${reviewers} ${place}`
+      const made = await prompts({ lead, reviewers, goal: 'current-branch', workspace })
+      for (const text of [made.lead, ...made.reviewers]) {
+        assert.doesNotMatch(text.replace('{{answer}}', ''), /\{\{|\}\}|undefined|null/, name)
+        assert.doesNotMatch(text, /\n{4,}|[ \t]\n/, `${name}: no leftover gaps`)
+        assert.doesNotMatch(text, /[Cc]reate a branch|open a draft PR|mark the PR ready/, name)
+        assert.equal(/on the branch we're on, my-branch[.,]/.test(text), ['remote', 'local'].includes(place), name)
+        assert.equal(/the branch (it's|that each one is) on now/.test(text), place === 'several', name)
+      }
+      assert.equal(made.lead.match(/^[1-6]\. /gm).join(''), '1. 2. 3. 4. 5. 6. ', `${name}: every step once`)
+      const stays = place !== 'folder'
+      assert.equal(/If the branch has an open PR, keep it up to date\. If it has none, don't open one\./.test(made.lead), stays, name)
+      assert.equal(/Never rebase, amend or force-push/.test(made.lead) && /Leave it as a draft or ready, as it is, and don't merge it/.test(made.lead), stays, name)
+      assert.equal(/what was on (the|a) branch before is only context/.test(made.reviewers[0]), stays, name)
+      assert.match(made.reviewers[0], /switch branches, commit or push\..*git status/, name)
+      assert.equal(/isn't a Git repository yet/.test(made.lead), !stays, `${name}: without a repository there's no branch yet`)
+    }))
   }
 })
 
@@ -130,6 +160,28 @@ test('a file changed by hand is checked too, before any chat opens', async () =>
   assert.match(reviewer.problem, /needs \{\{task\}\}/)
   assert.deepEqual([reviewer.text, reviewer.results], ['Hello', []], 'it can still be repaired in the panel')
   changePrompt('reviewer', reviewer.original)
+})
+
+test('a text from before there was work on this branch still works for everything else', async () => {
+  const old = `{{task}} {{ask}} {{review}} ${['plan', 'pull_request', 'only_branch'].map((name) => `{{#if ${name}}}{{rules}}{{/if}}`).join('')}`
+  assert.throws(() => changePrompt('lead', old), /needs \{\{rules\}\} in every case/, 'a new text has to work for that too')
+  changePrompt('lead', LEAD)
+  write(join(homedir(), '.adversarial-collab', 'prompts'), 'lead.md', old)
+  const options = { lead: 'claude', reviewers: 1, workspace: newProject(), task: 'Fix it' }
+  assert.match((await prompts({ ...options, goal: 'pr' })).lead, /^Fix it .*You make every change/)
+  assert.match((await prompts({ ...options, goal: 'plan' })).lead, /^Fix it .*This is planning only/)
+
+  const orca = fakeOrca()
+  const problem = /your own text for the lead when the work stays on this branch\. The text needs \{\{rules\}\} in every case\..*Edit the prompt in the panel/
+  await assert.rejects(startRun({ ...options, goal: 'current-branch' }, { orca }), problem)
+  assert.equal(orca.launched.length, 0)
+  assert.match((await seePrompts({ ...options, goal: 'current-branch' }))[0].problem, problem)
+  assert.equal((await seePrompts({ ...options, goal: 'pr' }))[0].problem, '')
+
+  // One that has them in every case needs no change to say it.
+  changePrompt('lead', LEAD)
+  assert.match((await prompts({ ...options, goal: 'current-branch' })).lead, /I want this work on the branch we're on, main\. Don't create another branch/)
+  changePrompt('lead', originalPrompt('lead'))
 })
 
 test('a long task and a long text of your own still reach the agents', async () => {

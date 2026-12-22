@@ -6,7 +6,7 @@ import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS }
 import { changedRepos, commitToReview, remotesOf, reposIn } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { commitsOf, keepText, loadRun, pullRequestsOf, shortId, updateRun } from './store.mjs'
+import { branchesOf, commitsOf, keepText, loadRun, pullRequestsOf, shortId, updateRun } from './store.mjs'
 import { readText, shortList } from './text.mjs'
 
 /**
@@ -111,12 +111,13 @@ async function targetIn(run, repos) {
   for (const repo of repos) {
     const workspace = join(run.workspace, repo)
     const start = startOf(run, repo)
-    const goal = repo && !(await remotesOf(workspace)).length ? 'branch' : run.goal
+    const hasRemote = (await remotesOf(workspace)).length > 0
+    const goal = run.goal === 'pr' && repo && !hasRemote ? 'branch' : run.goal
     const { id, base, branch, changes, pullRequest } = await commitToReview({ workspace, goal, start, pullRequest: known[repo] }).catch((error) => {
       if (repo && error instanceof Problem) throw new Problem(`In ${repo}: ${error.message}`, error)
       throw error
     })
-    target.commits.push({ repo, id, branch, base, isPushed: goal === 'pr' })
+    target.commits.push({ repo, id, branch, base, isPushed: goal === 'pr' || (goal === 'current-branch' && hasRemote) })
     target.changes.push(...Object.keys(changes).map((path) => (repo ? `${repo}/${path}` : path)))
     target.pullRequests[repo] = pullRequest
   }
@@ -187,7 +188,7 @@ function requestText(run, round, { mark }, target, leftOut) {
     for (const { repo, id, branch, base } of target.commits) {
       const folder = join(run.workspace, repo).replaceAll('\\', '/')
       if (repo) lines.push(`Repository: ${folder}`)
-      lines.push(`Commit: ${id}`, `Branch: ${branch}`, `Everything it changes: git ${repo ? `-C "${folder}" ` : ''}diff ${base} ${id}`)
+      lines.push(`Commit: ${id}`, `Branch: ${branch}`, `Everything it changes${run.goal === 'current-branch' ? ' since the task started' : ''}: git ${repo ? `-C "${folder}" ` : ''}diff ${base} ${id}`)
       if (repo) lines.push('')
     }
     if (target.changes.length) lines.push(`Not part of it, the user's own uncommitted files from before: ${shortList(target.changes)}`)
@@ -285,10 +286,21 @@ function nextStep(run, round) {
   // Written now, so it's what was approved even if somebody edited the file.
   if (run.goal === 'plan') return `Next: show the user this approved text word for word: ${keepText(run.id, `plan-${round.number}.md`, round.plan)}`
   const commits = commitsOf(run, round)
+  if (run.goal === 'current-branch') return nextOnThisBranch(commits, pullRequestsOf(run))
   const [pushed, ...others] = commits.filter(({ isPushed }) => isPushed)
   if (!pushed) return `Next: tell the user ${commits.length > 1 ? "the branches are ready. Don't merge them." : "the branch is ready. Don't merge it."}`
   if (others.length) return "Next: for each PR, confirm that its latest commit is still the one above and that the checks pass. Then mark it ready. Don't merge any of them."
   return `Next: confirm that the PR's latest commit is still ${pushed.id} and that the checks pass. Then mark the PR ready. Don't merge it.`
+}
+
+/** The branch is the result. A pull request that it already had stays as the user left it. */
+function nextOnThisBranch(commits, pullRequests) {
+  const tell = `tell the user that the work is on ${branchesOf(commits)}.`
+  const [first, ...others] = commits.filter(({ repo }) => pullRequests[repo])
+  if (!first) return `Next: ${tell} Don't open a PR.`
+  if (!others.length) return `Next: confirm that the latest commit of ${pullRequests[first.repo]} is still ${first.id} and that the checks pass. Then ${tell} Leave the PR as a draft or ready, as it is, and don't merge it.`
+  const links = [first, ...others].map(({ repo }) => pullRequests[repo]).join(', ')
+  return `Next: for each PR (${links}), confirm that its latest commit is still the one above and that the checks pass. Then ${tell} Leave the PRs as drafts or ready, as they are, and don't merge them.`
 }
 
 const whenOver = (run) =>

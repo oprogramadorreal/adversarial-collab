@@ -385,12 +385,23 @@ function Form({ last }: { last: View | null }) {
       {missing.map((agent) => (
         <Text key={agent} muted size="xs">{`Orca can't list the models of ${NAMES[agent]}: ${read(noModels)[agent]}`}</Text>
       ))}
-      <Select
-        label="Finish with"
-        value={goal}
-        options={[{ value: 'pr', label: 'A pull request' }, { value: 'plan', label: 'A plan only, no changes' }]}
-        onChange={(value) => choose(() => update(form, (now) => ({ ...now, goal: value })))}
-      />
+      <Stack gap="xs">
+        <Select
+          label="Finish with"
+          value={goal}
+          options={[
+            { value: 'pr', label: 'A pull request' },
+            { value: 'current-branch', label: 'Commits on this branch' },
+            { value: 'plan', label: 'A plan only, no changes' }
+          ]}
+          onChange={(value) => choose(() => update(form, (now) => ({ ...now, goal: value })))}
+        />
+        {goal === 'current-branch' ? (
+          <Text muted size="xs">
+            {`The lead commits and pushes to ${read(workspace)?.branch || 'the branch you have open'} as it works, before the review is over. If it has an open pull request, that one is updated.`}
+          </Text>
+        ) : null}
+      </Stack>
       <Row gap="sm">
         <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || read(isStarting)} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>

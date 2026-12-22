@@ -93,14 +93,14 @@ export async function reposIn(folder, levels = 3) {
   return found.flat().sort()
 }
 
-/** The commit and the uncommitted files of each of these repositories, or null for one that Git can't read. */
+/** The commit, the branch and the uncommitted files of each of these repositories, or null for one that Git can't read. */
 async function lookAtEach(folder, repos) {
   const found = {}
   // Not all at once: there can be hundreds, and a Mac only lets a program have so many open files.
   for (let i = 0; i < repos.length; i += 16) {
     await Promise.all(repos.slice(i, i + 16).map(async (repo) => {
       const project = await lookAt(join(folder, repo))
-      found[repo] = project && { head: project.head, changes: project.changes }
+      found[repo] = project && { head: project.head, branch: project.branch, changes: project.changes }
     }))
   }
   return found
@@ -170,18 +170,30 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
   const remotes = await remotesOf(workspace)
   const remote = remotes[0]?.name
   const mainBranch = await mainBranchOf(workspace, remote)
-  if (branch === mainBranch && start.head) throw new Problem(`You're on ${branch}. Move your work to its own branch first.`)
+  const isOnTheirBranch = goal === 'current-branch'
+  if (isOnTheirBranch) await refuseAnotherBranch(workspace, branch, start)
+  else if (branch === mainBranch && start.head) throw new Problem(`You're on ${branch}. Move your work to its own branch first.`)
   refuseLooseChanges(changes, start.changes)
 
   let pullRequest = null
-  if (goal === 'pr') {
+  if (goal === 'pr' || (isOnTheirBranch && remote)) {
     const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
     pullRequest = await openPullRequest(workspace, pushedAs, head, known)
   }
+  let base
+  // The branch can have a lot from before this task, and so can its pull request.
+  if (isOnTheirBranch) base = start.head ?? EMPTY_TREE
   // What counts is what the pull request changes, and only GitHub knows that for sure.
-  const base = pullRequest?.base ?? (await baseOf(workspace, remote, mainBranch, start))
-  if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
+  else base = pullRequest ? await baseOnGitHub(workspace, pullRequest, head) : await baseOf(workspace, remote, mainBranch, start)
+  if (base === head) throw new Problem(isOnTheirBranch ? `${branch} has no new commits since this task started.` : `${branch} has no commits of its own yet.`)
   return { id: head, base, branch, changes, pullRequest: pullRequest?.url ?? null }
+}
+
+/** For work on the branch that the user chose. What was already there has to stay there. */
+async function refuseAnotherBranch(workspace, branch, start) {
+  if (start.branch && branch !== start.branch) throw new Problem(`You're on ${branch}, but the user wants this task on ${start.branch}. Move your work there.`)
+  if (!start.head || (await git(workspace, 'merge-base', '--is-ancestor', start.head, 'HEAD')) !== null) return
+  throw new Problem(`${branch} no longer has the commit that this task started from, ${start.head.slice(0, 12)}. If you rewrote the branch, bring that commit back. If the user did, tell them to start a new task from here.`)
 }
 
 /** Where the branch left the main one, or the commit this run started from. */
@@ -214,7 +226,7 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
 }
 
 /**
- * The open pull request that ends in this commit, and where its work left the branch it goes into.
+ * The open pull request that ends in this commit.
  * Once a run knows its pull request, no longer seeing the repository isn't an answer.
  */
 async function openPullRequest(workspace, branch, commit, known) {
@@ -225,10 +237,15 @@ async function openPullRequest(workspace, branch, commit, known) {
     if (!open.some(({ url }) => url === known)) return null
     throw new Problem(`${known} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
   }
-  const { hostname, pathname } = new URL(pullRequest.url)
+  return pullRequest
+}
+
+/** Where the work of a pull request left the branch it goes into. */
+async function baseOnGitHub(workspace, { url, baseRefName }, commit) {
+  const { hostname, pathname } = new URL(url)
   const [, owner, repo] = pathname.split('/')
-  const compare = `repos/${owner}/${repo}/compare/${encodeURIComponent(pullRequest.baseRefName)}...${commit}`
-  return { url: pullRequest.url, base: await gitHub(workspace, false, 'api', '--hostname', hostname, compare, '--jq', '.merge_base_commit.sha') }
+  const compare = `repos/${owner}/${repo}/compare/${encodeURIComponent(baseRefName)}...${commit}`
+  return gitHub(workspace, false, 'api', '--hostname', hostname, compare, '--jq', '.merge_base_commit.sha')
 }
 
 /**
