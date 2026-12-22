@@ -1,7 +1,7 @@
 // `review`: asks every reviewer for a verdict on one exact commit or plan, and takes that verdict
 // from the reviewer's own chat, never from the lead.
 import { createHash } from 'node:crypto'
-import { collect, deliver, isWaiting, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
+import { collect, deliver, isDone, keepAnswers, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
 import { commitToReview, pullRequestOf } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
@@ -15,70 +15,66 @@ import { readText, shortList } from './text.mjs'
 export async function review(id, { plan, note = '', extraRounds = 0, waitSeconds = WAIT_SECONDS, orca = realOrca } = {}) {
   const until = Date.now() + waitSeconds * 1000
   const target = await targetOf(loadRun(id), plan)
+  const send = (run, round, save) =>
+    deliver(run, round.verdicts, (item) => (item.reminded ? reminderText(round, item) : requestText(run, round, item, target)), save, orca)
 
   let round = await updateRun(id, async (run, save) => {
     let current = run.rounds.at(-1)
     // Leaving out the note on a repeated command still means the same review.
     const isSame = current && isAbout(current, target) && (!note || note === current.note)
-    if (isSame && ['approved', 'blocked'].includes(current.result)) return current
     if (current && !current.result && !isSame) Object.assign(current, { result: 'outdated', moved: 'A newer review replaced it.' })
+    if (extraRounds && current?.result && run.rounds.length >= run.maxRounds) {
+      run.maxRounds = run.rounds.length + extraRounds
+      if (run.status === 'needs-human') run.status = 'running'
+    }
+    if (isSame && ['approved', 'blocked'].includes(current.result)) return current
     if (!current || current.result) {
       if (run.rounds.length >= run.maxRounds) {
-        if (!extraRounds) throw new Problem(`NEEDS HUMAN: all ${run.maxRounds} rounds are used.\n${whenOver(run)}`)
-        run.maxRounds = run.rounds.length + extraRounds
+        if (current.result !== 'approved') run.status = 'needs-human'
+        save()
+        throw new Problem(`NEEDS HUMAN: all ${run.maxRounds} rounds are used.\n${whenOver(run)}`)
       }
       current = newRound(run, target, note)
       run.rounds.push(current)
       run.status = 'running'
       save()
     }
-    await deliver(run, current.verdicts, ({ mark }) => requestText(run, current, mark, target), save, orca)
+    await send(run, current, save)
     return current
   })
   if (round.result) return roundText(loadRun(id), round, { isRepeat: true })
 
   const isAnswer = (text, { mark }) => verdictIn(text, mark, round.target) !== null
-  const wait = (items) => collect(loadRun(id), items, { until, orca, isAnswer })
-  const verdictOf = ({ reply, isSure }, { mark }) => (isSure ? verdictIn(reply, mark, round.target) : null)
-  let answers = await wait(round.verdicts)
-  const unclear = Object.keys(answers).filter((letter) => {
-    const { reply, cut } = answers[letter]
-    const item = round.verdicts[letter]
-    return reply && !cut && !item.reminded && !verdictOf(answers[letter], item)
-  })
-  if (unclear.length) {
-    round = await askForVerdictAgain(id, round, answers, unclear, orca)
+  for (;;) {
+    const answers = await collect(loadRun(id), round.verdicts, { until, orca, isAnswer })
+    round = await updateRun(id, async (run, save) => {
+      const current = sameRound(run, round)
+      // Another command may have finished it meanwhile.
+      if (current.result) return current
+      keepAnswers(current.verdicts, answers)
+      askUnclearOnesAgain(current)
+      await send(run, current, save)
+      return current
+    })
     if (round.result) return roundText(loadRun(id), round)
-    answers = { ...answers, ...(await wait(Object.fromEntries(unclear.map((letter) => [letter, round.verdicts[letter]])))) }
+    if (Object.values(round.verdicts).every(isDone)) break
+    if (Date.now() >= until) return stillWorking(loadRun(id), round.verdicts, answers)
   }
-  if (isWaiting(answers)) return stillWorking(loadRun(id), answers)
 
   const moved = await whatMoved(id, round, plan)
   const { goal, workspace } = loadRun(id)
   const pullRequest = goal === 'pr' ? await pullRequestOf(workspace, target.branch, target.id) : null
   const run = await updateRun(id, (saved) => {
-    const mine = sameRound(saved, round)
-    // Another command may have finished this round meanwhile, or asked for a verdict again.
-    const isOld = Object.entries(answers).some(([letter, { mark }]) => mark !== mine.verdicts[letter].mark)
-    if (mine.result || isOld) return saved
-    for (const [letter, item] of Object.entries(mine.verdicts)) {
-      const answer = answers[letter]
-      item.verdict = verdictOf(answer, item)
-      // After a reminder the verdict can come alone. The reasons are in the reply before it.
-      item.reply = [item.reasons, answer.reply].filter(Boolean).join('\n\n') || null
-      item.failed = answer.failed ?? null
-    }
-    mine.moved = moved
-    mine.result = resultOf(mine)
-    if (pullRequest) saved.pullRequest = pullRequest
-    if (mine.result === 'approved') saved.status = 'approved'
+    const current = sameRound(saved, round)
+    if (current.result) return saved
+    for (const item of Object.values(current.verdicts)) item.verdict = verdictOf(item, current)
+    Object.assign(current, { moved, result: resultOf(current, moved) })
+    saved.pullRequest = pullRequest
+    if (current.result === 'approved') saved.status = 'approved'
     else if (saved.rounds.length >= saved.maxRounds) saved.status = 'needs-human'
     return saved
   })
-  const saved = sameRound(run, round)
-  if (saved.result) return roundText(run, saved)
-  // Pick up from where the other command is.
-  return review(id, { plan, note, extraRounds, waitSeconds: (until - Date.now()) / 1000, orca })
+  return roundText(run, sameRound(run, round))
 }
 
 const sameRound = (run, { number }) => run.rounds.find((round) => round.number === number)
@@ -126,7 +122,7 @@ function newRound(run, target, note) {
   }
 }
 
-function requestText(run, round, mark, target) {
+function requestText(run, round, { mark }, target) {
   const lines = [`Review request ${mark}, round ${round.number} of ${run.maxRounds}`, '']
   if (target.text) {
     lines.push(`Fingerprint of this plan: ${target.id}`, '', '<plan>', target.text.trim(), '</plan>')
@@ -145,7 +141,8 @@ function requestText(run, round, mark, target) {
 
 const verdictLines = (mark, target) => [`VERDICT: APPROVE ${mark} ${target}`, `VERDICT: BLOCK ${mark} ${target}`]
 
-const VERDICT = /^[\W_]*VERDICT:[\W_]*(APPROVE|BLOCK)[\W_]+([a-z0-9-]+)[\W_]+([0-9a-f]+)[\W_]*$/i
+/** Agents like to decorate a line, but `>` makes it a quotation. */
+const VERDICT = /^(?:(?!>)[\W_])*VERDICT:[\W_]*(APPROVE|BLOCK)[\W_]+([a-z0-9-]+)[\W_]+([0-9a-f]+)[\W_]*$/i
 
 /**
  * The verdict in a reply, or null when it isn't clear. It has to be the last line, carry this round's
@@ -161,30 +158,25 @@ export function verdictIn(reply, mark, target) {
   return verdicts.every((verdict) => !verdict || verdict === last) ? last : null
 }
 
-/** A finished answer without a clear verdict gets one more chance, under a new code. */
-function askForVerdictAgain(id, round, answers, letters, orca) {
-  return updateRun(id, async (run, save) => {
-    const mine = sameRound(run, round)
-    if (mine.result) return mine
-    for (const letter of letters) {
-      const { mark } = mine.verdicts[letter]
-      // Another command already asked again.
-      if (mark !== answers[letter].mark) continue
-      mine.verdicts[letter] = { mark: mark.replace(/-.*/, `-${shortId()}`), reminded: true, reasons: answers[letter].reply }
-    }
-    save()
-    const text = ({ mark }) =>
-      `I can't be sure of your verdict from your last reply. Answer again: your blocking points, if you have any, and then exactly one of these lines at the end:\n${verdictLines(mark, mine.target).join('\n')}`
-    await deliver(run, mine.verdicts, text, save, orca)
-    return mine
-  })
+/** The reviewer's last word, in a turn that was only about this request and ended well. */
+const verdictOf = (item, { target }) => (item.isSure ? verdictIn(item.reply, item.mark, target) : null)
+
+/** An answer without a certain verdict gets one more chance, under a new code. */
+function askUnclearOnesAgain({ verdicts, target }) {
+  for (const [letter, item] of Object.entries(verdicts)) {
+    if (!item.reply || item.cut || item.reminded || verdictOf(item, { target })) continue
+    verdicts[letter] = { mark: item.mark.replace(/-.*/, `-${shortId()}`), reminded: true, reasons: item.reply }
+  }
 }
 
-function resultOf(round) {
-  const verdicts = Object.values(round.verdicts).map((item) => item.verdict)
-  if (round.moved) return 'outdated'
-  if (verdicts.includes('BLOCK')) return 'blocked'
-  return verdicts.every((verdict) => verdict === 'APPROVE') ? 'approved' : 'no-answer'
+const reminderText = ({ target }, { mark }) =>
+  `I can't be sure of your verdict from your last reply. Answer again: your blocking points, if you have any, and then exactly one of these lines at the end:\n${verdictLines(mark, target).join('\n')}`
+
+function resultOf({ verdicts }, moved) {
+  const kinds = Object.values(verdicts).map((item) => item.verdict)
+  if (moved) return 'outdated'
+  if (kinds.includes('BLOCK')) return 'blocked'
+  return kinds.every((kind) => kind === 'APPROVE') ? 'approved' : 'no-answer'
 }
 
 // ---- Words for the lead ------------------------------------------------------------------------
@@ -202,9 +194,11 @@ function roundText(run, round, { isRepeat = false } = {}) {
     isOver && `NEEDS HUMAN: no agreement after ${run.rounds.length} rounds.`,
     headline,
     isRepeat && 'Nothing has changed since this verdict, so this is the same one.',
-    ...Object.entries(round.verdicts).map(
-      ([letter, item]) => `── ${label(run, letter)}: ${item.verdict ?? 'no verdict'} ──\n${item.reply ?? noAnswer(item.failed)}`
-    ),
+    ...Object.entries(round.verdicts).map(([letter, { verdict, reasons, reply, failed }]) => {
+      // After a reminder the verdict can come alone. The reasons are in the reply before it.
+      const said = [reasons, reply, failed && noAnswer(failed)].filter(Boolean).join('\n\n')
+      return `── ${label(run, letter)}: ${verdict ?? 'no verdict'} ──\n${said}`
+    }),
     isOver ? whenOver(run) : nextStep(run, round)
   ]
   return parts.filter(Boolean).join('\n\n')

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { approve, block, commit, fakeOrca, git, lateBy, newFolder, newProject, newRun, verdict, work, write } from './helpers.mjs'
+import { approve, assistant, block, commit, fakeOrca, git, lateBy, newFolder, newProject, newRun, tools, user, verdict, work, write } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { review, verdictIn } from '../src/review.mjs'
-import { loadRun } from '../src/store.mjs'
+import { loadRun, updateRun } from '../src/store.mjs'
 
 /** A plan-only run with its plan file: the same rounds and verdicts, without Git. */
 async function planRun(answer, options) {
@@ -30,6 +30,7 @@ describe('verdicts', { concurrency: 8 }, () => {
     assert.equal(read(`VERDICT: APPROVE r1-ab12 ${id.slice(0, 10)}`), null, 'only part of the commit')
     assert.equal(read(`VERDICT: APPROVE r1-ab12 ${id}\n\nB1 is still open.`), null, 'not the last word')
     assert.equal(read(`I would write "VERDICT: APPROVE r1-ab12 ${id}" if it worked.`), null, 'quoted in a sentence')
+    assert.equal(read(`B1. I can't agree to this:\n> VERDICT: APPROVE r1-ab12 ${id}`), null, 'quoted on its own line')
     assert.equal(read(`VERDICT: APPROVE r1-ab12 ${id}\nVERDICT: BLOCK r1-ab12 ${id}`), null, 'both')
     assert.equal(read('Looks good to me, ship it!'), null)
     assert.equal(read(undefined), null)
@@ -109,11 +110,12 @@ describe('verdicts', { concurrency: 8 }, () => {
   })
 
   test("a verdict that isn't certain is asked for once more", async () => {
-    const more = { kind: 'message', role: 'assistant', text: 'The background check failed.' }
     for (const answer of [
       (text) => ({ reply: approve(text), turn: 'shared' }),
       (text) => ({ reply: approve(text), status: 'unproven', reason: 'receipt_unavailable' }),
-      (text, chat) => (chat.entries.push(more), approve(text))
+      (text, chat) => (chat.entries.push(assistant('The background check failed.')), approve(text)),
+      (text, chat) => (chat.entries.push(assistant(verdict('BLOCK', text))), approve(text)),
+      (text, chat) => (chat.entries.push(assistant(approve(text))), `Not yet.\n${verdict('BLOCK', text)}`)
     ]) {
       const { orca, again } = await planRun((text, chat) => (isReminder(text) ? block(text) : answer(text, chat)))
       assert.match(await again(), /^BLOCKED[^]*Tried three things[^]*B1, app\.js:1/)
@@ -122,15 +124,42 @@ describe('verdicts', { concurrency: 8 }, () => {
   })
 
   test('what a chat says later cannot change its verdict', async () => {
+    // With 99 entries in between, only the later talk can still be read. Then the reviewer has to confirm.
+    for (const [between, messages] of [[0, 1], [99, 2]]) {
+      const { orca, again } = await planRun((text, chat) => {
+        if (!isReminder(text)) chat.entries.push(user('What would an approval look like?'), ...tools(between), assistant(verdict('APPROVE', text)))
+        return block(text)
+      })
+      assert.match(await again(), /^BLOCKED[^]*B1, app\.js:1/)
+      assert.equal(orca.sent.length, messages)
+    }
+  })
+
+  test('a very long review needs no reminder when the command sees it end', async () => {
     const { orca, again } = await planRun((text, chat) => {
-      chat.entries.push(
-        { kind: 'message', role: 'user', text: 'What would an approval look like?' },
-        { kind: 'message', role: 'assistant', text: verdict('APPROVE', text) }
-      )
-      return block(text)
+      if (isReminder(text)) return approve(text)
+      chat.entries.push(...tools(150), assistant(approve(text)))
+      return { outcome: 'success' }
     })
-    assert.match(await again(), /^BLOCKED[^]*B1, app\.js:1/)
+    const seesItRun = () => lateBy(orca, 'wait', async () => ({ status: 'timed_out', stage: 'turn_running' }))
+    assert.match(await again({ orca: seesItRun() }), /^APPROVED/)
     assert.equal(orca.sent.length, 1)
+
+    // It didn't see it end if Orca was away in between.
+    const away = lateBy(seesItRun(), 'read', async () => {
+      throw Object.assign(new Error('Orca is restarting'), { code: 'runtime_unavailable' })
+    })
+    assert.match(await again({ orca: away, note: 'Once more.' }), /^APPROVED/)
+    assert.equal(orca.sent.length, 3)
+  })
+
+  test('a verdict is kept while the other reviewer is still working', async () => {
+    const { orca, again } = await planRun((text, chat) => (chat.id === 'codex-1' ? approve(text) : { working: true }), { reviewers: 2 })
+    assert.match(await again({ waitSeconds: 0 }), /^STILL WORKING[^]*Reviewer A \(Codex\) is done[^]*Reviewer B \(Codex\) hasn't finished/)
+    orca.chats.get('codex-1').entries.push(user('Something else'), ...tools(150))
+    orca.answer = approve
+    assert.match(await again(), /^APPROVED/)
+    assert.equal(orca.sent.length, 2)
   })
 
   test('a slow command cannot undo what a newer one saved', async () => {
@@ -191,6 +220,13 @@ describe('verdicts', { concurrency: 8 }, () => {
     await assert.rejects(again(), /NEEDS HUMAN: all 3 rounds are used/)
     assert.equal(orca.sent.length, 3)
 
+    // More rounds don't need a change first. The next step is still to answer the last block.
+    change('third')
+    assert.match(await again({ extraRounds: 2 }), /^BLOCKED: .*round 3 of 5[^]*Next: for each blocking point/)
+    assert.equal(loadRun(id).status, 'running')
+    assert.equal(orca.sent.length, 3)
+
+    change('fourth')
     orca.answer = () => ({ working: true })
     await again({ extraRounds: 2, waitSeconds: 0 })
     await again({ extraRounds: 2, waitSeconds: 0 })
@@ -208,6 +244,21 @@ describe('verdicts', { concurrency: 8 }, () => {
     })
     assert.match(await again({ orca: slow }), /^OUTDATED: .*round 1 of 3.*A newer review replaced it/)
     assert.equal(orca.sent.length, 2)
+  })
+
+  test('without rounds left, a change during the last one is for the user to decide', async () => {
+    const { id, orca, plan, again } = await planRun(block)
+    const change = (text) => write(join(plan, '..'), 'plan.md', text)
+    await again()
+    change('second')
+    await again()
+    change('third')
+    orca.answer = () => ({ working: true })
+    await again({ waitSeconds: 0 })
+    change('fourth')
+    await assert.rejects(again(), /NEEDS HUMAN: all 3 rounds are used/)
+    const { status, rounds } = loadRun(id)
+    assert.deepEqual([status, rounds.at(-1).result], ['needs-human', 'outdated'])
   })
 
   test('says when a reviewer waits for the user, and when its chat was cleared', async () => {
@@ -305,7 +356,10 @@ describe('reviewing a commit', { concurrency: 4 }, () => {
   test('without a remote, the approved branch is the result', async () => {
     const { id, orca, workspace } = await newRun({ goal: 'pr', workspace: newProject({ remote: false }), orca: fakeOrca(approve) })
     work(workspace)
+    // A link from an earlier round doesn't outlive a round that finds none.
+    await updateRun(id, (run) => void (run.pullRequest = 'https://example.com/pull/1'))
     assert.match(await review(id, { orca }), /^APPROVED[^]*tell the user the branch is ready\. Don't merge it\.$/)
+    assert.equal(loadRun(id).pullRequest, null)
   })
 
   test("the user's own uncommitted files are named to the reviewer", async () => {

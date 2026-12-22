@@ -1,5 +1,5 @@
 // One folder per run, outside every project: ~/.adversarial-collab/runs/<run>/run.json
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -115,12 +115,7 @@ function save(run) {
   }
 }
 
-const LOCK_IS_OLD_MS = 5 * 60_000
-
-/**
- * The lock of a process that's gone is taken over. So is an old one, because its process number may
- * belong to another program by now. If its owner was only asleep, `isMine` stops it from saving.
- */
+/** A lock is only taken over when its process is gone. */
 async function takeLock(id) {
   const file = join(runFolder(id), 'lock')
   const mine = JSON.stringify({ pid: process.pid, key: shortId() })
@@ -140,14 +135,15 @@ async function takeLock(id) {
       if (!['EEXIST', 'EPERM', 'EACCES'].includes(error.code)) throw error
     }
     if (isAbandoned(file)) rmSync(file, { force: true })
-    else if (Date.now() > giveUpAt) throw new Problem('Another collab command is busy with this run. Try again in a minute.')
+    else if (Date.now() > giveUpAt) {
+      throw new Problem(`Another collab command is busy with this run. Try again in a minute. If none is running, delete ${file.replaceAll('\\', '/')}`)
+    }
     await sleep(100)
   }
 }
 
 function isAbandoned(file) {
   try {
-    if (Date.now() - statSync(file).mtimeMs > LOCK_IS_OLD_MS) return true
     process.kill(JSON.parse(readFileSync(file, 'utf8')).pid, 0)
     return false
   } catch (error) {

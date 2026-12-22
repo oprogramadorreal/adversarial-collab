@@ -53,18 +53,28 @@ test('the lock of a command that was killed is taken over', async () => {
   assert.equal(loadRun(id).count, 1)
 })
 
-test('a command that slept through a takeover cannot erase what came after it', async (t) => {
+test('a command keeps its lock however long it takes, even if the computer sleeps', async (t) => {
   const { id } = newRun()
-  const late = updateRun(id, async (run) => {
-    // The computer sleeps here, and another command is the first to go on.
-    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 10 * 60_000 })
-    await updateRun(id, (other) => void (other.count = 7))
-    run.count = 1
+  let other
+  await updateRun(id, async (run) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60 * 60_000 })
+    other = updateRun(id, (later) => void later.count++)
+    await sleep(400)
+    run.count = 5
   })
-  await assert.rejects(late, /took over this run[^]*same command again/)
-  assert.equal(loadRun(id).count, 7)
-  await updateRun(id, (run) => void run.count++)
-  assert.equal(loadRun(id).count, 8, 'the lock was released')
+  await other
+  assert.equal(loadRun(id).count, 6)
+})
+
+test('a command without its lock cannot save', async () => {
+  const { id } = newRun()
+  const change = updateRun(id, (run) => {
+    run.count = 1
+    // The message about a busy run says how to remove a lock that nobody owns. This one had an owner.
+    writeFileSync(join(runFolder(id), 'lock'), '{}')
+  })
+  await assert.rejects(change, /took over this run[^]*same command again/)
+  assert.equal(loadRun(id).count, 0)
 })
 
 test('unknown and unsafe run names are explained', () => {

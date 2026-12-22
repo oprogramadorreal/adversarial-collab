@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
-import { fakeOrca, lateBy, newRun } from './helpers.mjs'
+import { assistant, fakeOrca, lateBy, newRun, tools, user } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 
 const working = () => ({ working: true })
@@ -48,11 +48,36 @@ describe('asking a reviewer', { concurrency: 8 }, () => {
     orca.crash = 'after'
     await assert.rejects(ask(id, 'Hello', { orca }), /died after sending/)
     // The chat went on for so long that the message is no longer among its newest entries.
-    for (let i = 0; i < 150; i++) orca.chats.get('codex-1').entries.push({ kind: 'tool', name: 'shell' })
+    orca.chats.get('codex-1').entries.push(...tools(150))
     assert.match(await ask(id, 'Hello', { orca }), /No answer\. [^]*can't tell if it got the message[^]*run the same command to ask again/)
     assert.equal(orca.sent.length, 1)
     assert.match(await ask(id, 'Hello', { orca }), /Fine\./)
     assert.equal(orca.sent.length, 2)
+  })
+
+  test('waiting for one reviewer does not send anything again to the other', async () => {
+    const { id, orca } = await newRun({ reviewers: 2, orca: fakeOrca((_, chat) => (chat.id === 'codex-1' ? 'Yes.' : { working: true })) })
+    orca.crash = 'after'
+    await assert.rejects(ask(id, 'Hello', { orca }), /died after sending/)
+    orca.chats.get('codex-1').entries.push(...tools(150))
+    assert.match(await ask(id, 'Hello', { orca, waitSeconds: 0 }), /^STILL WORKING[^]*Reviewer A \(Codex\) is done[^]*Reviewer B \(Codex\) hasn't finished/)
+    orca.answer = () => 'No.'
+    assert.match(await ask(id, 'Hello', { orca }), /Reviewer A [^]*can't tell if it got the message[^]*Reviewer B [^]*No\./)
+    assert.deepEqual(orca.sent.map((message) => message.id), ['codex-1', 'codex-2'])
+    // Now the lead knows, so asking again is its decision.
+    await ask(id, 'Hello', { orca })
+    assert.deepEqual(orca.sent.map((message) => message.id), ['codex-1', 'codex-2', 'codex-1'])
+  })
+
+  test('a slow command cannot erase an answer to the same message', async () => {
+    const { id, orca } = await newRun()
+    const slow = lateBy(orca, 'wait', async () => {
+      await ask(id, 'Hello', { orca })
+      return { status: 'fenced', reason: 'context_replaced' }
+    })
+    await ask(id, 'Hello', { orca: slow })
+    assert.match(await ask(id, 'Hello', { orca }), /same answer[^]*Fine\.$/)
+    assert.equal(orca.sent.length, 1)
   })
 
   test('a slow command cannot erase a newer answer', async () => {
@@ -105,22 +130,22 @@ describe('asking a reviewer', { concurrency: 8 }, () => {
 
   test('the answer is the one to this message, even in a busy chat', async () => {
     const { id, orca } = await newRun({ orca: fakeOrca(() => 'The answer.') })
-    const chat = orca.chats.get('codex-1')
-    const say = (role, text) => chat.entries.push({ kind: 'message', role, text })
+    const { entries } = orca.chats.get('codex-1')
     orca.answer = () => {
-      say('user', 'Something the user typed later')
-      say('assistant', 'Reply to the user')
+      entries.push(user('Something the user typed later'), assistant('Reply to the user'))
       return 'The answer.'
     }
     assert.match(await ask(id, 'Hello', { orca }), /answering you ──\nThe answer\.$/)
 
     // A long turn: the question is no longer among the newest entries.
     orca.answer = () => {
-      for (let i = 0; i < 150; i++) chat.entries.push({ kind: 'tool', name: 'shell' })
-      say('assistant', 'After a long search: yes.')
+      entries.push(...tools(150), assistant('After a long search: yes.'))
       return { outcome: 'success' }
     }
     assert.match(await ask(id, 'A long one', { orca }), /After a long search: yes\.\n\n\[[^\]]*check that this answers it\.\]$/)
+    // It's certain when the command sees that turn end.
+    const slow = lateBy(orca, 'wait', async () => ({ status: 'timed_out', stage: 'turn_running' }))
+    assert.match(await ask(id, 'Another long one', { orca: slow }), /After a long search: yes\.$/)
   })
 
   test('a long message travels as a file', async () => {

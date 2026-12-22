@@ -108,18 +108,23 @@ export async function commitToReview({ workspace, goal, start }) {
   if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
 
   if (goal === 'pr') {
-    // Usually origin, under the same name. A branch that follows a fork, or another name, is pushed there.
+    // Usually origin, under the same name. If the branch follows another one there, or a fork, that one
+    // counts, except for the main branch, which is only where it came from.
     const followed = remotes.find(({ name }) => upstream?.startsWith(`${name}/`))?.name
     const pushedTo = followed ?? remote
-    const names = [branch, followed && upstream.slice(followed.length + 1)].filter(Boolean)
-    const refs = names.map((name) => `refs/heads/${name}`)
-    const listed = await git(workspace, 'ls-remote', pushedTo, ...refs)
+    const followedBranch = followed && upstream.slice(followed.length + 1)
+    const isElsewhere = followedBranch && ![branch, mainBranch].includes(followedBranch)
+    const listed = await git(workspace, 'ls-remote', pushedTo, `refs/heads/${isElsewhere ? followedBranch : branch}`)
     if (listed === null) {
       throw new Problem(`Couldn't reach ${pushedTo} to check that your commit is pushed. Try again.`, { isTemporary: true })
     }
-    const commits = Object.fromEntries(listed.split('\n').map((line) => line.split('\t').reverse()))
-    if (refs.map((ref) => commits[ref]).find(Boolean) !== head) {
-      throw new Problem(`Your latest commit, ${head.slice(0, 12)}, isn't on ${pushedTo} yet. Push it first: git push -u ${pushedTo} ${branch}`)
+    if (listed.split('\t')[0] !== head) {
+      const push = `git push -u ${pushedTo} ${branch}`
+      throw new Problem(
+        `Your latest commit, ${head.slice(0, 12)}, isn't on ${isElsewhere
+          ? `${upstream}, which ${branch} follows. If the PR comes from there, push it there. If not: ${push}`
+          : `${pushedTo} yet. Push it first: ${push}`}`
+      )
     }
   }
 

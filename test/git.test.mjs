@@ -55,12 +55,14 @@ describe('the commit to review', { concurrency: 4 }, () => {
     work(folder, 'one\n')
     const id = work(folder, 'two\n', { push: false })
     git(folder, 'push', '-q', 'origin', 'feature:backup')
-    await assert.rejects(commitToReview(run), /isn't on origin yet\. Push it first: git push -u origin feature/)
+    await assert.rejects(commitToReview(run), /isn't on origin yet\. Push it first: git push -u origin feature$/)
 
-    // It can have another name there, if it follows that one.
-    git(folder, 'push', '-q', 'origin', '--delete', 'feature')
+    // It can have another name there. The one it follows is the one that counts.
     git(folder, 'push', '-qu', 'origin', 'feature:me/feature')
     assert.equal((await commitToReview(run)).id, id)
+    commit(folder, 'app.js', 'three\n')
+    git(folder, 'push', '-q', 'origin', 'feature')
+    await assert.rejects(commitToReview(run), /isn't on origin\/me\/feature, which feature follows/)
   })
 
   test('needs a repository with a commit', async () => {

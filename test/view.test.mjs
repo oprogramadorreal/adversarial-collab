@@ -32,20 +32,23 @@ describe('what the panel says about each agent', () => {
       { name: 'Claude Code', role: 'Lead', sessionId: 'lead', doing: 'Working', tone: 'accent' },
       { name: 'Codex', role: 'Reviewer', sessionId: 'a', doing: 'Writing its own take', tone: 'accent' }
     ])
-    assert.deepEqual(doing(see({ asks: [{ to: { A: {} } }] })), ['Asking for opinions', 'Answering the lead'])
-    assert.deepEqual(doing(see({ asks: [{ to: { A: { reply: 'Yes' } } }] }, { lead: 'working', a: 'done' })), ['Working', 'Waiting for the lead'])
+    assert.deepEqual(doing(see({ asks: [{ to: { A: { sentAt: 1 } } }] })), ['Asking for opinions', 'Answering the lead'])
+    assert.deepEqual(doing(see({ asks: [{ to: { A: { sentAt: 1, reply: 'Yes' } } }] }, { lead: 'working', a: 'done' })), ['Working', 'Waiting for the lead'])
+    assert.deepEqual(doing(see({ asks: [{ to: { A: { sentAt: 1, failed: 'No' } } }] }, { lead: 'working', a: 'done' })), ['Working', 'Waiting for the lead'])
   })
 
   test('during a round, each reviewer from its question to its verdict', () => {
-    const verdicts = { A: { requestId: 'x' }, B: {} }
+    const verdicts = { A: { sentAt: 1 }, B: {} }
     const see2 = (a, b) => doing(see({ ...two, rounds: [round(1, null, { verdicts })] }, { lead: 'working', a, b }))
     assert.deepEqual(see2('working', 'done'), ['Waiting for the review', 'Reviewing', 'Waiting for the lead'])
-    verdicts.B.arrived = true
+    verdicts.B.sentAt = 1
     assert.deepEqual(see2('done', 'working'), ['Waiting for the review', 'Gave its verdict', 'Reviewing'])
+    verdicts.A.failed = 'Its chat is gone.'
+    assert.deepEqual(see2('done', 'working'), ['Waiting for the review', 'Waiting for the lead', 'Reviewing'])
   })
 
   test('only the reviewer that was asked is answering', () => {
-    const view = see({ ...two, asks: [{ to: { B: {} } }] }, { lead: 'working', a: 'done', b: 'working' })
+    const view = see({ ...two, asks: [{ to: { B: { sentAt: 1 } } }] }, { lead: 'working', a: 'done', b: 'working' })
     assert.deepEqual(doing(view), ['Asking for opinions', 'Waiting for the lead', 'Answering the lead'])
   })
 

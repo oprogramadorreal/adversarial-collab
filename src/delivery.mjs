@@ -10,13 +10,16 @@ export const WAIT_SECONDS = 540
 /** After this long without an answer, more waiting won't help. */
 const ANSWER_WITHIN_MINUTES = 60
 
+/** A message is done when it has its reply, or the reason why there won't be one. */
+export const isDone = (item) => Boolean(item.reply || item.failed)
+
 /**
  * Sends each reviewer in `items` its message, unless it already has it. It saves before and after
  * every send, so repeating a command that died doesn't repeat what already arrived.
  */
 export async function deliver(run, items, textFor, save, orca) {
   for (const [letter, item] of Object.entries(items)) {
-    if (item.requestId || item.arrived || item.isLost) continue
+    if (item.requestId || item.arrived || isDone(item)) continue
     const { sessionId, name } = reviewerOf(run, letter)
     if (!sessionId) throw new Problem(`${name} isn't open. ${run.problem ?? 'Try again in a moment.'}`)
     // A date without a request: the last command died while sending. The chat knows if it got there,
@@ -25,7 +28,7 @@ export async function deliver(run, items, textFor, save, orca) {
     if (asked) {
       item.arrived = true
     } else if (asked === undefined) {
-      item.isLost = true
+      item.failed = "I can't tell if it got the message: the last command stopped while sending it."
     } else {
       item.sentAt = Date.now()
       save()
@@ -43,56 +46,63 @@ function asMessage(id, mark, text) {
 
 /**
  * Waits for every answer at once, until `until`. Each one is { reply }, { failed } or { waiting }, with
- * the `mark` of the message it's for: by now, another command may have sent a newer one.
- * `isSure` marks a reply from a turn that was only about this message and ended well. `isAnswer`
- * recognizes the answer in a turn that says more than that.
+ * the mark of the message it's for. `isAnswer` recognizes the answer in a turn that says more than that.
  */
 export async function collect(run, items, options) {
   const answers = Object.entries(items).map(async ([letter, item]) => {
-    const answer = await answerFrom(reviewerOf(run, letter).sessionId, item, options)
+    const answer = isDone(item) ? item : await answerTo(reviewerOf(run, letter).sessionId, item, options)
     return [letter, { ...answer, mark: item.mark }]
   })
   return Object.fromEntries(await Promise.all(answers))
 }
 
-async function answerFrom(sessionId, item, { until, orca, isAnswer = () => false }) {
-  if (item.reply) return { reply: item.reply, earlier: item.earlier }
-  if (item.isLost) return { failed: "I can't tell if it got the message: the last command stopped while sending it." }
-  const deadline = item.sentAt + ANSWER_WITHIN_MINUTES * 60_000
-  const answer = await answerTo(sessionId, item, Math.min(until, deadline), orca, isAnswer)
-  const isLate = answer.waiting && Date.now() >= deadline
-  return isLate ? { failed: `It didn't finish within ${ANSWER_WITHIN_MINUTES} minutes.` } : answer
+/** Puts each answer next to its message, unless another command has got further meanwhile. */
+export function keepAnswers(items, answers) {
+  for (const [letter, { mark, waiting, needsUser, ...answer }] of Object.entries(answers)) {
+    const item = items[letter]
+    if (!waiting && item.mark === mark && !isDone(item)) Object.assign(item, answer)
+  }
 }
 
-async function answerTo(sessionId, item, until, orca, isAnswer) {
+async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }) {
+  const deadline = item.sentAt + ANSWER_WITHIN_MINUTES * 60_000
+  const end = Math.min(until, deadline)
   let needsUser = null
+  let sawItRunning = false
   let quietChecks = 0
   let emptyChecks = 0
   do {
     try {
-      const turn = item.requestId ? await turnOfRequest(item.requestId, until, orca) : {}
-      if (turn.failed) return turn
+      const turn = item.requestId ? await turnOfRequest(item.requestId, end, orca) : {}
+      if (turn.failed) return { failed: turn.failed }
       needsUser = turn.needsUser ?? null
-      if (!turn.isRunning) {
+      if (turn.isRunning) {
+        sawItRunning = true
+      } else {
         const { asked, reply, earlier, state } = await turnOf(sessionId, item, orca, isAnswer)
         quietChecks = state === 'working' ? 0 : quietChecks + 1
         // When Orca can't say that the turn ended, the chat has to say it's done or stay quiet for a while.
         const isOver = turn.hasEnded || state === 'done' || quietChecks >= 5
         if (isOver && reply) {
+          // The question of a very long turn is out of sight. Then the reply is only certain to be
+          // from that turn when this command just saw it end.
+          const isFromThatTurn = asked || sawItRunning
           const notes = [
             turn.cut && `[Its turn ended early: ${turn.cut}.]`,
-            !asked && !isAnswer(reply, item) && '[Its turn was too long to read back to your message, so check that this answers it.]'
+            !isFromThatTurn && "[Your message is too far back in its chat to read, so check that this answers it.]"
           ].filter(Boolean)
-          return { reply: [reply, ...notes].join('\n\n'), earlier, cut: turn.cut, isSure: turn.isSure }
+          return { reply: [reply, ...notes].join('\n\n'), earlier, cut: turn.cut, isSure: isFromThatTurn && turn.isSure }
         }
         if (isOver && ++emptyChecks >= 3) return { failed: `Its turn ended without a reply${turn.cut ? ` (${turn.cut})` : ''}.` }
       }
     } catch (error) {
       if (!orca.isTemporary(error)) throw error
+      // Anything can have happened in the meantime.
+      sawItRunning = false
     }
-    await sleep(Math.max(0, Math.min(1000, until - Date.now())))
-  } while (Date.now() < until)
-  return { waiting: true, needsUser }
+    await sleep(Math.max(0, Math.min(1000, end - Date.now())))
+  } while (Date.now() < end)
+  return Date.now() < deadline ? { waiting: true, needsUser } : { failed: `It didn't finish within ${ANSWER_WITHIN_MINUTES} minutes.` }
 }
 
 const LOST = {
@@ -102,7 +112,10 @@ const LOST = {
   session_gone: 'Its chat is gone.'
 }
 
-/** What Orca knows about the turn that took a message. Nothing at all means it can't tell. */
+/**
+ * What Orca knows about the turn that took a message. Nothing at all means it can't tell. `isSure`
+ * means it was only about this message, and ended well.
+ */
 async function turnOfRequest(requestId, until, orca) {
   const seconds = Math.min(30, Math.max(1, Math.ceil((until - Date.now()) / 1000)))
   const { status, turn, outcome, reason, message, blockedOn } = await orca.wait(requestId, seconds)
@@ -117,7 +130,7 @@ async function turnOfRequest(requestId, until, orca) {
 
 /**
  * What a chat said to the message with this mark. `asked` says if it got the message, and is
- * undefined when that was too long ago to read.
+ * undefined when that's too far back to read.
  */
 async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const { entries, state, limited } = await orca.read(sessionId)
@@ -134,8 +147,8 @@ async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const replies = repliesIn(next < 0 ? after : after.slice(0, next))
   return {
     asked: at >= 0 || undefined,
-    // From the answer to the end. Without one, it's -1 and so the last thing it said.
-    reply: replies.slice(replies.findLastIndex((text) => isAnswer(text, item))).join('\n\n'),
+    // From the first answer to the end. Without one, it's -1 and so the last thing it said.
+    reply: replies.slice(replies.findIndex((text) => isAnswer(text, item))).join('\n\n'),
     earlier: at < 0 ? undefined : repliesIn(entries.slice(0, at)).at(-1),
     state
   }
@@ -152,11 +165,10 @@ export function label(run, letter) {
 
 export const noAnswer = (failed) => ['No answer.', failed, 'Silence is not agreement.'].filter(Boolean).join(' ')
 
-export const isWaiting = (answers) => Object.values(answers).some((answer) => answer.waiting)
-
-export function stillWorking(run, answers) {
-  const lines = Object.entries(answers).map(([letter, { waiting, needsUser }]) => {
-    if (!waiting) return `- ${label(run, letter)} has answered. You'll get it with the rest.`
+export function stillWorking(run, items, answers) {
+  const lines = Object.entries(items).map(([letter, item]) => {
+    const { needsUser } = answers[letter]
+    if (isDone(item)) return `- ${label(run, letter)} is done. You'll get its answer with the rest.`
     if (needsUser === 'permission') return `- ${label(run, letter)} is waiting for the user to approve something in its tab. Tell them.`
     if (needsUser) return `- ${label(run, letter)} is waiting for the user to answer a question in its tab. Tell them.`
     return `- ${label(run, letter)} hasn't finished yet.`

@@ -1,4 +1,5 @@
 // What the panel says about a run. It's told what Orca and Git know, and calls neither.
+import { isDone } from './delivery.mjs'
 import { AGENTS } from './orca.mjs'
 
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
@@ -45,12 +46,12 @@ export function viewOf(run, { chats = [], tip = null, now = Date.now() } = {}) {
 export const approvedRound = (run) => (run.status === 'approved' ? run.rounds.findLast((round) => round.result === 'approved') : undefined)
 
 const openRound = (run) => run.rounds.find((round) => !round.result)
-const isAnswering = (run, letter) => run.asks.some(({ to }) => to[letter] && !to[letter].reply)
+const isAnswering = (run, letter) => run.asks.some(({ to }) => to[letter]?.sentAt && !isDone(to[letter]))
 
 /** It has the open round's question. */
 const hasVerdictToGive = (run, { letter }) => {
-  const { requestId, arrived } = openRound(run)?.verdicts[letter] ?? {}
-  return Boolean(requestId || arrived)
+  const { sentAt, failed } = openRound(run)?.verdicts[letter] ?? {}
+  return Boolean(sentAt && !failed)
 }
 
 function leadWork(run) {

@@ -82,8 +82,10 @@ export function work(folder, text = 'export const answer = 42\n', { push = true 
   return id
 }
 
-const user = (text) => ({ kind: 'message', role: 'user', text })
-const assistant = (text) => ({ kind: 'message', role: 'assistant', text })
+export const user = (text) => ({ kind: 'message', role: 'user', text })
+export const assistant = (text) => ({ kind: 'message', role: 'assistant', text })
+/** A chat's newest 100 entries are all Orca shows, so this many push everything before them out of sight. */
+export const tools = (count) => Array.from({ length: count }, () => ({ kind: 'tool', name: 'shell' }))
 
 /**
  * `answer(text, chat)` decides what a chat says to a message: a string, or an object with some of
