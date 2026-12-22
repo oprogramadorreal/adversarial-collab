@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, renameSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject, work, write } from './helpers.mjs'
@@ -10,16 +10,22 @@ const stub = write(
   newFolder(),
   'gh.cjs',
   `const { argv } = process
-const { readFileSync, writeSync } = require('fs')
-const answer = (name, pick) => {
-  writeSync(1, pick(JSON.parse(readFileSync('.git/' + name, 'utf8'))))
-  process.exit(0)
-}
-if (argv.includes('--head')) {
+const { existsSync, readFileSync, writeSync } = require('fs')
+const isList = argv.includes('--head')
+if (isList || argv.includes('--hostname')) {
+  const fail = (text) => {
+    writeSync(2, text)
+    process.exit(1)
+  }
+  if (existsSync('.git/gh-fails')) fail(readFileSync('.git/gh-fails', 'utf8'))
+  if (!existsSync('.git/github')) fail('none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use "gh auth login"')
+  const { pullRequests, compared } = JSON.parse(readFileSync('.git/github', 'utf8'))
   const branch = argv[argv.indexOf('--head') + 1]
-  answer('pull-requests', (all) => JSON.stringify(all.filter(({ headRefName }) => headRefName === branch)))
-}
-if (argv.includes('--hostname')) answer('compared', (all) => all[argv.find((arg) => arg.startsWith('repos/'))])`
+  const said = isList ? JSON.stringify(pullRequests.filter(({ headRefName }) => headRefName === branch)) : compared[argv.find((arg) => arg.startsWith('repos/'))]
+  if (!said) fail('gh: Not Found (HTTP 404)')
+  writeSync(1, said)
+  process.exit(0)
+}`
 )
 Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(stub.replaceAll('\\', '/'))}` })
 
@@ -51,6 +57,7 @@ describe('the commit to review', { concurrency: 4 }, () => {
     const run = await begin(folder)
     await assert.rejects(commitToReview(run), /You're on main\. Move your work to its own branch/)
     git(folder, 'switch', '-qc', 'feature')
+    git(folder, 'push', '-q', 'origin', 'feature')
     await assert.rejects(commitToReview(run), /feature has no commits of its own yet/)
     work(folder, 'local only\n', { push: false })
     await assert.rejects(commitToReview(run), /isn't on origin yet\. Push it first/)
@@ -132,28 +139,29 @@ describe('the commit to review', { concurrency: 4 }, () => {
     assert.equal((await commitToReview(run)).id, second)
   })
 
-  test('is compared with the base of its open pull request', async () => {
+  /** A project that GitHub knows, on a branch made from a release branch. */
+  async function onGitHub() {
     const folder = newProject()
-    const url = git(folder, 'remote', 'get-url', 'origin')
-    renameSync(url, `${url}-github`)
-    git(folder, 'remote', 'set-url', 'origin', `${url}-github`)
     const main = git(folder, 'rev-parse', 'HEAD')
     git(folder, 'switch', '-qc', 'release/1.0')
     const release = commit(folder, 'release.js', 'x\n')
-    const run = await begin(folder)
     git(folder, 'switch', '-qc', 'feature')
+    const run = await begin(folder)
     const id = work(folder)
-    write(folder, '.git/compared', JSON.stringify({ [`repos/a/b/compare/release%2F1.0...${id}`]: release }))
-
     const link = 'https://github.com/a/b/pull/1'
     const found = async (...pullRequests) => {
       const all = pullRequests.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', ...more }))
-      write(folder, '.git/pull-requests', JSON.stringify(all))
+      const compared = { [`repos/a/b/compare/release%2F1.0...${id}`]: release, [`repos/a/b/compare/main...${id}`]: main }
+      write(folder, '.git/github', JSON.stringify({ pullRequests: all, compared }))
       const { base, pullRequest } = await commitToReview(run)
       return [base, pullRequest]
     }
+    return { folder, main, release, link, found }
+  }
+
+  test('is compared with the base of its open pull request', async () => {
+    const { folder, main, release, link, found } = await onGitHub()
     assert.deepEqual(await found({}), [release, link])
-    assert.deepEqual(await found({ baseRefName: 'main' }), [main, link])
     assert.deepEqual(await found(), [main, null])
     // Somebody else's branch can have the same name. This commit is what counts.
     const other = { url: 'another one', headRefOid: release }
@@ -164,9 +172,30 @@ describe('the commit to review', { concurrency: 4 }, () => {
     git(folder, 'push', '-qu', 'origin', 'feature:me/feature')
     assert.deepEqual(await found({ headRefName: 'me/feature' }), [release, link])
 
-    // Without GitHub's answer, nobody here can tell what the pull request changes.
-    rmSync(join(folder, '.git', 'compared'))
-    await assert.rejects(found({ headRefName: 'me/feature' }), { message: /goes into release\/1\.0[^]*Try again/, isTemporary: true })
+    // It can bring something that main already has to the release branch.
+    git(folder, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    assert.deepEqual(await found({ headRefName: 'me/feature' }), [release, link])
+    // Only GitHub knows where it left main when this folder doesn't have it.
+    git(folder, 'update-ref', '-d', 'refs/remotes/origin/main')
+    assert.deepEqual(await found({ headRefName: 'me/feature', baseRefName: 'main' }), [main, link])
+  })
+
+  test("doesn't take silence from GitHub for an answer", async () => {
+    const { folder, main, found } = await onGitHub()
+    const failing = (text) => write(folder, '.git/gh-fails', text)
+    failing('Post "https://api.github.com/graphql": connection reset\nMore details')
+    await assert.rejects(found({}), { message: /^Couldn't ask GitHub about the pull request\. Try again\. Post .*connection reset$/, isTemporary: true })
+    rmSync(join(folder, '.git', 'gh-fails'))
+    await assert.rejects(found({ baseRefName: 'gone' }), /Couldn't ask GitHub.*Not Found/)
+
+    // Where the command line can't see the repository, there's nothing to wait for.
+    for (const text of [
+      'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable.',
+      "GraphQL: Could not resolve to a Repository with the name 'a/b'. (repository)"
+    ]) {
+      failing(text)
+      assert.deepEqual(await found({}), [main, null])
+    }
   })
 
   test('works without a remote', async () => {

@@ -142,14 +142,17 @@ describe('verdicts', { concurrency: 8 }, () => {
   })
 
   test('an answer to somebody else is not the verdict', async () => {
-    const { orca, again } = await planRun((text, chat) => {
-      if (isReminder(text)) return block(text)
-      // The review ended without a word, and then the user asked something.
-      chat.entries.push(...tools(3), user('What would an approval look like?'), assistant(verdict('APPROVE', text)))
-      return { outcome: 'success' }
-    })
-    assert.match(await again(), /^BLOCKED[^]*B1, app\.js:1/)
-    assert.equal(orca.sent.length, 2)
+    for (const [length, seesItRun] of [[3, false], [3, true], [150, true]]) {
+      const { orca, again } = await planRun((text, chat) => {
+        if (isReminder(text)) return block(text)
+        // The review ended without a word, and then the user asked something.
+        chat.entries.push(...tools(length), user('What would an approval look like?'), assistant(verdict('APPROVE', text)))
+        return { outcome: 'success' }
+      })
+      const slow = lateBy(orca, 'wait', async () => ({ status: 'timed_out', stage: 'turn_running' }))
+      assert.match(await again({ orca: seesItRun ? slow : orca }), /^BLOCKED[^]*B1, app\.js:1/)
+      assert.equal(orca.sent.length, 2)
+    }
   })
 
   test('a very long review needs no reminder when the command sees it end', async () => {

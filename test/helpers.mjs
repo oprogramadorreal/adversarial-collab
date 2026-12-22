@@ -8,6 +8,8 @@ import { startRun } from '../src/start.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'collab-test-'))
 process.env.ADVERSARIAL_COLLAB_HOME = join(root, 'home')
+// As on a computer without GitHub's command line, unless a test brings its own.
+process.env.GH_PATH = join(root, 'not-installed')
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
 
 let folders = 0

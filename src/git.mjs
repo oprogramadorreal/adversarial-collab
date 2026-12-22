@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
 
-/** The output of a command, or null when it fails. */
-function output(command, args, cwd, timeoutMs) {
+/** Runs a command, and says how it ended instead of failing. */
+function run(command, args, cwd, timeoutMs) {
   return new Promise((resolve) => {
     const options = {
       cwd,
@@ -17,12 +17,26 @@ function output(command, args, cwd, timeoutMs) {
       timeout: timeoutMs,
       windowsHide: true
     }
-    execFile(command, args, options, (error, stdout) => resolve(error ? null : stdout.replace(/\r?\n$/, '')))
+    execFile(command, args, options, (error, stdout, stderr) => resolve({ error, stdout: stdout.replace(/\r?\n$/, ''), stderr }))
   })
 }
 
-const git = (cwd, ...args) => output('git', args, cwd, 60_000)
-const gitHub = (cwd, ...args) => output(process.env.GH_PATH || 'gh', args, cwd, 20_000)
+/** What Git answers, or null when it can't. */
+async function git(cwd, ...args) {
+  const { error, stdout } = await run('git', args, cwd, 60_000)
+  return error ? null : stdout
+}
+
+/** GitHub's command line says one of these about a repository that isn't on GitHub, or that it can't see. */
+const NOT_THERE = /gh auth login|Could not resolve to a Repository/
+
+/** What GitHub answers, or null when its command line isn't installed or can't see this repository. */
+async function gitHub(cwd, ...args) {
+  const { error, stdout, stderr } = await run(process.env.GH_PATH || 'gh', args, cwd, 20_000)
+  if (!error) return stdout
+  if (error.code === 'ENOENT' || NOT_THERE.test(stderr)) return null
+  throw new Problem(`Couldn't ask GitHub about the pull request. Try again. ${stderr.split('\n', 1)[0]}`.trim(), { isTemporary: true })
+}
 
 /** The base of a repository that had no commits when the run started. */
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -106,16 +120,15 @@ export async function commitToReview({ workspace, goal, start }) {
   if (branch === mainBranch && start.head) throw new Problem(`You're on ${branch}. Move your work to its own branch first.`)
   refuseLooseChanges(changes, start.changes)
 
-  const target = { id: head, base: await baseOf(workspace, remote, mainBranch, start), branch, changes, pullRequest: null }
-  if (target.base === head) throw new Problem(`${branch} has no commits of its own yet.`)
-  if (goal !== 'pr') return target
-
-  const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
-  const pullRequest = await openPullRequest(workspace, remotes, pushedAs, head)
-  if (!pullRequest) return target
-  // What counts is what the pull request changes, and it doesn't have to go into the main branch.
-  const base = pullRequest.base === mainBranch ? target.base : await baseOnGitHub(workspace, pullRequest, head)
-  return { ...target, base, pullRequest: pullRequest.url }
+  let pullRequest = null
+  if (goal === 'pr') {
+    const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
+    pullRequest = await openPullRequest(workspace, pushedAs, head)
+  }
+  // What counts is what the pull request changes, and only GitHub knows that for sure.
+  const base = pullRequest?.base ?? (await baseOf(workspace, remote, mainBranch, start))
+  if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
+  return { id: head, base, branch, changes, pullRequest: pullRequest?.url ?? null }
 }
 
 /** Where the branch left the main one, or the commit this run started from. */
@@ -147,28 +160,15 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
   )
 }
 
-/** The open pull request that ends in this commit, if GitHub's command line is here and finds one. */
-async function openPullRequest(workspace, remotes, branch, commit) {
-  if (!remotes.some(({ url }) => /github/i.test(url))) return null
+/** The open pull request that ends in this commit, and where its work left the branch it goes into. */
+async function openPullRequest(workspace, branch, commit) {
   const found = await gitHub(workspace, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName')
-  try {
-    const { url, baseRefName } = JSON.parse(found).find(({ headRefOid }) => headRefOid === commit)
-    return { url, base: baseRefName }
-  } catch {
-    return null
-  }
-}
-
-/** Where the work left the branch that a pull request goes into. That branch doesn't have to be in this folder. */
-async function baseOnGitHub(workspace, { url, base }, commit) {
-  const { hostname, pathname } = new URL(url)
+  const pullRequest = JSON.parse(found ?? '[]').find(({ headRefOid }) => headRefOid === commit)
+  if (!pullRequest) return null
+  const { hostname, pathname } = new URL(pullRequest.url)
   const [, owner, repo] = pathname.split('/')
-  const compare = `repos/${owner}/${repo}/compare/${encodeURIComponent(base)}...${commit}`
-  const found = await gitHub(workspace, 'api', '--hostname', hostname, compare, '--jq', '.merge_base_commit.sha')
-  if (!found) {
-    throw new Problem(`The pull request goes into ${base}, and GitHub didn't say what it changes there. Try again.`, { isTemporary: true })
-  }
-  return found
+  const compare = `repos/${owner}/${repo}/compare/${encodeURIComponent(pullRequest.baseRefName)}...${commit}`
+  return { url: pullRequest.url, base: await gitHub(workspace, 'api', '--hostname', hostname, compare, '--jq', '.merge_base_commit.sha') }
 }
 
 /**

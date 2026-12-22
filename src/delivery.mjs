@@ -96,14 +96,14 @@ async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }
       if (turn.isRunning) {
         sawItRunning = true
       } else {
-        const { isDirect, reply, earlier, state } = await turnOf(sessionId, item, orca, isAnswer)
+        const { asked, isDirect, reply, earlier, state } = await turnOf(sessionId, item, orca, isAnswer)
         quietChecks = state === 'working' ? 0 : quietChecks + 1
         // When Orca can't say that the turn ended, the chat has to say it's done or stay quiet for a while.
         const isOver = turn.hasEnded || state === 'done' || quietChecks >= 5
         if (isOver && reply) {
-          // When the chat can't show that it's the answer, it's only certain if this command just saw
-          // that turn end.
-          const isFromThatTurn = isDirect || sawItRunning
+          // A very long turn pushes its own question out of sight. Then the reply is only certain to be
+          // from that turn when this command just saw it end.
+          const isFromThatTurn = isDirect && (asked || sawItRunning)
           const notes = [
             turn.cut && `[Its turn ended early: ${turn.cut}.]`,
             !isFromThatTurn && '[This can be about something else in its chat, so check that it answers you.]'
@@ -148,8 +148,8 @@ async function turnOfRequest(requestId, until, orca) {
 
 /**
  * What a chat said to the message with this mark. `asked` says if it got the message, and is
- * undefined when that's too far back to read: a long turn pushes its own question off the page.
- * `isDirect` says that nobody else wrote to it between the message and the reply.
+ * undefined when that's too far back to read. `isDirect` says that nobody else is seen writing to it
+ * between the message and the reply.
  */
 async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const { entries, state, limited } = await orca.read(sessionId)
@@ -166,7 +166,7 @@ async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const replies = repliesIn(next < 0 ? after : after.slice(0, next))
   return {
     asked: at >= 0 || undefined,
-    isDirect: at >= 0 && (firstUser < 0 || firstUser > firstReply),
+    isDirect: firstUser < 0 || firstUser > firstReply,
     // From the first answer to the end. Without one, it's -1 and so the last thing it said.
     reply: replies.slice(replies.findIndex((text) => isAnswer(text, item))).join('\n\n'),
     earlier: at < 0 ? undefined : repliesIn(entries.slice(0, at)).at(-1),
