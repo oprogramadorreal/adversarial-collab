@@ -24,6 +24,7 @@ You lead the task from this chat. Your reviewers are the other agent, each in a 
    ```
 
    - Add `--reviewers 2` if the user wants two reviewers.
+   - Add `--goal current-branch` if the user wants the work on the branch they're on, without a new branch or pull request.
    - Add `--goal plan` if the user only wants a plan, with no changes to the project.
    - In Codex, run it with escalated permissions: the sandbox can't reach Orca.
 

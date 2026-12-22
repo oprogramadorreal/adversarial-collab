@@ -88,6 +88,22 @@ test('starting a task sends every choice, empties the form and shows the run', a
   isClean()
 })
 
+test('work can stay on the branch, and the form says what that means', async () => {
+  await open()
+  const FINISH = { label: 'Finish with' }
+  assert.deepEqual([panel.valueOf(FINISH), optionsOf(FINISH)], ['pr', ['A pull request', 'Commits on this branch', 'A plan only, no changes']])
+  assert.ok(!sees(/commits and pushes to/), 'nothing more to read for the others')
+  await panel.toggle(PROMPTS)
+  await panel.select(FINISH, 'current-branch')
+  assert.ok(sees(/The lead commits and pushes to main as it works, before the review is over\. If it has an open pull request, that one is updated\./))
+  assert.equal(asked('collab.prompts').at(-1)?.input.goal, 'current-branch')
+  await panel.emit('workspace.changed', { context: { displayName: 'my-folder', branch: '', terminals: [] } })
+  await panel.type(TEXT, 'Fix it', { submit: true })
+  assert.equal(asked('collab.start')[0].input.goal, 'current-branch')
+  assert.equal((panel.persisted.workspace.form as { goal: string }).goal, 'pr', 'the next task starts from the usual choice')
+  isClean()
+})
+
 test('Ctrl+Enter starts, and an empty form does not', async () => {
   await open()
   assert.equal(panel.tree() !== null && panel.find({ role: 'button', text: 'Start' })?.props.disabled, true)

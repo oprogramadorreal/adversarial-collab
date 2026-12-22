@@ -93,25 +93,35 @@ export async function reposIn(folder, levels = 3) {
   return found.flat().sort()
 }
 
-/** The commit and the uncommitted files of each of these repositories, or null for one that Git can't read. */
-async function lookAtEach(folder, repos) {
+/**
+ * The commit, the branch and the uncommitted files of each of these repositories, or null for one that Git
+ * can't read. `staysHere` adds the remote that the branch goes to, or why that's unclear.
+ */
+async function lookAtEach(folder, repos, staysHere = false) {
   const found = {}
   // Not all at once: there can be hundreds, and a Mac only lets a program have so many open files.
   for (let i = 0; i < repos.length; i += 16) {
     await Promise.all(repos.slice(i, i + 16).map(async (repo) => {
       const project = await lookAt(join(folder, repo))
-      found[repo] = project && { head: project.head, changes: project.changes }
+      found[repo] = project && { head: project.head, branch: project.branch, changes: project.changes }
+      if (!project || !staysHere) return
+      try {
+        Object.assign(found[repo], await remoteFor(join(folder, repo), project))
+      } catch (error) {
+        if (!(error instanceof Problem)) throw error
+        found[repo].unclear = error.message
+      }
     }))
   }
   return found
 }
 
 /** What a run remembers about each repository in a folder. Null when the folder has none, or is one itself. */
-export async function lookInside(folder) {
+export async function lookInside(folder, staysHere = false) {
   if (existsSync(join(folder, '.git'))) return null
   const repos = await reposIn(folder)
   if (!repos.length) return null
-  const found = await lookAtEach(folder, repos)
+  const found = await lookAtEach(folder, repos, staysHere)
   if (!Object.values(found).some(Boolean)) throw new Problem(`Git can't read any of the repositories in this folder. Run git status in ${repos[0]} to see why.`)
   return found
 }
@@ -141,6 +151,60 @@ export async function remotesOf(folder) {
     .sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'))
 }
 
+/** A name like origin/feature, as the remote and its branch. Nothing if there's no such remote. */
+function splitName(place, remotes) {
+  const remote = remotes.find(({ name }) => place?.startsWith(`${name}/`))?.name
+  return remote && { remote, name: place.slice(remote.length + 1) }
+}
+
+/**
+ * Where work on the user's branch goes: always to the branch with the same name on this `remote`. `isNew`
+ * says that none has it yet, so another one is fine too. Nothing without remotes. When it could belong to
+ * a branch with another name, only the user knows if that's the same one, or the one this was made from.
+ */
+export async function remoteFor(folder, { branch, upstream }) {
+  const found = await findRemote(folder, { branch, upstream })
+  // Names that can't go in this command are refused now, and not after all the work.
+  if (found.remote) pushCommand({ ...found, branch })
+  return found
+}
+
+async function findRemote(folder, { branch, upstream }) {
+  const remotes = await remotesOf(folder)
+  if (!branch || !remotes.length) return {}
+  // What the user told Git comes first. That's how people work who read from one repository and push to a fork.
+  const chosen = (await git(folder, 'config', '--get', `branch.${branch}.pushRemote`)) || (await git(folder, 'config', '--get', 'remote.pushDefault'))
+  if (chosen && !remotes.some(({ name }) => name === chosen)) {
+    throw new Problem(`It isn't clear where to push ${branch}: Git's pushRemote or pushDefault setting says ${chosen}, and there's no remote with that name. Change the setting, then start again.`)
+  }
+  const followed = splitName(upstream, remotes)
+  if (followed && (!chosen || followed.remote === chosen)) {
+    if (followed.name === branch) return { remote: followed.remote }
+    if (followed.name !== (await mainBranchOf(folder, followed.remote))) {
+      throw new Problem(`It isn't clear where to push ${branch}, because it follows ${upstream}. If that's the same branch, give it that name here too: git branch -m ${inAShell(followed.name)}. If ${branch} was only made from it: git branch --unset-upstream. Then start again.`)
+    }
+  }
+  if (chosen) return { remote: chosen }
+  const sameName = await git(folder, 'for-each-ref', '--format=%(refname:lstrip=2)', `refs/remotes/*/${branch}`)
+  const places = (sameName ?? '').split('\n').filter((place) => splitName(place, remotes)?.name === branch)
+  if (places.length > 1) throw new Problem(`It isn't clear where to push ${branch}, because there's ${places.join(' and ')}. Choose the one to follow, like this: git branch -u ${inAShell(places[0])}. Then start again.`)
+  return places.length ? { remote: splitName(places[0], remotes).remote } : { remote: remotes[0].name, isNew: true }
+}
+
+/**
+ * How to push it there. With both ends in full, none of Git's settings can send it somewhere else. What the
+ * branch follows only changes when it's new there.
+ */
+export const pushCommand = ({ remote, branch, isNew }) =>
+  `git push ${isNew ? '-u ' : ''}${inAShell(remote)} ${inAShell(`refs/heads/${branch}:refs/heads/${branch}`)}`
+
+/** A name for a command line. In single quotes, PowerShell and the others all take everything as it is, but not a quote itself. */
+function inAShell(name) {
+  if (/^\w[\w./:-]*$/.test(name)) return name
+  if (/^-|["'\u2018-\u201B]/.test(name)) throw new Problem(`${name} can't go in a command safely, because of a character in that name. Give it a simpler name, then start again.`)
+  return `'${name}'`
+}
+
 async function mainBranchOf(folder, remote) {
   if (remote) {
     const known = await git(folder, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`)
@@ -167,6 +231,11 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
   const { head, branch, upstream, changes } = project
   if (!head) throw new Problem("There's no commit to review yet.")
   if (!branch) throw new Problem("You're not on a branch. Switch to the one with your work.")
+  if (goal === 'current-branch') {
+    const pullRequest = await checkTheirBranch({ workspace, project, start, known })
+    // The branch can have a lot from before this task, and so can its pull request.
+    return { id: head, base: start.head ?? EMPTY_TREE, branch, changes, pullRequest }
+  }
   const remotes = await remotesOf(workspace)
   const remote = remotes[0]?.name
   const mainBranch = await mainBranchOf(workspace, remote)
@@ -182,6 +251,59 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
   const base = pullRequest?.base ?? (await baseOf(workspace, remote, mainBranch, start))
   if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
   return { id: head, base, branch, changes, pullRequest: pullRequest?.url ?? null }
+}
+
+/**
+ * For work that stays on the user's branch: it's still that one, with all it had, and the new commits are
+ * where its pull request comes from. Returns the link of that one, or null when none is open.
+ */
+async function checkTheirBranch({ workspace, project: { head, branch, upstream, changes }, start, known }) {
+  if (start.branch && branch !== start.branch) throw new Problem(`You're on ${branch}, but the user wants this task on ${start.branch}. Move your work there.`)
+  if (start.head && (await git(workspace, 'merge-base', '--is-ancestor', start.head, 'HEAD')) === null) {
+    throw new Problem(`${branch} no longer has the commit that this task started from, ${start.head.slice(0, 12)}. If you rewrote the branch, bring that commit back. If the user did, tell them to start a new task from here.`)
+  }
+  refuseLooseChanges(changes, start.changes)
+  if (head === start.head) throw new Problem(`${branch} has no new commits since this task started.`)
+
+  const remotes = await remotesOf(workspace)
+  const followed = splitName(upstream, remotes)
+  let { remote, isNew = !remote } = start
+  if (isNew) remote = followed?.name === branch ? followed.remote : (remote ?? remotes[0]?.name)
+  if (!remote) return null
+  // It can be pushed to another address than it's read from, and even to several.
+  const [readFrom, pushedTo] = await Promise.all([[], ['--push', '--all']].map((which) => git(workspace, 'remote', 'get-url', ...which, remote)))
+  const addresses = (pushedTo ?? '').split('\n')
+  for (const address of addresses) {
+    const listed = await git(workspace, 'ls-remote', !address || address === readFrom ? remote : address, `refs/heads/${branch}`)
+    if (listed === null) throw new Problem(`Couldn't reach ${remote} to check that your commit is pushed. Try again.`, { isTemporary: true })
+    if (listed.split('\t')[0] !== head) throw new Problem(`Your latest commit, ${head.slice(0, 12)}, isn't on ${remote} yet. Push it first: ${pushCommand({ remote, branch, isNew })}`)
+  }
+  return pullRequestFrom({ workspace, addresses, branch, commit: head, known })
+}
+
+/** The link of the open pull request that comes from this branch at one of these addresses. Forks can have the same name, and even the same commit. */
+async function pullRequestFrom({ workspace, addresses, branch, commit, known }) {
+  const fields = 'url,headRefOid,headRepository,headRepositoryOwner'
+  const open = JSON.parse((await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--limit', '1000', '--json', fields)) ?? '[]')
+  if (!open.length) return null
+  const from = (repos) => {
+    const names = repos.map((repo) => repo?.toLowerCase())
+    return open.filter(({ headRepository, headRepositoryOwner }) => names.includes(`${headRepositoryOwner?.login}/${headRepository?.name}`.toLowerCase()))
+  }
+  const repos = addresses.map((address) => address.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/'))
+  let own = from(repos)
+  if (!own.length) {
+    // An address can have an old name, which GitHub still knows. If it doesn't, that's an answer too.
+    const { hostname } = new URL(open[0].url)
+    own = from(await Promise.all(repos.map((repo) => gitHub(workspace, false, 'api', '--hostname', hostname, `repos/${repo}`, '--jq', '.full_name').catch((error) => {
+      if (/HTTP 404/.test(error.message)) return null
+      throw error
+    }))))
+  }
+  if (!own.length) return null
+  const { url } = own.find(({ headRefOid }) => headRefOid === commit) ?? {}
+  if (url) return url
+  throw new Problem(`${own[0].url} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
 }
 
 /** Where the branch left the main one, or the commit this run started from. */

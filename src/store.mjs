@@ -79,6 +79,9 @@ export function commitsOf(run, { commits, target, branch, base }) {
   return commits ?? [{ repo: '', id: target, branch, base, isPushed: run.goal === 'pr' }]
 }
 
+/** The branches of these commits, each one once. */
+export const branchesOf = (commits) => [...new Set(commits.map(({ branch }) => branch))].join(', ')
+
 /** The link of each repository's pull request, or null when it has none. Up to version 1.1 there was only one. */
 export const pullRequestsOf = (run) => run.pullRequests ?? (run.pullRequest ? { '': run.pullRequest } : {})
 

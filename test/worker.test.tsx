@@ -2,8 +2,9 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { deactivate, workerWith } from '../src/worker.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { commit, fakeOrca, folderWith, newFolder, newProject, withoutPrograms, work } from './helpers.mjs'
+import { commit, fakeOrca, folderWith, newFolder, newProject, withoutPrograms, work, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -184,6 +185,24 @@ test('what is changed after Start is for the next task', async () => {
   await choose('')
   const [, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: '1', goal: 'plan', workspaceId: 'identity:0' })
   assert.equal(reviewer.isOwn, true)
+  await worker.request('collab.changePrompt', { role: 'reviewer', text: reviewer.original })
+})
+
+test('work on this branch starts from the panel, and is checked with a text of your own', async () => {
+  const cli = await open([newProject()])
+  const start = (goal: string) => worker.request('collab.start', { ...request, goal, workspaceId: 'identity:0' })
+  const { id } = await start('current-branch')
+  await until(() => loadRun(id).status === 'running')
+  assert.deepEqual([loadRun(id).goal, loadRun(id).start.branch], ['current-branch', 'main'])
+  assert.match(cli.launched[1].prompt, /on the branch we're on, main\./)
+
+  // Saved before anybody could choose this.
+  await worker.request('collab.changePrompt', { role: 'reviewer', text: 'Mine: {{task}} {{rules}}' })
+  write(join(homedir(), '.adversarial-collab', 'prompts'), 'reviewer.md', '{{task}} {{#if plan}}{{rules}}{{/if}}{{#if pull_request}}{{rules}}{{/if}}{{#if only_branch}}{{rules}}{{/if}}')
+  await assert.rejects(start('current-branch'), /your own text for the reviewer when the work stays on this branch/)
+  const plan = await start('plan')
+  await until(() => loadRun(plan.id).status === 'running')
+  const [, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: '1', goal: 'plan', workspaceId: 'identity:0' })
   await worker.request('collab.changePrompt', { role: 'reviewer', text: reviewer.original })
 })
 

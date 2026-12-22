@@ -39,7 +39,7 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 
 1. Open your project in Orca and press **Ctrl+Alt+J**, or **Cmd+Option+J** on a Mac. It's also in the right sidebar.
 2. Write what you want done, as you would to a single agent.
-3. Choose who leads, one or two reviewers, and if you want a pull request or only a plan. The reviewers are always the other agent.
+3. Choose who leads, one or two reviewers, and what to finish with: a pull request, commits on the branch you're on, or only a plan. The reviewers are always the other agent.
 4. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
 5. Press **Start**.
 
@@ -55,7 +55,7 @@ This is the way to include images. First turn on **Slash command** in the panel.
 /adversarial-collab Make the settings page look like this screenshot
 ```
 
-In Codex it's `$adversarial-collab`. The chat you type it in leads, with the model it already has. The reviewers get the ones you chose in the panel. You can add things like "with two reviewers" or "just the plan".
+In Codex it's `$adversarial-collab`. The chat you type it in leads, with the model it already has. The reviewers get the ones you chose in the panel. You can add things like "with two reviewers", "on this branch" or "just the plan".
 
 ### Change what the agents are told
 
@@ -70,6 +70,8 @@ Words like `{{task}}` are filled in when a task starts. If you take out one that
 3. Each reviewer approves or blocks the exact commit, and says why. A new commit needs a new review.
 4. When all of them approve, the lead marks the pull request as ready. **It never merges. That's up to you.**
 5. If they still disagree after three rounds, they stop and you get both sides.
+
+To go on with a branch you already have, choose **Commits on this branch**. The lead then commits and pushes there as it works, also when it's your main branch, together with any commits you hadn't pushed yet. The commits go to the branch with the same name on the remote. The reviewers look at what's new since the task started. If the branch has an open pull request, it's updated and stays a draft or ready, as it was. If it has none, you don't get one.
 
 If your project has no remote, you get a local branch. If it's a folder with several repositories inside, you get a branch and a pull request in each one that had to change, and one approval for all of them together. If you only want a plan, nothing in your project changes.
 

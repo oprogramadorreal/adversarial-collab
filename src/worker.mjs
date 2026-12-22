@@ -56,7 +56,7 @@ export const workerWith = (cli) => (orca) => {
     // All of this before the first wait: a second start has to see the first one, and what's changed after
     // Start is for the next task.
     if (starting.has(workspaceId)) throw new Problem('A task is already starting here. It shows up in a moment.')
-    const settings = settingsNow()
+    const settings = settingsNow(request.goal)
     // The panel waits 120 seconds. Closing it is no reason to stop: whoever pressed Start still wants the task.
     const until = Date.now() + 110_000
     starting.add(workspaceId)

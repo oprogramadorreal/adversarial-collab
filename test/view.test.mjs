@@ -130,6 +130,14 @@ describe('what the panel says about the run', () => {
     assert.equal(view.plan, '# The plan')
   })
 
+  test('approved work on the branch that the user had', () => {
+    const approved = { goal: 'current-branch', status: 'approved' }
+    const commit = (repo, branch) => ({ repo, id: COMMIT, branch, base: LATER, isPushed: true })
+    const text = (...commits) => see({ ...approved, rounds: [round(1, 'approved', { commits })] }).notice.text
+    assert.equal(text(commit('', 'main')), 'By the reviewer, on commit 4f1c2ab. The work is on main.')
+    assert.match(text(commit('api', 'main'), commit('docs', 'main'), commit('site', 'dev')), /The work is on main, dev\.$/)
+  })
+
   test('no agreement', () => {
     const { notice, isOver } = see({ status: 'needs-human', rounds: [1, 2, 3].map((number) => round(number, 'blocked')) })
     assert.deepEqual([notice.title, notice.tone, isOver], ['No agreement after 3 rounds', 'warning', true])
@@ -140,6 +148,7 @@ describe('what the panel says about the run', () => {
     assert.equal(view.notice.text, "Orca can't open it")
     assert.deepEqual(view.retry, { task: 'Add a CSV export', reviewers: '1', goal: 'pr' })
     assert.equal(see().retry, null)
+    for (const goal of ['pr', 'current-branch', 'plan']) assert.equal(see({ status: 'failed', goal }).retry.goal, goal)
   })
 
   test('a start that was cut short is not shown as opening forever', () => {

@@ -72,6 +72,7 @@ export default defineCheck({
     }),
     persisted: { workspace: twoReviewers }
   },
+  'form for this branch': { ...seeing(null), persisted: { workspace: { form: { ...twoReviewers.form, reviewers: '1', goal: 'current-branch' } } } },
   'form without lists': seeing(null, {
     'collab.models': { claude: models.claude, codex: { models: [], problem: 'Codex is signed out. Sign in, then try again.' } }
   }),

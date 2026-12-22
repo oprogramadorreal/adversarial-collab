@@ -1,7 +1,7 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
-import { lookAt, lookInside, remotesOf } from './git.mjs'
+import { lookAt, lookInside, pushCommand, remoteFor, remotesOf } from './git.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
@@ -15,7 +15,7 @@ const opposite = (agent) => (agent === 'claude' ? 'codex' : 'claude')
 const reviewersFor = (count) => (count === 2 ? ['A', 'B'].map((letter) => ({ letter, name: `Reviewer ${letter}` })) : [{ letter: 'A', name: 'Reviewer' }])
 
 /** What a person chose for every new task. A task uses what this says at the moment it's started. */
-export const settingsNow = () => ({ chosen: chosenModels(), texts: { lead: textFor('lead'), reviewer: textFor('reviewer') } })
+export const settingsNow = (goal) => ({ chosen: chosenModels(), texts: { lead: textFor('lead', goal), reviewer: textFor('reviewer', goal) } })
 
 /**
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
@@ -23,7 +23,7 @@ export const settingsNow = () => ({ chosen: chosenModels(), texts: { lead: textF
  * `onCreated` gets the run before any chat opens. From then on, a failure is also saved in the run.
  * After `until`, nothing opens any more, because whoever asked has stopped waiting.
  */
-export async function startRun(request, { orca = realOrca, onCreated = () => {}, settings = settingsNow(), until = Infinity } = {}) {
+export async function startRun(request, { orca = realOrca, onCreated = () => {}, settings = settingsNow(request.goal), until = Infinity } = {}) {
   const { workspace, selector = `path:${workspace}`, leadChat = null } = request
   const task = request.task?.trim()
   if (!task) throw new Problem('Write what you want done first.')
@@ -55,7 +55,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     status: 'starting',
     workspace,
     goal,
-    start: repos ? { repos } : { head: project?.head ?? null, changes: project?.changes ?? {} },
+    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, changes: project?.changes ?? {} },
     lead: { agent: lead, sessionId: leadChat, ...leadSetup },
     reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, agent: reviewerAgent, sessionId: null, ...reviewerSetups[index] })),
     maxRounds: MAX_ROUNDS,
@@ -111,9 +111,13 @@ async function settle({ lead, goal, workspace, ...request }) {
   const count = Number(request.reviewers ?? 1)
   if (!Object.hasOwn(AGENTS, lead)) throw new Problem('The lead must be claude or codex.')
   if (count !== 1 && count !== 2) throw new Problem('Choose 1 or 2 reviewers.')
-  if (!['pr', 'plan'].includes(goal)) throw new Problem('The goal must be pr or plan.')
+  if (!['pr', 'current-branch', 'plan'].includes(goal)) throw new Problem('The goal must be pr, current-branch or plan.')
   const [project, remotes] = goal === 'plan' ? [null, []] : await Promise.all([lookAt(workspace), remotesOf(workspace)])
-  const repos = goal === 'plan' || project ? null : await lookInside(workspace)
+  const repos = goal === 'plan' || project ? null : await lookInside(workspace, goal === 'current-branch')
+  if (goal === 'current-branch' && project) {
+    if (!project.branch) throw new Problem("This project isn't on a branch right now, so there's none to stay on. Switch to one first, or finish with a pull request.")
+    Object.assign(project, await remoteFor(workspace, project))
+  }
   return {
     lead,
     reviewerAgent: opposite(lead),
@@ -130,18 +134,24 @@ async function settle({ lead, goal, workspace, ...request }) {
 
 const ROLES = ['lead', 'reviewer']
 
-/** The panel promises these, so a text can say them anywhere, but can't leave them out. `inside` is for a folder with several repositories. */
+/** The panel promises these, so a text can say them anywhere, but can't leave them out. `inside` is for a folder with several repositories, and `here` for the branch that's checked out. */
 const RULES = {
   lead: {
     plan: 'This is planning only. Nobody changes project files, creates branches or commits.',
     work: "You make every change: code, tests and commits. Reviewers don't touch the repo.",
     inside:
-      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote. Leave the others alone. One review covers all of them together: give `review` the folder of each one you changed, in the same command."
+      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote. Leave the others alone. One review covers all of them together: give `review` the folder of each one you changed, in the same command.",
+    here: "You make every change: code, tests and commits. Reviewers don't touch the repo. I want this work on the branch we're on, {{branch}}. Don't create another branch or switch to one. {{#if push}}Commit as you go, and push with exactly this, so that it goes to the right place: `{{push}}`. If the branch has an open PR, keep it up to date. If it has none, don't open one.{{else}}Commit as you go. This repo has no remote, so there's nothing to push and no PR.{{/if}}",
+    hereInside:
+      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, I want the work on the branch it's on now. Don't create another branch or switch to one, and if it isn't on a branch, ask me first. Commit as you go, and push with exactly this, so that it goes to the right place: `git push origin refs/heads/<branch>:refs/heads/<branch>`.{{#if others}} In these, use this instead: {{others}}.{{/if}} Only commit if it has no remote. If the branch has an open PR, keep it up to date. If it has none, don't open one. Leave the other repositories alone.{{#if unclear}} Also {{unclear}}: it isn't clear where to push the branch there, so if the task needs it, stop and tell me.{{/if}} One review covers all of them together: give `review` the folder of each one you changed, in the same command."
   },
   reviewer: {
     plan: "This is planning only. Don't change anything in the project.",
     work: "The lead makes all the changes. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards.",
-    inside: "The lead makes all the changes. This folder has several Git repositories inside. Don't edit files in any of them, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards in each one."
+    inside: "The lead makes all the changes. This folder has several Git repositories inside. Don't edit files in any of them, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards in each one.",
+    here: "The lead makes all the changes. The user wants them on the branch we're on, {{branch}}, so having no new branch or PR isn't a problem. If the branch already has an open PR, the lead keeps it up to date. You review what changed since this task started, and what was on the branch before is only context. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards.",
+    hereInside:
+      "The lead makes all the changes. This folder has several Git repositories inside. The user wants the work on the branch that each one is on now, so having no new branch or PR isn't a problem. If a branch already has an open PR, the lead keeps it up to date. You review what changed since this task started, and what was on a branch before is only context. Don't edit files in any of them, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards in each one."
   }
 }
 
@@ -157,6 +167,7 @@ const NEEDED = {
 }
 
 function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, task }) {
+  const hasNoRepo = goal !== 'plan' && !project && !repos
   const changesInside = Object.entries(repos ?? {}).flatMap(([repo, project]) => Object.keys(project?.changes ?? {}).map((path) => `${repo}/${path}`))
   return {
     task,
@@ -169,18 +180,33 @@ function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, 
     two: reviewers.length === 2,
     plan: goal === 'plan',
     pull_request: goal === 'pr',
-    only_branch: goal === 'branch',
+    current_branch: goal === 'current-branch' && !hasNoRepo,
+    only_branch: goal === 'branch' || hasNoRepo,
     local_branch: goal === 'branch' && project !== null,
-    no_repo: goal === 'branch' && project === null,
+    no_repo: hasNoRepo,
     claude_leads: lead === 'claude',
     codex_leads: lead === 'codex'
   }
 }
 
+/** Which of the rules apply. Without a repository there's no branch to stay on yet. */
+function rulesFor(role, { goal, project, repos }) {
+  if (goal === 'plan') return RULES[role].plan
+  if (goal !== 'current-branch' || !(project || repos)) return RULES[role][repos ? 'inside' : 'work']
+  if (!repos) return fill(RULES[role].here, { branch: project.branch, push: project.remote && pushCommand(project) })
+  const each = Object.keys(repos).sort().map((repo) => [repo, repos[repo]]).filter(([, project]) => project)
+  // All of the others, however many: one that's missing here would be pushed to the wrong place.
+  const isUsual = ({ remote, branch }) => pushCommand({ remote, branch }) === `git push origin refs/heads/${branch}:refs/heads/${branch}`
+  return fill(RULES[role].hereInside, {
+    others: each.filter(([, project]) => project.remote && !isUsual(project)).map(([repo, project]) => `${repo}: \`${pushCommand(project)}\``).join(', '),
+    unclear: each.filter(([, { unclear }]) => unclear).map(([repo]) => repo).join(', ')
+  })
+}
+
 /** Fills in a role's text for each agent that has it, as [{ name, text }]. `other` replaces some of the values. */
 function fillFor(role, text, details, other = {}) {
   const { ask, review, ...shared } = valuesFor(details)
-  const values = { ...shared, rules: RULES[role][details.goal === 'plan' ? 'plan' : details.repos ? 'inside' : 'work'] }
+  const values = { ...shared, rules: rulesFor(role, details) }
   if (role === 'lead') return [{ name: 'Lead', text: fill(text, { ...values, ask, review, ...other }).trim() }]
   return details.reviewers.map(({ letter, name }) => ({
     name,
@@ -194,16 +220,19 @@ function fillFor(role, text, details, other = {}) {
   }))
 }
 
+const clean = { branch: 'a-branch-with-quite-a-long-name', remote: 'origin', changes: {} }
+const changed = { ...clean, changes: { 'notes.txt': '' } }
+const inside = { 'my-app': changed }
+/** The kinds of task that a text is tried with, as [goal, project, repos]. */
+const PLACES = [['plan', null], ['pr', clean], ['pr', changed], ['branch', clean], ['branch', changed], ['branch', null], ['pr', null, inside]]
+const PLACES_ON_THIS_BRANCH = [['current-branch', clean], ['current-branch', changed], ['current-branch', null], ['current-branch', null, inside]]
+
 /** A person can write anything in their own text. It has to work for every kind of task, not only the next one. */
-function check(role, text) {
+function check(role, text, places = [...PLACES, ...PLACES_ON_THIS_BRANCH]) {
   // Orca doesn't show longer ones in a text field.
   if (text.length > 16_000) throw new Problem('This text is too long. It can have 16,000 characters.')
   // Nobody types these, so what's found afterwards was really filled in.
   const marks = Object.fromEntries(Object.keys(NEEDED[role]).map((name) => [name, `\uE000${name}\uE000`]))
-  const clean = { changes: {} }
-  const changed = { changes: { 'notes.txt': '' } }
-  const inside = { 'my-app': changed }
-  const places = [['plan', null], ['pr', clean], ['pr', changed], ['branch', clean], ['branch', changed], ['branch', null], ['pr', null, inside]]
   for (const lead of Object.keys(AGENTS)) {
     for (const count of [1, 2]) {
       for (const [goal, project, repos = null] of places) {
@@ -220,14 +249,18 @@ function check(role, text) {
   }
 }
 
-/** The person's own text for a role, or else the original. */
-function textFor(role) {
+/**
+ * The person's own text for a role, or else the original. It can be from before version 1.3, when nobody
+ * could choose `current-branch`. If it doesn't work for that, it still does for everything else.
+ */
+function textFor(role, goal) {
+  const isOnThisBranch = goal === 'current-branch'
   const own = ownPrompt(role)
   if (own === null) return originalPrompt(role)
   try {
-    check(role, own)
+    check(role, own, isOnThisBranch ? PLACES_ON_THIS_BRANCH : PLACES)
   } catch (error) {
-    throw new Problem(`There's a problem in your own text for the ${role}. ${error.message} Edit the prompt in the panel.`)
+    throw new Problem(`There's a problem in your own text for the ${role}${isOnThisBranch ? ' when the work stays on this branch' : ''}. ${error.message} Edit the prompt in the panel.`)
   }
   return own
 }
@@ -240,7 +273,7 @@ export async function seePrompts(request) {
     const original = originalPrompt(role)
     const about = { role, text: own ?? original, original, isOwn: own !== null }
     try {
-      return { ...about, results: fillFor(role, textFor(role), details), problem: '' }
+      return { ...about, results: fillFor(role, textFor(role, request.goal), details), problem: '' }
     } catch (error) {
       if (!(error instanceof Problem)) throw error
       return { ...about, results: [], problem: error.message }
