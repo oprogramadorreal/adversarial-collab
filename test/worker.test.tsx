@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { deactivate, workerWith } from '../src/worker.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
-import { commit, fakeOrca, newFolder, newProject, work } from './helpers.mjs'
+import { commit, fakeOrca, newFolder, newProject, withoutPrograms, work } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -36,7 +36,7 @@ async function until(isTrue: () => boolean) {
 
 test('a run shows up at once, and then as its chats open', async () => {
   const cli = await open([newFolder()])
-  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null })
+  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, hasCommand: false })
   const view = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   assert.deepEqual(view.agents.map(({ doing }) => doing), ['Opening', 'Opening'])
   await until(() => loadRun(view.id).status === 'running')
@@ -82,6 +82,22 @@ test('mistakes are refused before a run exists', async () => {
   await open([newFolder()])
   await assert.rejects(worker.request('collab.start', { ...request, task: ' ', workspaceId: 'identity:0' }), /Write what you want done/)
   await assert.rejects(worker.request('collab.start', { ...request, workspaceId: 'identity:9' }), /no longer open/)
+})
+
+test('without Node.js on the computer, no chat opens', async () => {
+  const cli = await open([newFolder()])
+  const start = () => worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await withoutPrograms(() => assert.rejects(start(), /need Node\.js 22 or newer .* Orca can't find it/))
+  assert.equal(cli.launched.length, 0)
+})
+
+test('the switch adds the slash command and takes it away', async () => {
+  await open([newFolder()])
+  const isThere = async () => (await worker.request('collab.look', {})).hasCommand
+  assert.equal(await worker.request('collab.command', { add: true }), true)
+  assert.equal(await isThere(), true)
+  assert.equal(await worker.request('collab.command', { add: false }), false)
+  assert.equal(await isThere(), false)
 })
 
 test('a project on another computer is left alone', async () => {

@@ -33,7 +33,7 @@ const finished: View = {
 }
 
 const seeing = (run: View | null, more = {}) => ({
-  requests: { 'collab.look': { workspace, run }, ...more },
+  requests: { 'collab.look': { workspace, run, hasCommand: false }, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 
@@ -42,8 +42,8 @@ export default defineCheck({
   'form with text': {
     ...seeing(null),
     persisted: {
-      plugin: { lead: 'codex' },
-      workspace: { form: { task: 'Add a CSV export to the reports page. Keep the current filters.', reviewers: '2', goal: 'plan' } }
+      plugin: { lead: 'claude' },
+      workspace: { form: { task: 'Add a CSV export to the reports page. Keep the current filters.', reviewers: '2', goal: 'pr' } }
     }
   },
   'form while another task runs': { ...seeing(working), persisted: { workspace: { dismissed: working.id } } },
@@ -68,7 +68,7 @@ export default defineCheck({
     retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
   }),
   'another computer': {
-    requests: { 'collab.look': { workspace: { ...workspace, isOnThisComputer: false }, run: null } },
+    requests: { 'collab.look': { workspace: { ...workspace, isOnThisComputer: false }, run: null, hasCommand: false } },
     events: [{ event: 'workspace.changed' as const, payload: { context } }]
   },
   'no workspace': { events: [{ event: 'workspace.changed' as const, payload: { context: null } }] }

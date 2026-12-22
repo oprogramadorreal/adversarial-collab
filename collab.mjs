@@ -1,11 +1,8 @@
 #!/usr/bin/env node
 // The command the agents run. `node collab.mjs help` lists what it can do.
-import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { ask } from './src/ask.mjs'
+import { addCommand, removeCommand } from './src/install.mjs'
 import { agents, OrcaError } from './src/orca.mjs'
 import { Problem } from './src/problem.mjs'
 import { review } from './src/review.mjs'
@@ -23,7 +20,7 @@ For the lead of a run:
 To start one from an open chat (the slash command does this):
   node collab.mjs start --brief <file> [--reviewers 1|2] [--goal pr|plan] [--lead claude|codex]
 
-To install or remove the slash command on this computer:
+To add or remove the slash command, like the switch in the panel:
   node collab.mjs setup [--remove]`
 
 const COMMANDS = { ask: runAsk, review: runReview, status: runStatus, start: runStart, setup: runSetup }
@@ -74,27 +71,13 @@ async function thisChat() {
   return { agent: me.agent, workspace: path, selector: me.worktreeId.startsWith('folder:') ? me.worktreeId : `id:${me.worktreeId}` }
 }
 
-/** Both agents find the slash command through a link to this folder, so there is only one copy. */
 function runSetup(_, { remove }) {
-  const here = dirname(fileURLToPath(import.meta.url))
-  return ['.agents', '.claude']
-    .map((folder) => {
-      const link = join(homedir(), folder, 'skills', 'adversarial-collab')
-      const isLink = lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() ?? false
-      if (!isLink && existsSync(link)) throw new Problem(`${link} is already there and isn't a link. Move it away first.`)
-      const isOurs = isLink && existsSync(link) && realpathSync(link) === realpathSync(here)
-      if (remove) {
-        if (isOurs) rmSync(link)
-        return `${isOurs ? 'Removed' : 'Not installed'}: ${link}`
-      }
-      if (isOurs) return `Already linked: ${link}`
-      if (isLink) rmSync(link)
-      mkdirSync(dirname(link), { recursive: true })
-      symlinkSync(here, link, 'junction')
-      return `Linked: ${link}`
-    })
-    .concat(remove ? [] : 'New Claude Code chats now have /adversarial-collab, and new Codex chats have $adversarial-collab.')
-    .join('\n')
+  if (remove) {
+    removeCommand()
+    return 'Removed the slash command.'
+  }
+  addCommand()
+  return 'New Claude Code chats now have /adversarial-collab, and new Codex chats have $adversarial-collab.'
 }
 
 const number = (name, value) => {

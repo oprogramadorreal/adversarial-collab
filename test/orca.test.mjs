@@ -1,7 +1,7 @@
 // The real command line, with Node standing in for orca.exe: a preloaded script answers for it.
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { newFolder } from './helpers.mjs'
 import * as orca from '../src/orca.mjs'
@@ -98,6 +98,31 @@ test('problems are put in words', async () => {
   process.env.ORCA_CLI_COMMAND = join(folder, 'missing.exe')
   await assert.rejects(orca.agents(), /Can't find Orca's command line/)
   process.env.ORCA_CLI_COMMAND = process.execPath
+})
+
+test("the worker finds the command line in the app it's running in", () => {
+  const apps = {
+    win32: ['Orca.exe', 'resources/bin/orca.exe'],
+    linux: ['orca-ide', 'resources/bin/orca-ide'],
+    darwin: ['Contents/MacOS/Orca', 'Contents/Resources/bin/orca']
+  }
+  for (const [platform, [program, commandLine]] of Object.entries(apps)) {
+    const app = newFolder('app')
+    const file = join(app, commandLine)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, '')
+    assert.equal(orca.orcaExecutable({ env: {}, platform, program: join(app, program) }), file)
+    // Orca can also run it with a program from another folder, and then says where the app is.
+    const env = { ORCA_APP_RESOURCES_PATH: dirname(dirname(file)) }
+    assert.equal(orca.orcaExecutable({ env, platform, program: join(folder, 'orca-runtime') }), file)
+  }
+  assert.equal(orca.orcaExecutable({ env: {}, platform: 'linux', program: join(folder, 'node') }), 'orca-ide')
+})
+
+test('the panel opens by the name Orca gives this copy', async () => {
+  reply(ok({}))
+  await orca.openPanel()
+  assert.deepEqual(called()[0], ['open', 'local.adversarial-collab', '--panel=collab', '--json'])
 })
 
 test('an outage is temporary, and a chat that no longer exists is gone', () => {

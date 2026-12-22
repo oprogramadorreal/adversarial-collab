@@ -18,12 +18,13 @@ let panel: TestPanel
 afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run. Tests change it. */
-async function open(world: { run?: View | null; start?: (input: unknown) => View | Promise<View>; persisted?: object } = {}) {
+async function open(world: { run?: View | null; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object } = {}) {
   const host = mockHost({
     requests: {
-      'collab.look': ({ workspaceId }) => ({ workspace: workspaceId === elsewhere.id ? elsewhere : here, run: workspaceId === elsewhere.id ? null : (world.run ?? null) }),
+      'collab.look': ({ workspaceId }) => ({ workspace: workspaceId === elsewhere.id ? elsewhere : here, run: workspaceId === elsewhere.id ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false }),
       'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
-      'collab.preview': ({ lead }) => [{ name: 'Lead', text: `${lead} leads` }]
+      'collab.preview': ({ lead }) => [{ name: 'Lead', text: `${lead} leads` }],
+      'collab.command': ({ add }) => (world.command ? world.command(add) : add)
     }
   })
   panel = await mount(panelModule, { host, persisted: world.persisted })
@@ -100,6 +101,19 @@ test('the prompts follow the choices while they are open', async () => {
   await panel.select({ label: 'Who leads' }, 'claude')
   assert.equal(asked('collab.preview').length, 2)
   isClean()
+})
+
+test('the slash command has a switch that shows how things are', async () => {
+  const COMMAND = { label: 'Slash command' }
+  await open({ hasCommand: true, command: (add) => { if (add) throw new Error("There's already another skill there."); return false } })
+  await panel.toggle({ label: 'Start from a chat instead' })
+  assert.equal(panel.valueOf(COMMAND), true)
+  await panel.toggle(COMMAND)
+  assert.equal(panel.valueOf(COMMAND), false)
+  await panel.toggle(COMMAND)
+  assert.deepEqual(asked('collab.command').map(({ input }) => input), [{ add: false }, { add: true }])
+  assert.equal(panel.valueOf(COMMAND), false, 'a switch must not look on when it failed')
+  assert.ok(sees("There's already another skill there."))
 })
 
 test('it looks again when the run or one of its chats changes, and only then', async () => {

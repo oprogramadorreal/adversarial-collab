@@ -7,7 +7,8 @@ import { after } from 'node:test'
 import { startRun } from '../src/start.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'collab-test-'))
-process.env.ADVERSARIAL_COLLAB_HOME = join(root, 'home')
+// The tests get a home folder of their own.
+process.env.HOME = process.env.USERPROFILE = join(root, 'home')
 // As on a computer without GitHub's command line, unless a test brings its own.
 process.env.GH_PATH = join(root, 'not-installed')
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
@@ -19,6 +20,17 @@ export function newFolder(name = 'folder') {
   const folder = nextPath(name)
   mkdirSync(folder)
   return folder
+}
+
+/** Does something as on a computer where no program can be found. */
+export async function withoutPrograms(action) {
+  const { PATH } = process.env
+  process.env.PATH = newFolder('no-programs')
+  try {
+    return await action()
+  } finally {
+    process.env.PATH = PATH
+  }
 }
 
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()

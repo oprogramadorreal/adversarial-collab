@@ -2,7 +2,7 @@
 // own controls. The work happens in worker.mjs and the words about a run come from view.mjs.
 import {
   atom, Badge, Button, Callout, CodeView, Collapsible, EmptyState, Heading, Link, List, ListItem, Markdown, on,
-  plugin, RadioGroup, read, Row, Select, set, shell, Skeleton, Stack, Text, Textarea, update, type PanelContext
+  plugin, RadioGroup, read, Row, Select, set, shell, Skeleton, Stack, Switch, Text, Textarea, update, type PanelContext
 } from 'orca'
 import type { Agent, Prompt, View, Workspace } from './protocol'
 
@@ -19,6 +19,7 @@ const dismissed = atom('dismissed', '', { persist: 'workspace' })
 const workspace = atom<Workspace | null | undefined>(undefined)
 const run = atom<View | null>(null)
 const prompts = atom<Prompt[] | null>(null)
+const hasCommand = atom(false)
 const isStarting = atom(false)
 const problem = atom('')
 
@@ -42,6 +43,7 @@ async function look() {
       if (lookAgain) continue
       set(workspace, seen.workspace)
       set(run, seen.run)
+      set(hasCommand, seen.hasCommand)
       set(problem, '')
     } catch (error) {
       set(problem, message(error))
@@ -115,6 +117,16 @@ async function showPrompts(isOpen: boolean) {
   }
 }
 
+async function switchCommand(add: boolean) {
+  set(hasCommand, add)
+  try {
+    set(hasCommand, await plugin.request('collab.command', { add }))
+  } catch (error) {
+    set(hasCommand, !add)
+    set(problem, message(error))
+  }
+}
+
 function choose(change: () => void) {
   change()
   if (read(prompts)) void showPrompts(true)
@@ -139,6 +151,7 @@ function Form({ last }: { last: View | null }) {
       ) : null}
       <Textarea
         label="What do you want done?"
+        placeholder="Add a CSV export to the reports page. Keep the current filters."
         rows={7}
         value={task}
         onChange={(value) => update(form, (now) => ({ ...now, task: value }))}
@@ -171,7 +184,7 @@ function Form({ last }: { last: View | null }) {
       />
       <Row gap="sm">
         <Button variant="solid" icon="play" disabled={!task.trim() || read(isStarting)} onPress={start}>Start</Button>
-        <Text muted size="xs">or Ctrl+Enter</Text>
+        <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
       <Collapsible title="See the prompts" open={read(prompts) !== null} onChange={showPrompts}>
         <Stack gap="sm">
@@ -181,7 +194,15 @@ function Form({ last }: { last: View | null }) {
               <CodeView label={`${name} prompt`} code={text} language="markdown" lineNumbers={false} wrap maxHeight="lg" />
             </Collapsible>
           ))}
-          <Text muted size="xs">To change them, edit prompts/lead.md and prompts/reviewer.md in the plugin's folder.</Text>
+        </Stack>
+      </Collapsible>
+      <Collapsible title="Start from a chat instead">
+        <Stack gap="sm">
+          <Switch label="Slash command" checked={read(hasCommand)} onChange={switchCommand} />
+          <Text muted size="xs">
+            In a new chat, type /adversarial-collab (Claude Code) or $adversarial-collab (Codex) and what you want done. That chat
+            leads, and it can use the images you paste.
+          </Text>
         </Stack>
       </Collapsible>
       {last?.isOver ? <Link onPress={() => set(dismissed, '')}>Back to the last task</Link> : null}

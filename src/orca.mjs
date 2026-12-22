@@ -2,8 +2,9 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { pluginKey } from './install.mjs'
 
 /** The two agents this works with, by the ID Orca uses. */
 export const AGENTS = { claude: 'Claude Code', codex: 'Codex' }
@@ -17,15 +18,22 @@ export class OrcaError extends Error {
   }
 }
 
-/** Chats get the exact path in ORCA_CLI_COMMAND. A plugin's worker doesn't, so look for it. */
-export function orcaExecutable(env = process.env) {
+/**
+ * Chats get the exact path in ORCA_CLI_COMMAND. A plugin's worker doesn't, but the program that runs it is
+ * Orca's own, and the command line is in the same app. The last two places are for a plain terminal.
+ */
+export function orcaExecutable({ env = process.env, platform = process.platform, program = process.execPath } = {}) {
   if (env.ORCA_CLI_COMMAND) return env.ORCA_CLI_COMMAND
-  if (process.platform === 'win32' && env.LOCALAPPDATA) {
-    const installed = join(env.LOCALAPPDATA, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
-    if (existsSync(installed)) return installed
-  }
   // On Linux, plain `orca` is usually the screen reader.
-  return process.platform === 'linux' ? 'orca-ide' : 'orca'
+  const name = { win32: 'orca.exe', linux: 'orca-ide' }[platform] ?? 'orca'
+  const resources = [
+    env.ORCA_APP_RESOURCES_PATH,
+    join(dirname(program), 'resources'),
+    join(dirname(program), '..', 'Resources'),
+    env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', 'orca', 'resources'),
+    '/Applications/Orca.app/Contents/Resources'
+  ]
+  return resources.filter(Boolean).map((folder) => join(folder, 'bin', name)).find((file) => existsSync(file)) ?? name
 }
 
 const SANDBOXED =
@@ -142,7 +150,7 @@ export const rename = (sessionId, name) => call(['chat', 'rename', `--session=${
 /** Every open agent, with its state: working, blocked, waiting or done. */
 export const agents = async () => (await call(['agent', 'list'])).agents
 
-/** Shows the panel in the right sidebar. A plugin that runs from its own folder has `local` in its name. */
-export const openPanel = () => call(['plugin', 'open', 'local.adversarial-collab', '--panel=collab'])
+/** Shows the panel in the right sidebar. */
+export const openPanel = () => call(['plugin', 'open', pluginKey, '--panel=collab'])
 
 export const installedAgents = async () => (await call(['agent', 'installed'])).agents.map((agent) => agent.id)

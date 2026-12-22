@@ -6,9 +6,8 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Problem } from './problem.mjs'
 
-const home = () => process.env.ADVERSARIAL_COLLAB_HOME || join(homedir(), '.adversarial-collab')
-
-export const runsFolder = () => join(home(), 'runs')
+export const dataFolder = () => join(homedir(), '.adversarial-collab')
+export const runsFolder = () => join(dataFolder(), 'runs')
 export const runFolder = (id) => join(runsFolder(), id)
 
 /** Keeps a text next to the run. The path it returns works in every shell. */
@@ -111,11 +110,12 @@ export async function updateRun(id, change) {
   }
 }
 
+const save = (run) => replaceFile(join(runFolder(run.id), 'run.json'), JSON.stringify(run, null, 2))
+
 /** Writes to a new file and swaps it in, so nobody ever reads half a file. */
-function save(run) {
-  const file = join(runFolder(run.id), 'run.json')
+export function replaceFile(file, text) {
   const next = `${file}.${process.pid}`
-  writeFileSync(next, JSON.stringify(run, null, 2))
+  writeFileSync(next, text)
   for (let attempt = 0; ; attempt++) {
     try {
       return renameSync(next, file)

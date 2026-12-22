@@ -14,7 +14,7 @@
       { "id": "collab", "title": "Adversarial Collab", "icon": "agent", "entry": "src/panel.tsx", "ui": "components" }
     ],
     "commands": [{ "id": "open", "title": "Open Adversarial Collab", "when": "workspace" }],
-    "keybindings": [{ "command": "open", "key": "Mod+Alt+D", "when": "workspace" }]
+    "keybindings": [{ "command": "open", "key": "Mod+Alt+J", "when": "workspace" }]
   },
   "capabilities": [{ "kind": "workspace:read" }, { "kind": "agent:read" }]
 }

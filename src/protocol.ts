@@ -22,10 +22,12 @@ export type View = {
 declare module 'orca' {
   interface PluginRequests {
     /** The workspace and its newest run. Without an ID, it's the workspace in front. */
-    'collab.look': { input: { workspaceId?: string }; output: { workspace: Workspace | null; run: View | null } }
+    'collab.look': { input: { workspaceId?: string }; output: { workspace: Workspace | null; run: View | null; hasCommand: boolean } }
     /** Answers as soon as the run exists. The chats open after that. */
     'collab.start': { input: Choices & { workspaceId: string; task: string }; output: View }
     'collab.preview': { input: Choices & { workspaceId: string }; output: Prompt[] }
+    /** Adds the slash command to both agents, or removes it. Answers whether it's there now. */
+    'collab.command': { input: { add: boolean }; output: boolean }
   }
   interface PluginPanelEvents {
     /** Some run was saved, by this plugin or by an agent's command. */

@@ -1,8 +1,8 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
-import { fileURLToPath } from 'node:url'
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
 import { lookAt, remotesOf } from './git.mjs'
+import { helperPath, updateFiles } from './install.mjs'
 import { Problem } from './problem.mjs'
 import { fillPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
@@ -11,9 +11,6 @@ import { fitsInACommand, shortList } from './text.mjs'
 export const MAX_ROUNDS = 3
 
 const opposite = (agent) => (agent === 'claude' ? 'codex' : 'claude')
-
-/** Forward slashes work in every shell an agent might use. */
-export const helperPath = fileURLToPath(new URL('../collab.mjs', import.meta.url)).replaceAll('\\', '/')
 
 /**
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
@@ -30,6 +27,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
     if (!installed.includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
   }
 
+  updateFiles()
   const title = titleOf(task)
   const run = createRun({
     version: 1,
@@ -114,7 +112,7 @@ function promptsFor({ lead, reviewerAgent, reviewers, goal, project, run, task, 
   const values = {
     task,
     run,
-    helper: helperPath,
+    helper: helperPath(),
     lead_agent: AGENTS[lead],
     reviewer_agent: AGENTS[reviewerAgent],
     new_chat: isNewChat,
