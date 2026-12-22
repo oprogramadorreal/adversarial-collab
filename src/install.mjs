@@ -1,5 +1,5 @@
 // What this keeps outside its own folder: the file the agents run, and the slash command.
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,20 +47,21 @@ const commandFiles = () =>
 const MARK = '<!-- Added by the Adversarial Collab plugin for Orca, which keeps this file up to date. -->'
 const commandText = () => `${fillPrompt('command', { helper: quotedHelper() })}\n\n${MARK}\n`
 
-/** Nothing if it isn't there or can't be read: the panel asks this all the time and has to keep working. */
+const isOurs = (text) => text.trimEnd().endsWith(MARK)
+/** There can be two copies of the plugin, and the command runs one of them. */
+const runsThisCopy = (text) => isOurs(text) && text.includes(quotedHelper())
+
+/** Nothing if there's no such file. */
 function read(file) {
   try {
     return readFileSync(file, 'utf8')
-  } catch {
-    return ''
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return ''
+    throw new Problem(`Can't read ${file} (${error.code}).`)
   }
 }
-const isOurs = (file) => read(file).trimEnd().endsWith(MARK)
-/** There can be two copies of the plugin, and the command runs one of them. */
-const runsThisCopy = (file) => isOurs(file) && read(file).includes(quotedHelper())
 
 function write(file, text) {
-  if (read(file) === text) return
   mkdirSync(dirname(file), { recursive: true })
   replaceFile(file, text)
 }
@@ -74,35 +75,54 @@ function remove(file) {
   }
 }
 
-/** Changes every file, or none: with a problem halfway, the ones before it go back to what they were. */
-function changeAll(files, change) {
-  const undo = []
+/**
+ * Changes the slash command for both agents. `change` turns what a file says into what it should say, and
+ * nothing means no file. With a problem halfway, both say again what they said before.
+ */
+function changeCommand(change) {
+  const files = commandFiles()
+  const before = files.map(read)
+  const after = before.map(change)
+  const put = (file, text) => (text ? write(file, text) : remove(file))
+  let index = 0
   try {
-    for (const file of files) {
-      const before = read(file)
-      change(file)
-      undo.unshift(() => (before ? write(file, before) : remove(file)))
-    }
+    for (; index < files.length; index++) if (after[index] !== before[index]) put(files[index], after[index])
   } catch (error) {
-    for (const step of undo) step()
+    while (index--) if (after[index] !== before[index]) put(files[index], before[index])
     throw error
   }
 }
 
-/** Whether there's a slash command that runs this copy. */
-export const hasCommand = () => commandFiles().some(runsThisCopy)
+/** Whether there's a slash command that runs this copy. The panel asks all the time, so trouble with a file is a no. */
+export const hasCommand = () =>
+  commandFiles().some((file) => {
+    try {
+      return runsThisCopy(read(file))
+    } catch {
+      return false
+    }
+  })
 
 export function addCommand() {
-  const taken = commandFiles().find((file) => existsSync(file) && !isOurs(file))
+  // A link to nowhere is somebody's too.
+  const taken = commandFiles().find((file) => lstatSync(file, { throwIfNoEntry: false }) && !isOurs(read(file)))
   if (taken) throw new Problem(`There's already another skill at ${dirname(taken)}. Move it away first.`)
-  updateFiles()
-  changeAll(commandFiles(), (file) => write(file, commandText()))
+  updateHelper()
+  changeCommand(commandText)
 }
 
-export const removeCommand = () => changeAll(commandFiles().filter(runsThisCopy), remove)
+export const removeCommand = () => changeCommand((text) => (runsThisCopy(text) ? '' : text))
+
+function updateHelper() {
+  if (isInstalled && read(helperPath()) !== finder) write(helperPath(), finder)
+}
 
 /** Every run starts with this, so these files follow the plugin when it's updated. */
 export function updateFiles() {
-  if (isInstalled) write(helperPath(), finder)
-  for (const file of commandFiles().filter(runsThisCopy)) write(file, commandText())
+  updateHelper()
+  try {
+    changeCommand((text) => (runsThisCopy(text) ? commandText() : text))
+  } catch {
+    // The older text works too, and the next run tries again.
+  }
 }

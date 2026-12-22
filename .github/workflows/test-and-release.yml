@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# Pushes to main take turns. So a new version is always the first commit that has it and passes the tests.
+# Pushes to main wait for each other, so a new version comes from the first one that has it and passes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   queue: max

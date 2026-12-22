@@ -8,7 +8,7 @@ You write a task. One agent leads and does the work, and the other one looks for
 
 ## Install
 
-You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and [Node.js](https://nodejs.org) 22 or newer. For pull requests on GitHub, also the [GitHub CLI](https://cli.github.com), signed in.
+You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and [Node.js](https://nodejs.org) 22 or newer. For pull requests on GitHub, also the [GitHub CLI](https://cli.github.com), signed in. Your project has to be on the same computer, not on a server or in WSL.
 
 1. In Orca, open **Settings → Plugins** and choose **Add plugin → From a Git URL…**
 2. Paste `https://github.com/oprogramadorreal/adversarial-collab`, then press **Continue** and **Install**.
@@ -23,11 +23,11 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 
 The lead's chat opens in front, and each reviewer gets its own tab. The panel shows who is doing what and what each review said, and tells you when an agent needs you.
 
-The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow it.
+The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow that command.
 
 ### Start from a chat
 
-This is the way to include images. In the panel, open **Start from a chat instead** and turn on **Slash command**. If the panel shows a task, press **New task** to get there. Then open a new chat and type:
+This is the way to include images. First turn on **Slash command** in the panel. It's below the form, under **Start from a chat instead**. (If the panel shows a task, press **New task** to get the form back.) Then open a new chat and type:
 
 ```
 /adversarial-collab Make the settings page look like this screenshot
@@ -62,7 +62,9 @@ orca plugin update oprogramadorreal.adversarial-collab
 
 ## Remove
 
-If you turned on the slash command, turn it off in the panel first. Then remove the plugin in **Settings → Plugins**, and delete the `.adversarial-collab` folder in your home folder.
+If you turned on the slash command, turn it off in the panel first. Then remove the plugin in **Settings → Plugins**.
+
+Your tasks, with their reviews and plans, stay in the `.adversarial-collab` folder in your home folder. Delete it if you don't need them any more.
 
 ## Change it
 

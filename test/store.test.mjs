@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -93,11 +93,22 @@ test('a command without its lock cannot save', async () => {
   assert.equal(loadRun(id).count, 0)
 })
 
-test('a file that cannot be replaced leaves nothing behind', () => {
+test('a file that cannot be replaced leaves nothing behind', (t) => {
   const folder = newFolder()
   // A folder that isn't empty is in the way.
   mkdirSync(join(folder, 'notes.md', 'inside'), { recursive: true })
   assert.throws(() => replaceFile(join(folder, 'notes.md'), 'new'))
+  // Not even when it could only be written halfway.
+  t.mock.method(fs, 'writeFileSync', (file) => {
+    fs.closeSync(fs.openSync(file, 'w'))
+    throw new Error('The disk is full.')
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  assert.throws(() => replaceFile(join(folder, 'other.md'), 'new'), /disk is full/)
   assert.deepEqual(readdirSync(folder), ['notes.md'])
 })
 

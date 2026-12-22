@@ -115,17 +115,19 @@ const save = (run) => replaceFile(join(runFolder(run.id), 'run.json'), JSON.stri
 /** Writes to a new file and swaps it in, so nobody ever reads half a file. */
 export function replaceFile(file, text) {
   const next = `${file}.${process.pid}`
-  writeFileSync(next, text)
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return renameSync(next, file)
-    } catch (error) {
-      if (attempt < 20) pause(25)
-      else {
-        rmSync(next, { force: true })
-        throw error
+  try {
+    writeFileSync(next, text)
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return renameSync(next, file)
+      } catch (error) {
+        if (attempt >= 20) throw error
+        pause(25)
       }
     }
+  } catch (error) {
+    rmSync(next, { force: true })
+    throw error
   }
 }
 

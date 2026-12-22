@@ -36,7 +36,7 @@ The first runs all the tests. They use a stand-in for Orca and temporary Git rep
 
 GitHub tests it on Windows, macOS and Linux. If everything passes, it publishes that commit as the new version, with your commit messages as the release notes. If something fails, push a fix. You don't have to raise the version again.
 
-Anything else you push to `main` stays unpublished until you raise the version.
+Wait until it's out before you push anything that shouldn't be in it. After that, what you push to `main` stays unpublished until you raise the version again.
 
 An update that needs new access has to be approved again by everyone who uses the plugin. New access means a new panel, command, shortcut or capability in `orca-plugin.json`, so only add one when it's worth that.
 

@@ -1,7 +1,7 @@
 // The copies that Orca installs from GitHub, and the slash command.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import fs, { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -158,22 +158,35 @@ test('it is added for both agents or for neither', () => {
   assert.equal(readFileSync(codex, 'utf8'), fromAnotherCopy)
 })
 
-test('it is removed for both agents or for neither', (t) => {
-  addCommand()
-  const text = readFileSync(codex, 'utf8')
-  const { rmSync: original } = fs
-  t.mock.method(fs, 'rmSync', (file, options) => {
-    if (file === claude) throw new Error('It is locked.')
-    original(file, options)
+/** Does something while one kind of change to a file is refused. */
+async function whileLocked(t, method, locked, action) {
+  const original = fs[method]
+  t.mock.method(fs, method, (...args) => {
+    if (args.includes(locked)) throw new Error('It is locked.')
+    return original(...args)
   })
   syncBuiltinESMExports()
   try {
-    assert.throws(removeCommand, /It is locked/)
+    await action()
   } finally {
     t.mock.restoreAll()
     syncBuiltinESMExports()
   }
+}
+
+test('it is removed for both agents or for neither', async (t) => {
+  addCommand()
+  const text = readFileSync(codex, 'utf8')
+  await whileLocked(t, 'rmSync', claude, () => assert.throws(removeCommand, /It is locked/))
   assert.deepEqual([readFileSync(codex, 'utf8'), readFileSync(claude, 'utf8')], [text, text])
+})
+
+test('a task starts even when the command cannot be updated', async (t) => {
+  addCommand()
+  const older = readFileSync(codex, 'utf8').replace('# Adversarial collaboration', '# Something older')
+  for (const file of [codex, claude]) writeFileSync(file, older)
+  await whileLocked(t, 'renameSync', claude, startAnyRun)
+  assert.deepEqual([readFileSync(codex, 'utf8'), readFileSync(claude, 'utf8')], [older, older])
 })
 
 test('both agents can share one folder of skills', () => {
@@ -198,12 +211,23 @@ test("somebody else's command with the same name is left alone", async () => {
   }
 })
 
-test('one that cannot be read is left alone too, and the panel keeps working', () => {
-  mkdirSync(claude, { recursive: true })
-  assert.equal(hasCommand(), false)
+test('a link to nowhere is somebody else\'s too', () => {
+  mkdirSync(dirname(claude), { recursive: true })
+  symlinkSync(join(newFolder(), 'missing'), claude, 'junction')
   assert.throws(addCommand, /already another skill/)
-  removeCommand()
-  assert.equal(existsSync(claude), true)
+  assert.equal(lstatSync(claude).isSymbolicLink(), true)
+})
+
+test('when one cannot be read, nothing changes, and the panel and new tasks keep working', async () => {
+  addCommand()
+  rmSync(claude)
+  mkdirSync(claude)
+  assert.equal(hasCommand(), true)
+  for (const change of [addCommand, removeCommand]) assert.throws(change, /Can't read .*SKILL\.md \(EISDIR\)/)
+  await startAnyRun()
+  assert.deepEqual(areThere(codex, claude), [true, true])
+  rmSync(codex)
+  assert.equal(hasCommand(), false)
 })
 
 test('two copies of the plugin do not fight over it', async () => {
