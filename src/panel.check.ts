@@ -1,9 +1,24 @@
 // Every state of the panel, for `orca plugin check .` and `orca plugin shot . --scenario <name>`.
 import { defineCheck } from 'orca/testing'
-import type { View } from './protocol'
+import type { Model, Prompt, View } from './protocol'
 
 const context = { workspaceId: 'identity:my-app', branch: 'main', displayName: 'my-app', terminals: [] }
 const workspace = { id: context.workspaceId, name: 'my-app', branch: 'main', isOnThisComputer: true }
+
+const levels = (...values: string[]) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
+const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'max')): Model => ({ id, label, isDefault, efforts })
+const models = {
+  claude: { models: [model('opus', 'Opus 5.6', true), model('fable', 'Fable 5.2'), model('haiku', 'Haiku 4.5', false, [])], problem: '' },
+  codex: { models: [model('astra', 'GPT-6.3-Astra', true), model('luna', 'GPT-6-Luna')], problem: '' }
+}
+const prompt = (role: Prompt['role'], text: string, ...names: string[]): Prompt => ({
+  role, text: `{{task}}\n\n${text}`, original: `{{task}}\n\n${text}`, isOwn: role === 'reviewer', problem: '',
+  results: names.map((name) => ({ name, text: `(what you type above)\n\n${text}` }))
+})
+const prompts = [
+  prompt('lead', 'You lead this task. Talk to the reviewers with `{{ask}}`, and get a verdict with `{{review}}`.', 'Lead'),
+  prompt('reviewer', 'Find out what is wrong before the user does.', 'Reviewer A', 'Reviewer B')
+]
 
 const working: View = {
   id: 'csv-1a2b',
@@ -11,9 +26,9 @@ const working: View = {
   isOver: false,
   notice: null,
   agents: [
-    { name: 'Claude Code', role: 'Lead', sessionId: 'lead', doing: 'Waiting for the review', tone: 'accent' },
-    { name: 'Codex', role: 'Reviewer A', sessionId: 'a', doing: 'Reviewing', tone: 'accent' },
-    { name: 'Codex', role: 'Reviewer B', sessionId: 'b', doing: 'Needs you in its tab', tone: 'danger' }
+    { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High', sessionId: 'lead', doing: 'Waiting for the review', tone: 'accent' },
+    { name: 'Codex', role: 'Reviewer A', setup: null, sessionId: 'a', doing: 'Reviewing', tone: 'accent' },
+    { name: 'Codex', role: 'Reviewer B', setup: 'GPT-6-Luna', sessionId: 'b', doing: 'Needs you in its tab', tone: 'danger' }
   ],
   rounds: [
     { title: 'Round 1: blocked', detail: 'Commit 4f1c2ab. Reviewer A approved, Reviewer B blocked', tone: 'danger' },
@@ -33,9 +48,11 @@ const finished: View = {
 }
 
 const seeing = (run: View | null, more = {}) => ({
-  requests: { 'collab.look': { workspace, run, hasCommand: false }, ...more },
+  requests: { 'collab.look': { workspace, run, hasCommand: false, chosen: {} }, 'collab.models': models, 'collab.prompts': prompts, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
+
+const twoReviewers = { form: { task: 'Add a CSV export to the reports page. Keep the current filters.', reviewers: '2', goal: 'pr' } }
 
 export default defineCheck({
   form: seeing(null),
@@ -43,9 +60,22 @@ export default defineCheck({
     ...seeing(null),
     persisted: {
       plugin: { lead: 'claude' },
-      workspace: { form: { task: 'Add a CSV export to the reports page. Keep the current filters.', reviewers: '2', goal: 'pr' } }
+      workspace: twoReviewers
     }
   },
+  'form with models': {
+    ...seeing(null, {
+      'collab.look': {
+        workspace, run: null, hasCommand: false,
+        chosen: { lead: { claude: { model: 'fable', effort: 'high' } }, A: { codex: { model: 'astra', effort: 'max' } }, B: { codex: { model: 'gone', effort: 'low' } } }
+      }
+    }),
+    persisted: { workspace: twoReviewers }
+  },
+  'form without lists': seeing(null, {
+    'collab.models': { claude: models.claude, codex: { models: [], problem: 'Codex is signed out. Sign in, then try again.' } }
+  }),
+  'editing a prompt': { ...seeing(null), persisted: { plugin: { drafts: { lead: prompts[0].text }, models: { of: context.workspaceId, claude: [], codex: [] } }, workspace: twoReviewers } },
   'form while another task runs': { ...seeing(working), persisted: { workspace: { dismissed: working.id } } },
   working: seeing(working),
   approved: seeing(finished),
@@ -70,7 +100,7 @@ export default defineCheck({
     retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
   }),
   'another computer': {
-    requests: { 'collab.look': { workspace: { ...workspace, isOnThisComputer: false }, run: null, hasCommand: false } },
+    requests: { 'collab.look': { workspace: { ...workspace, isOnThisComputer: false }, run: null, hasCommand: false, chosen: {} } },
     events: [{ event: 'workspace.changed' as const, payload: { context } }]
   },
   'no workspace': { events: [{ event: 'workspace.changed' as const, payload: { context: null } }] }

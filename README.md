@@ -40,9 +40,10 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 1. Open your project in Orca and press **Ctrl+Alt+J**, or **Cmd+Option+J** on a Mac. It's also in the right sidebar.
 2. Write what you want done, as you would to a single agent.
 3. Choose who leads, one or two reviewers, and if you want a pull request or only a plan. The reviewers are always the other agent.
-4. Press **Start**.
+4. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
+5. Press **Start**.
 
-The lead's chat opens in front, and each reviewer gets its own tab. The panel shows who is doing what and what each review said, and tells you when an agent needs you.
+Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows who is doing what and what each review said, and tells you when an agent needs you.
 
 The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow that command.
 
@@ -54,7 +55,13 @@ This is the way to include images. First turn on **Slash command** in the panel.
 /adversarial-collab Make the settings page look like this screenshot
 ```
 
-In Codex it's `$adversarial-collab`. The chat you type it in leads. You can add things like "with two reviewers" or "just the plan".
+In Codex it's `$adversarial-collab`. The chat you type it in leads, with the model it already has. The reviewers get the ones you chose in the panel. You can add things like "with two reviewers" or "just the plan".
+
+### Change what the agents are told
+
+Open **See and edit the prompts** below the form. There's one text for the lead and one for the reviewers. Press **Edit**, change what you like, and press **Save**. Every new task uses your text, also one that you start from a chat.
+
+Words like `{{task}}` are filled in when a task starts. If you take out one that the agents can't do without, the panel tells you. An update of the plugin leaves your text alone, and **Original text** brings back the one that comes with the plugin.
 
 ## What happens
 
@@ -68,7 +75,7 @@ If your project has no remote, you get a local branch. If you only want a plan, 
 
 ## Good to know
 
-- **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks.
+- **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less.
 - **An approval isn't a guarantee.** It means the other agent tried to break the work and couldn't. Take a look before you merge.
 - **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository.
 - **Where your data goes:** Claude and Codex get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.
@@ -85,12 +92,12 @@ orca plugin update oprogramadorreal.adversarial-collab
 
 If you turned on the slash command, turn it off in the panel first. Then remove the plugin in **Settings → Plugins**.
 
-Your tasks, with their reviews and plans, stay in the `.adversarial-collab` folder in your home folder. Delete it if you don't need them any more.
+Your tasks, with their reviews and plans, and your own prompts stay in the `.adversarial-collab` folder in your home folder. Delete it if you don't need them any more.
 
 ## Questions and changes
 
 Something doesn't work, or you miss something? [Open an issue](https://github.com/oprogramadorreal/adversarial-collab/issues).
 
-You can also change the plugin yourself. What the agents are told, for example, is in two text files. [CONTRIBUTING.md](CONTRIBUTING.md) shows how.
+You can also change the plugin itself. [CONTRIBUTING.md](CONTRIBUTING.md) shows how.
 
 [MIT license](LICENSE)

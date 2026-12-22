@@ -98,9 +98,11 @@ async function callChat(args, timeoutMs) {
   }
 }
 
-/** Opens an agent as a chat tab and gives it its first message. */
-export async function launchChat({ agent, workspace, prompt, focus = false }) {
+/** Opens an agent as a chat tab and gives it its first message. Orca only takes an effort together with a model. */
+export async function launchChat({ agent, workspace, prompt, model, effort, focus = false }) {
   const args = ['agent', 'launch', `--agent=${agent}`, '--surface=chat', `--worktree=${workspace}`, `--prompt=${prompt}`]
+  if (model) args.push(`--model=${model}`)
+  if (model && effort) args.push(`--effort=${effort}`)
   if (focus) args.push('--focus')
   let result
   try {
@@ -153,5 +155,16 @@ export const agents = async () => (await call(['agent', 'list'])).agents
 
 /** Shows the panel in the right sidebar. */
 export const openPanel = () => call(['plugin', 'open', pluginKey, '--panel=collab'])
+
+/** The models an agent offers. `isDefault` is the one that a new chat in this workspace gets when nobody chooses. */
+export async function models(agent, workspace) {
+  const { models, listingNamesConfiguredModel } = await call(['agent', 'models', `--agent=${agent}`, `--worktree=${workspace}`], 25_000)
+  return models.map(({ id, label, isDefault, efforts }) => ({
+    id,
+    label,
+    isDefault: Boolean(isDefault && listingNamesConfiguredModel),
+    efforts: efforts.map(({ value, label }) => ({ value, label }))
+  }))
+}
 
 export const installedAgents = async () => (await call(['agent', 'installed'])).agents.map((agent) => agent.id)

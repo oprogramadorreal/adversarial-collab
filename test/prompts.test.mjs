@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { fakeOrca, newFolder, newProject } from './helpers.mjs'
-import { fill } from '../src/prompts.mjs'
-import { startRun, titleOf } from '../src/start.mjs'
+import { fakeOrca, newFolder, newProject, write } from './helpers.mjs'
+import { fill, originalPrompt } from '../src/prompts.mjs'
+import { changePrompt, seePrompts, startRun, titleOf } from '../src/start.mjs'
 
 async function prompts(options) {
   const orca = fakeOrca()
@@ -33,6 +36,7 @@ test('every combination gives clean prompts for the right agents', async () => {
           assert.equal(/draft PR/.test(made.lead), goal === 'pr' && place === 'remote', `${name}: PR only with a remote`)
           assert.equal(/no remote/.test(made.lead), goal === 'pr' && place === 'local', name)
           assert.equal(/isn't a Git repository/.test(made.lead), goal === 'pr' && place === 'folder', name)
+          assert.equal(/git status/.test(made.reviewers[0]), goal !== 'plan', `${name}: a reviewer can run tests`)
           if (goal === 'plan') {
             for (const text of [made.lead, ...made.reviewers]) assert.doesNotMatch(text, /\bPR\b|commit id|Commit and push|git status/, name)
           }
@@ -47,11 +51,96 @@ test('every combination gives clean prompts for the right agents', async () => {
 })
 
 test('a mistake in a prompt file is explained, not sent to an agent', () => {
-  assert.throws(() => fill('Hi {{nmae}}', { name: 'x' }, 'prompts/lead.md'), /prompts\/lead\.md: "nmae" isn't a name I know/)
+  assert.throws(() => fill('Hi {{nmae}}', { name: 'x', task: 'y' }, 'prompts/lead.md'), /prompts\/lead\.md: \{\{nmae\}\} isn't one I know\. There are name, task\./)
   assert.throws(() => fill('{{#if a}}open', { a: true }, 'x'), /never closed/)
   assert.throws(() => fill('{{/if}}', {}, 'x'), /without an \{\{#if\}\}/)
   assert.equal(fill('{{#if a}}\nA{{#if b}}B{{else}}C{{/if}}\n{{/if}}\nend', { a: true, b: false }), 'AC\nend')
   assert.equal(fill('{{#if a}}{{b}}{{/if}}.', { a: false, b: 'no' }), '.')
+})
+
+const ownFile = (role) => join(homedir(), '.adversarial-collab', 'prompts', `${role}.md`)
+const LEAD = 'My own words.\n\n{{task}}\n\n{{rules}}\nTalk: {{ask}}\n{{#if two}}\nThere are two of them.\n{{/if}}\nVerdict: {{review}}'
+
+test("a person's own text is what the agents get, until it's the original again", async () => {
+  changePrompt('lead', LEAD)
+  changePrompt('reviewer', 'Só isto: {{task}} ({{reviewer_name}}) {{rules}}')
+  const made = await prompts({ lead: 'claude', reviewers: 2, goal: 'plan', workspace: newFolder(), task: 'Fix it' })
+  assert.match(made.lead, /^My own words\.\n\nFix it\n\nThis is planning only\. Nobody .*\nTalk: node ".*collab\.mjs" ask fix-it-\w+ <file>\nThere are two of them\.\nVerdict: node ".*" review fix-it-\w+ <plan file>$/)
+  assert.deepEqual(made.reviewers, ['A', 'B'].map((letter) => `Só isto: Fix it (Reviewer ${letter}) This is planning only. Don't change anything in the project.`))
+
+  const [lead, reviewer] = await seePrompts({ lead: 'claude', reviewers: 1, goal: 'plan' })
+  assert.deepEqual([lead.isOwn, lead.text, lead.original], [true, LEAD, originalPrompt('lead')])
+  assert.deepEqual(reviewer.results, [{ name: 'Reviewer', text: "Só isto: (what you type above) (the reviewer) This is planning only. Don't change anything in the project." }])
+
+  for (const role of ['lead', 'reviewer']) {
+    // A text field on Windows can end lines in its own way.
+    changePrompt(role, `${originalPrompt(role).replaceAll('\n', '\r\n')}\r\n`)
+    assert.ok(!existsSync(ownFile(role)), 'an original that is kept would no longer follow the plugin')
+  }
+  assert.deepEqual((await seePrompts({ lead: 'claude', reviewers: 1, goal: 'plan' })).map(({ isOwn }) => isOwn), [false, false])
+})
+
+test("a text that wouldn't work in some task is refused, and the last good one stays", () => {
+  changePrompt('lead', LEAD)
+  const refuses = (role, text, message) => assert.throws(() => changePrompt(role, text), { message })
+  refuses('lead', LEAD.replace('{{task}}', ''), /needs \{\{task\}\} in every case\. .*won't know what you want done/)
+  refuses('lead', LEAD.replace('{{ask}}', 'ask'), /needs \{\{ask\}\} .*can't talk to the reviewers/)
+  refuses('lead', LEAD.replace('{{review}}', ''), /needs \{\{review\}\} .*nobody can approve/)
+  refuses('reviewer', '', /needs \{\{task\}\}/)
+  refuses('lead', LEAD.replace('{{rules}}', ''), /needs \{\{rules\}\} .*won't know if it can change anything/)
+  refuses('reviewer', '{{task}}', /needs \{\{rules\}\} .*won't know that they can't change anything/)
+  // Copied from what an agent would get, so it would name the wrong run in every task.
+  refuses('lead', LEAD.replace('{{ask}}', 'node "collab.mjs" ask RUN-NAME <file>'), /needs \{\{ask\}\}/)
+  // Fine in most tasks, but not in all.
+  refuses('lead', LEAD.replace('{{review}}', '{{#if plan}}{{review}}{{/if}}'), /needs \{\{review\}\} in every case/)
+  refuses('lead', LEAD.replace('{{ask}}', '{{#if one}}{{ask}}{{/if}}'), /needs \{\{ask\}\} in every case/)
+  refuses('reviewer', '{{rules}} {{#if one}}{{task}}{{/if}}{{#if reviewer_a}}{{task}}{{/if}}', /in every case/)
+  refuses('lead', `${LEAD}{{#if no_repo}}{{tsak}}{{/if}}`, /^\{\{tsak\}\} isn't one I know\. There are task, .*no_repo/)
+  refuses('reviewer', '{{task}} {{ask}}', /^\{\{ask\}\} isn't one I know/)
+  refuses('lead', `${LEAD}{{#if two}}`, /never closed/)
+  refuses('lead', LEAD + 'x'.repeat(16_000), /too long/)
+  refuses('command', 'Hi {{task}}', /no such prompt/)
+  assert.equal(originalPrompt('lead').includes(LEAD), false)
+  return seePrompts({ lead: 'claude', reviewers: 1, goal: 'plan' }).then(([lead]) => {
+    assert.equal(lead.text, LEAD)
+    changePrompt('lead', lead.original)
+  })
+})
+
+test('a file changed by hand is checked too, before any chat opens', async () => {
+  changePrompt('reviewer', 'Hello {{task}} {{rules}}')
+  write(join(homedir(), '.adversarial-collab', 'prompts'), 'reviewer.md', '\uFEFF{{#if plan}}\r\nPlan of {{task}}\r\n{{else}}\r\nWork on {{task}}\r\n{{/if}}\r\n{{rules}}\r\n')
+  const options = { lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder(), task: 'Fix it' }
+  assert.deepEqual((await prompts(options)).reviewers, ["Plan of Fix it\nThis is planning only. Don't change anything in the project."])
+
+  write(join(homedir(), '.adversarial-collab', 'prompts'), 'reviewer.md', 'Hello')
+  const orca = fakeOrca()
+  await assert.rejects(startRun(options, { orca }), /your own text for the reviewer\. The text needs \{\{task\}\}.*Edit the prompt in the panel/)
+  assert.equal(orca.launched.length, 0)
+  const [lead, reviewer] = await seePrompts(options)
+  assert.deepEqual([lead.problem, lead.results.length], ['', 1])
+  assert.match(reviewer.problem, /needs \{\{task\}\}/)
+  assert.deepEqual([reviewer.text, reviewer.results], ['Hello', []], 'it can still be repaired in the panel')
+  changePrompt('reviewer', reviewer.original)
+})
+
+test('a long task and a long text of your own still reach the agents', async () => {
+  changePrompt('lead', `${LEAD}\n{{task}}\n${'More. '.repeat(850)}`)
+  const options = { lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder(), task: `Fix "it" ${'all '.repeat(4000)}` }
+  const made = await prompts(options)
+  for (const text of [made.lead, ...made.reviewers]) assert.match(text, /it's in a file\. Read all of it first:\n.*request\.md/)
+  assert.throws(() => changePrompt('lead', `${LEAD}\n${'{{ask}}'.repeat(1000)}`), /too long once every \{\{word\}\} in it is filled in/)
+  assert.throws(() => changePrompt('lead', `${LEAD}\n{{#if task}}${'{{ask}}'.repeat(1000)}{{/if}}`), /too long once/)
+  // Nothing opens when not even a file helps.
+  changePrompt('lead', `${LEAD}\n${'{{task}}'.repeat(500)}`)
+  const orca = fakeOrca()
+  await assert.rejects(startRun(options, { orca }), /too long to start an agent with/)
+  assert.equal(orca.launched.length, 0)
+  changePrompt('lead', originalPrompt('lead'))
+})
+
+test('the originals pass their own check', () => {
+  for (const role of ['lead', 'reviewer']) changePrompt(role, `${originalPrompt(role)} `)
 })
 
 test('titles come from the first line that says something', () => {

@@ -157,7 +157,7 @@ export function fakeOrca(answer = () => 'Fine.') {
   const orca = {
     answer,
     chats,
-    /** @type {{ id: string, agent: string, workspace: string, prompt: string, focus: boolean }[]} */
+    /** @type {{ id: string, agent: string, workspace: string, prompt: string, model?: string, effort?: string, focus: boolean }[]} */
     launched: [],
     sent: [],
     installed: ['claude', 'codex'],
@@ -168,11 +168,12 @@ export function fakeOrca(answer = () => 'Fine.') {
     isTemporary: (error) => error.code === 'runtime_unavailable',
     isGone: (error) => error.code === 'agent_unknown',
     installedAgents: async () => orca.installed,
-    async launchChat({ agent, workspace, prompt, focus }) {
+    models: async (agent) => MODELS[agent],
+    async launchChat({ agent, workspace, prompt, model, effort, focus }) {
       if (orca.failToLaunch === chats.size + 1) throw new Error(`${agent} can't open`)
       const id = `${agent}-${chats.size + 1}`
       chats.set(id, { id, agent, prompt, state: 'done', limited: false, entries: [user(prompt), assistant(`${id}: my own take.`)] })
-      orca.launched.push({ id, agent, workspace, prompt, focus })
+      orca.launched.push({ id, agent, workspace, prompt, model, effort, focus })
       return id
     },
     async rename(id, name) {
@@ -213,6 +214,18 @@ export function fakeOrca(answer = () => 'Fine.') {
     }
   }
   return orca
+}
+
+const levels = (...values) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
+export const MODELS = {
+  claude: [
+    { id: 'opus', label: 'Opus 5.6', isDefault: true, efforts: levels('medium', 'high', 'max') },
+    { id: 'haiku', label: 'Haiku 4.5', isDefault: false, efforts: [] }
+  ],
+  codex: [
+    { id: 'astra', label: 'GPT-6.3-Astra', isDefault: true, efforts: levels('low', 'high', 'ultra') },
+    { id: 'luna', label: 'GPT-6-Luna', isDefault: false, efforts: levels('low', 'high') }
+  ]
 }
 
 const gone = () => Object.assign(new Error('No agent with this ID.'), { code: 'agent_unknown' })

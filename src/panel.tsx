@@ -1,12 +1,14 @@
 // The panel in Orca's right sidebar: a form, and then how the run is going. Orca draws it with its
 // own controls. The work happens in worker.mjs and the words about a run come from view.mjs.
 import {
-  atom, Badge, Button, Callout, CodeView, Collapsible, EmptyState, Heading, List, ListItem, Markdown, on,
-  plugin, RadioGroup, read, Row, Select, set, shell, Skeleton, Stack, Switch, Text, Textarea, update, type PanelContext
+  atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, List, ListItem, Markdown, on, plugin,
+  RadioGroup, read, Row, Select, set, shell, Skeleton, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
-import type { Agent, Prompt, View, Workspace } from './protocol'
+import type { Agent, ChosenModels, Model, ModelChoice, Prompt, Role, Seat, View, Workspace } from './protocol'
 
 const NAMES = { claude: 'Claude Code', codex: 'Codex' }
+/** The choice in a list that takes the choice back. */
+const DEFAULT = 'default'
 const EMPTY_FORM = { task: '', reviewers: '1', goal: 'pr' }
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
@@ -18,7 +20,15 @@ const dismissed = atom('dismissed', '', { persist: 'workspace' })
 /** Undefined until the first look. */
 const workspace = atom<Workspace | null | undefined>(undefined)
 const run = atom<View | null>(null)
+/** Null while nobody is looking at them. */
 const prompts = atom<Prompt[] | null>(null)
+/** Texts that somebody is editing. They're still here after the sidebar was closed. */
+const drafts = atom<Partial<Record<Role, string>>>('drafts', {}, { persist: 'plugin' })
+const refused = atom<Partial<Record<Role, string>>>({})
+/** The last lists Orca gave, and for which workspace. New ones take a second or two. */
+const models = atom<Record<Agent, Model[]> & { of: string }>('models', { of: '', claude: [], codex: [] }, { persist: 'plugin' })
+const noModels = atom<Partial<Record<Agent, string>>>({})
+const chosen = atom<ChosenModels>({})
 const hasCommand = atom(false)
 const isStarting = atom(false)
 const problem = atom('')
@@ -28,14 +38,20 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 // ---- Keeping up with Orca and the runs -----------------------------------------------------------
 
 let front: string | undefined
-let isLooking = false
+let looking: Promise<void> | undefined
 let lookAgain = false
+let isNewPlace = true
+/** Only the answer to the newest question counts. */
+let promptsAsked = 0
+let modelsAsked = 0
 
 /** Asks the worker how things are. Calls that come in the meantime become one more look at the end. */
-async function look() {
+function look() {
   lookAgain = true
-  if (isLooking) return
-  isLooking = true
+  return (looking ??= lookUntilDone())
+}
+
+async function lookUntilDone() {
   while (lookAgain) {
     lookAgain = false
     try {
@@ -44,12 +60,43 @@ async function look() {
       set(workspace, seen.workspace)
       set(run, seen.run)
       set(hasCommand, seen.hasCommand)
+      set(chosen, seen.chosen)
       set(problem, '')
+      if (!seen.workspace?.isOnThisComputer) continue
+      void listModels(seen.workspace.id)
+      // Back to where somebody stopped editing.
+      if (isNewPlace && Object.keys(read(drafts)).length) void showPrompts(true)
+      isNewPlace = false
     } catch (error) {
       set(problem, message(error))
     }
   }
-  isLooking = false
+  looking = undefined
+}
+
+let listedFor = ''
+let listAgainAt = 0
+
+/** Once for each place somebody goes to. After a problem, a later look tries again. */
+async function listModels(workspaceId: string) {
+  if (listedFor === workspaceId && Date.now() < listAgainAt) return
+  const mine = ++modelsAsked
+  listedFor = workspaceId
+  listAgainAt = Infinity
+  if (read(models).of !== workspaceId) {
+    // Another project can have another default.
+    const withoutDefault = (list: Model[]) => list.map((model) => ({ ...model, isDefault: false }))
+    update(models, ({ claude, codex }) => ({ of: workspaceId, claude: withoutDefault(claude), codex: withoutDefault(codex) }))
+  }
+  const lists = await plugin.request('collab.models', { workspaceId }).catch((error) => {
+    const failed = { models: [], problem: message(error) }
+    return { claude: failed, codex: failed }
+  })
+  if (mine !== modelsAsked) return
+  const { claude, codex } = lists
+  update(models, (now) => ({ ...now, claude: claude.models.length ? claude.models : now.claude, codex: codex.models.length ? codex.models : now.codex }))
+  set(noModels, { claude: claude.problem, codex: codex.problem })
+  if (claude.problem || codex.problem) listAgainAt = Date.now() + 30_000
 }
 
 export function setup({ subscriptions }: PanelContext) {
@@ -62,9 +109,14 @@ export function setup({ subscriptions }: PanelContext) {
       const here = JSON.stringify([front, context?.displayName, context?.branch])
       if (here !== place) {
         place = here
+        isNewPlace = true
         set(workspace, context ? undefined : null)
         set(run, null)
         set(prompts, null)
+        set(noModels, {})
+        listedFor = ''
+        promptsAsked++
+        modelsAsked++
       }
       if (context) void look()
     }),
@@ -92,11 +144,13 @@ async function start() {
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
   try {
-    const started = await plugin.request('collab.start', request)
+    // Giving up early would be worse than waiting: the chats could still open.
+    const started = await plugin.request('collab.start', request, { timeoutMs: 120_000 })
     // The form on screen may belong to another workspace by now.
     if (isStillHere()) {
       set(run, started)
-      set(form, EMPTY_FORM)
+      // What was written since then is for the next task.
+      if (read(form).task === task) set(form, EMPTY_FORM)
       set(prompts, null)
       set(problem, '')
     }
@@ -107,12 +161,47 @@ async function start() {
 }
 
 async function showPrompts(isOpen: boolean) {
-  set(prompts, isOpen ? [] : null)
+  const mine = ++promptsAsked
+  // The old ones stay until the new ones are here, so what's open stays open.
+  set(prompts, isOpen ? (read(prompts) ?? []) : null)
   if (!isOpen) return
   try {
-    set(prompts, await plugin.request('collab.preview', choices()))
+    const found = await plugin.request('collab.prompts', choices())
+    // Closed in the meantime, or asked again with other choices.
+    if (mine === promptsAsked) set(prompts, found)
   } catch (error) {
+    if (mine !== promptsAsked) return
     set(prompts, null)
+    set(problem, message(error))
+  }
+}
+
+function edit(role: Role, text: string | undefined) {
+  update(drafts, ({ [role]: _, ...others }) => (text === undefined ? others : { ...others, [role]: text }))
+  update(refused, (now) => ({ ...now, [role]: '' }))
+}
+
+async function savePrompt(role: Role) {
+  const text = read(drafts)[role] ?? ''
+  try {
+    await plugin.request('collab.changePrompt', { role, text })
+  } catch (error) {
+    return update(refused, (now) => ({ ...now, [role]: message(error) }))
+  }
+  await showPrompts(true)
+  // Somebody may have gone on typing.
+  if (read(drafts)[role] === text) edit(role, undefined)
+}
+
+async function chooseModel(seat: Seat, agent: Agent, choice: ModelChoice) {
+  update(chosen, (now) => ({ ...now, [seat]: { ...now[seat], [agent]: choice } }))
+  // A look that's on its way still has the old choice, so it has to look again.
+  lookAgain = true
+  try {
+    await plugin.request('collab.choose', { seat, agent, ...choice })
+  } catch (error) {
+    // Back to what's really saved.
+    await look()
     set(problem, message(error))
   }
 }
@@ -140,9 +229,106 @@ function newTask({ id, retry }: View) {
 
 // ---- What it looks like --------------------------------------------------------------------------
 
+function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: string }) {
+  const { model = '', effort = '' } = read(chosen)[seat]?.[agent] ?? {}
+  const offered = read(models)[agent]
+  const usual = offered.find(({ isDefault }) => isDefault)
+  // An effort needs a model, so choosing only an effort also chooses the model that's the default now.
+  const current = model ? offered.find(({ id }) => id === model) : usual
+  const efforts = current?.efforts ?? []
+  /** What was chosen stays in its list, also when it's no longer offered. */
+  const withChosen = (options: { value: string; label: string }[], value: string) =>
+    value && !options.some((option) => option.value === value) ? [...options, { value, label: value }] : options
+  return (
+    <Box direction="row" gap="xs">
+      <Box width="60%" minWidth={0}>
+        <Select
+          label={`Model for ${who}`}
+          labelHidden
+          value={model || DEFAULT}
+          options={withChosen([
+            { value: DEFAULT, label: usual ? `${usual.label} (default)` : 'Default model' },
+            ...offered.map(({ id, label }) => ({ value: id, label }))
+          ], model)}
+          onChange={(value) => {
+            const next = offered.find(({ id }) => id === value)
+            const isLevel = next?.efforts.some((level) => level.value === effort)
+            void chooseModel(seat, agent, { model: next?.id ?? '', effort: isLevel ? effort : '' })
+          }}
+        />
+      </Box>
+      <Box width="40%" minWidth={0}>
+        <Select
+          label={`Effort for ${who}`}
+          labelHidden
+          placeholder="Effort"
+          value={effort}
+          disabled={!efforts.length}
+          options={withChosen([{ value: DEFAULT, label: 'Default' }, ...efforts], effort)}
+          onChange={(value) => void chooseModel(seat, agent, { model: current?.id ?? '', effort: value === DEFAULT ? '' : value })}
+        />
+      </Box>
+    </Box>
+  )
+}
+
+function PromptEditor({ role, original }: { role: Role; original: string }) {
+  const draft = read(drafts)[role] ?? ''
+  const refusal = read(refused)[role]
+  return (
+    <Stack gap="sm">
+      <Text muted size="xs">
+        {"Every new task will use this text. Each {{word}} is filled in when a task starts. What's between {{#if …}} and {{/if}} is only there when it applies."}
+      </Text>
+      <Textarea
+        label={`Text for the ${role}`}
+        labelHidden
+        rows={20}
+        invalid={Boolean(refusal)}
+        value={draft}
+        onChange={(value) => edit(role, value)}
+        onSubmit={() => savePrompt(role)}
+      />
+      {refusal ? <Text tone="danger" size="sm">{refusal}</Text> : null}
+      <Row gap="sm" wrap>
+        <Button variant="solid" tone="accent" onPress={() => savePrompt(role)}>Save</Button>
+        <Button onPress={() => edit(role, undefined)}>Cancel</Button>
+        {draft.trim() === original ? null : <Button variant="ghost" onPress={() => edit(role, original)}>Original text</Button>}
+      </Row>
+    </Stack>
+  )
+}
+
+function PromptSection({ prompt }: { prompt: Prompt }) {
+  const { role, text, original, isOwn, results, problem } = prompt
+  const isEditing = read(drafts)[role] !== undefined
+  const name = role === 'lead' ? 'Lead' : read(form).reviewers === '2' ? 'Reviewers' : 'Reviewer'
+  const view = (result: Prompt['results'][number]) => (
+    <CodeView label={`${result.name} prompt`} code={result.text} language="markdown" lineNumbers={false} wrap maxHeight="lg" />
+  )
+  return (
+    <Collapsible title={isOwn ? `${name} (edited)` : name} defaultOpen={isEditing}>
+      {isEditing ? <PromptEditor role={role} original={original} /> : (
+        <Stack gap="sm">
+          {problem ? <Text tone="danger" size="sm">{problem}</Text> : null}
+          {results.length > 1 ? (
+            <Tabs label="Reviewers">
+              {results.map((result) => <Tab key={result.name} value={result.name} label={result.name}>{view(result)}</Tab>)}
+            </Tabs>
+          ) : results.map(view)}
+          <Row><Button icon="edit" onPress={() => edit(role, text)}>Edit</Button></Row>
+        </Stack>
+      )}
+    </Collapsible>
+  )
+}
+
 function Form({ last }: { last: View | null }) {
   const { task, reviewers, goal } = read(form)
-  const other = NAMES[read(lead) === 'claude' ? 'codex' : 'claude']
+  const leader = read(lead)
+  const opposite = leader === 'claude' ? 'codex' : 'claude'
+  const isPair = reviewers === '2'
+  const missing = ([leader, opposite] as const).filter((agent) => read(noModels)[agent])
   return (
     <Stack gap="md">
       {last && !last.isOver ? (
@@ -159,13 +345,16 @@ function Form({ last }: { last: View | null }) {
         onChange={(value) => update(form, (now) => ({ ...now, task: value }))}
         onSubmit={start}
       />
-      <RadioGroup
-        label="Who leads"
-        orientation="horizontal"
-        value={read(lead)}
-        options={[{ value: 'claude', label: NAMES.claude }, { value: 'codex', label: NAMES.codex }]}
-        onChange={(value) => choose(() => set(lead, value as Agent))}
-      />
+      <Stack gap="xs">
+        <RadioGroup
+          label="Who leads"
+          orientation="horizontal"
+          value={leader}
+          options={[{ value: 'claude', label: NAMES.claude }, { value: 'codex', label: NAMES.codex }]}
+          onChange={(value) => choose(() => set(lead, value as Agent))}
+        />
+        <ModelLists seat="lead" agent={leader} who="the lead" />
+      </Stack>
       <Stack gap="xs">
         <RadioGroup
           label="Reviewers"
@@ -174,10 +363,15 @@ function Form({ last }: { last: View | null }) {
           options={[{ value: '1', label: '1' }, { value: '2', label: '2' }]}
           onChange={(value) => choose(() => update(form, (now) => ({ ...now, reviewers: value })))}
         />
-        <Text muted size="xs">
-          {reviewers === '2' ? `Two ${other} chats, each with its own focus.` : `One ${other} chat.`} Always the opposite of the lead.
-        </Text>
+        <Text muted size="xs">{`Always ${NAMES[opposite]}, the opposite of the lead.${isPair ? ' Each has its own focus.' : ''}`}</Text>
+        {isPair ? <Text size="sm">Reviewer A</Text> : null}
+        <ModelLists seat="A" agent={opposite} who={isPair ? 'reviewer A' : 'the reviewer'} />
+        {isPair ? <Text size="sm">Reviewer B</Text> : null}
+        {isPair ? <ModelLists seat="B" agent={opposite} who="reviewer B" /> : null}
       </Stack>
+      {missing.map((agent) => (
+        <Text key={agent} muted size="xs">{`Orca can't list the models of ${NAMES[agent]}: ${read(noModels)[agent]}`}</Text>
+      ))}
       <Select
         label="Finish with"
         value={goal}
@@ -185,17 +379,16 @@ function Form({ last }: { last: View | null }) {
         onChange={(value) => choose(() => update(form, (now) => ({ ...now, goal: value })))}
       />
       <Row gap="sm">
-        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || read(isStarting)} onPress={start}>Start</Button>
+        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || read(isStarting)} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
-      <Collapsible title="See the prompts" open={read(prompts) !== null} onChange={showPrompts}>
+      <Text muted size="xs">
+        {`Opens ${isPair ? 'three' : 'two'} chat tabs here: the lead in front, and the ${isPair ? 'reviewers' : 'reviewer'} behind it.`}
+      </Text>
+      <Collapsible title="See and edit the prompts" open={read(prompts) !== null} onChange={showPrompts}>
         <Stack gap="sm">
           {read(prompts)?.length ? null : <Skeleton lines={4} />}
-          {read(prompts)?.map(({ name, text }) => (
-            <Collapsible key={name} title={name}>
-              <CodeView label={`${name} prompt`} code={text} language="markdown" lineNumbers={false} wrap maxHeight="lg" />
-            </Collapsible>
-          ))}
+          {read(prompts)?.map((prompt) => <PromptSection key={prompt.role} prompt={prompt} />)}
         </Stack>
       </Collapsible>
       <Collapsible title="Start from a chat instead">
@@ -213,7 +406,7 @@ function Form({ last }: { last: View | null }) {
 }
 
 function Progress({ of: view }: { of: View }) {
-  const { title, notice, agents, rounds, pullRequest, plan, retry } = view
+  const { title, isOver, notice, agents, rounds, pullRequest, plan, retry } = view
   return (
     <Stack gap="md">
       <Heading level={2}>{title}</Heading>
@@ -221,15 +414,17 @@ function Progress({ of: view }: { of: View }) {
       {pullRequest ? <Button variant="solid" tone="accent" icon="open-external" onPress={() => shell.openExternal(pullRequest)}>Open the pull request</Button> : null}
       {plan ? <Collapsible title="The approved plan"><Markdown content={plan} /></Collapsible> : null}
       <List label="Agents">
-        {agents.map(({ name, role, doing, tone }) => (
+        {agents.map(({ name, role, setup, doing, tone }) => (
           <ListItem key={role}>
             <Row justify="between" wrap>
               <Text>{name} <Text muted size="xs">{role}</Text></Text>
               <Badge tone={tone}>{doing}</Badge>
             </Row>
+            {setup ? <Text muted size="xs">{setup}</Text> : null}
           </ListItem>
         ))}
       </List>
+      {isOver ? null : <Text muted size="xs">Each one works in its own chat tab, so you can follow along.</Text>}
       {rounds.length ? (
         <List label="Reviews">
           {rounds.map(({ title, detail, tone }) => (

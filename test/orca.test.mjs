@@ -54,6 +54,25 @@ test('any text arrives as it was written', async () => {
   assert.ok(called()[1].includes(`--text=${AWKWARD}`))
 })
 
+test('a model and an effort reach the chat, and an effort alone does not', async () => {
+  const launch = async (more) => {
+    reply(chat())
+    await orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: 'Hi', ...more })
+    return called().at(-1).filter((arg) => /^--(model|effort)/.test(arg))
+  }
+  assert.deepEqual(await launch({ model: 'opus', effort: 'high' }), ['--model=opus', '--effort=high'])
+  assert.deepEqual(await launch({ model: 'opus', effort: '' }), ['--model=opus'])
+  assert.deepEqual(await launch({ effort: 'high' }), [])
+})
+
+test('the default model is only named when Orca is sure of it', async () => {
+  const listed = { id: 'opus', label: 'Opus', isDefault: true, efforts: [{ value: 'high', label: 'High', description: 'x' }], chatEfforts: [{ value: 'ultracode' }] }
+  reply(ok({ models: [listed], listingNamesConfiguredModel: true }), ok({ models: [listed] }))
+  assert.deepEqual(await orca.models('claude', 'id:x'), [{ id: 'opus', label: 'Opus', isDefault: true, efforts: [{ value: 'high', label: 'High' }] }])
+  assert.deepEqual(called()[0], ['models', '--agent=claude', '--worktree=id:x', '--json'])
+  assert.equal((await orca.models('claude', 'id:x'))[0].isDefault, false)
+})
+
 test('a lost answer is looked up, never sent again', async () => {
   reply(failed('agent_session_operation_unknown', 'lost', { operationId: 'op-1' }), chat())
   assert.equal(await orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: 'Hi' }), 'chat-1')

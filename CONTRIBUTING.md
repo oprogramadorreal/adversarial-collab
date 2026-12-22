@@ -13,12 +13,14 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 
 | To change | Edit |
 | --- | --- |
-| What the agents are told | [prompts/lead.md](prompts/lead.md) and [prompts/reviewer.md](prompts/reviewer.md) |
+| What the agents are told, for everyone | [prompts/lead.md](prompts/lead.md) and [prompts/reviewer.md](prompts/reviewer.md) |
 | The slash command | [prompts/command.md](prompts/command.md) |
 | The panel | [src/panel.tsx](src/panel.tsx), and [src/view.mjs](src/view.mjs) for what it says about a run |
 | How many rounds they get | `MAX_ROUNDS` in [src/start.mjs](src/start.mjs) |
 
-In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs`. **See the prompts** in the panel shows the result.
+In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs`, and so is what `{{rules}}` says about who may change files, because nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
+
+What you save in the panel is only for you. It's in `~/.adversarial-collab/prompts`, and while a prompt says **(edited)** in the panel, your tasks don't use the one in this folder.
 
 The pictures in the README show two states from [src/panel.check.ts](src/panel.check.ts), `form with text` and `approved`. If the panel looks different afterwards, draw them again with `orca-ide plugin shot` on one of GitHub's Linux computers. Don't do it on your own: Orca sometimes captures its own window instead, with the names of your projects.
 
@@ -50,7 +52,8 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/panel.tsx`, `src/worker.mjs` | The panel, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `collab.mjs` | The commands that the agents run: `start`, `ask`, `review`, `status` |
-| `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts |
+| `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts, the original ones or a person's own |
+| `src/models.mjs` | The model and effort chosen for each agent |
 | `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
 | `src/delivery.mjs` | Sends each message once and waits for the answers |
 | `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed |

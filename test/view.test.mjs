@@ -29,12 +29,17 @@ const see = (more, states = { lead: 'working', a: 'working', b: 'working' }, res
 describe('what the panel says about each agent', () => {
   test('while they work', () => {
     assert.deepEqual(see().agents, [
-      { name: 'Claude Code', role: 'Lead', sessionId: 'lead', doing: 'Working', tone: 'accent' },
-      { name: 'Codex', role: 'Reviewer', sessionId: 'a', doing: 'Writing its own take', tone: 'accent' }
+      { name: 'Claude Code', role: 'Lead', setup: null, sessionId: 'lead', doing: 'Working', tone: 'accent' },
+      { name: 'Codex', role: 'Reviewer', setup: null, sessionId: 'a', doing: 'Writing its own take', tone: 'accent' }
     ])
     assert.deepEqual(doing(see({ asks: [{ to: { A: { sentAt: 1 } } }] })), ['Asking for opinions', 'Answering the lead'])
     assert.deepEqual(doing(see({ asks: [{ to: { A: { sentAt: 1, reply: 'Yes' } } }] }, { lead: 'working', a: 'done' })), ['Working', 'Waiting for the lead'])
     assert.deepEqual(doing(see({ asks: [{ to: { A: { sentAt: 1, failed: 'No' } } }] }, { lead: 'working', a: 'done' })), ['Working', 'Waiting for the lead'])
+  })
+
+  test('which model it was started with, when somebody chose one', () => {
+    const { agents } = see({ lead: { agent: 'claude', sessionId: 'lead', model: 'opus', effort: 'high', setup: 'Opus 5.6, High' } })
+    assert.deepEqual(agents.map(({ setup }) => setup), ['Opus 5.6, High', null])
   })
 
   test('during a round, each reviewer from its question to its verdict', () => {
@@ -55,7 +60,7 @@ describe('what the panel says about each agent', () => {
   test('when one of them needs the person', () => {
     for (const state of ['blocked', 'waiting']) {
       const { agents } = see({}, { lead: 'working', a: state })
-      assert.deepEqual(agents[1], { name: 'Codex', role: 'Reviewer', sessionId: 'a', doing: 'Needs you in its tab', tone: 'danger' })
+      assert.deepEqual(agents[1], { name: 'Codex', role: 'Reviewer', setup: null, sessionId: 'a', doing: 'Needs you in its tab', tone: 'danger' })
     }
     assert.deepEqual(doing(see({}, { lead: 'done', a: 'done' })), ['Stopped. Look at its tab', 'Waiting for the lead'])
     assert.deepEqual(doing(see({}, { lead: 'working' })), ['Working', 'Its tab is closed'])

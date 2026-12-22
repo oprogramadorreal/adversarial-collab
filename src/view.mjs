@@ -20,7 +20,7 @@ export function viewOf(run, { chats = [], tip = null, now = Date.now() } = {}) {
       done: isOver ? ['Finished', 'neutral'] : whenDone,
       closed: isOver ? ['Finished', 'neutral'] : ['Its tab is closed', 'danger']
     }[stateOf(member)]
-    return { name: AGENTS[member.agent], role, sessionId: member.sessionId, doing, tone }
+    return { name: AGENTS[member.agent], role, setup: member.setup ?? null, sessionId: member.sessionId, doing, tone }
   }
 
   return {

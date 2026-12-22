@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import { fakeOrca, newFolder, newProject, write } from './helpers.mjs'
-import { previewPrompts, startRun } from '../src/start.mjs'
+import { seePrompts, startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
 
 const request = (more) => ({ task: 'Add a CSV export', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder(), ...more })
@@ -60,13 +60,13 @@ describe('starting a run', { concurrency: 4 }, () => {
     const { id, leadPrompt } = await startRun(request({ leadChat: 'my-chat', selector: 'id:here' }), { orca })
     assert.deepEqual(orca.launched.map(({ agent, workspace, focus }) => [agent, workspace, focus]), [['codex', 'id:here', false]])
     assert.equal(loadRun(id).lead.sessionId, 'my-chat')
-    assert.match(leadPrompt, /^## Working with your reviewer/)
+    assert.match(leadPrompt, /^The task is the user's request in this chat\.\n\n---\n\n## How we'll work on this/)
     assert.match(orca.launched[0].prompt, /Add a CSV export/)
   })
 
   test('a long request travels as a file', async () => {
     const orca = fakeOrca()
-    const task = `Do this:\n${'say "hi" \\ '.repeat(1500)}`.trim()
+    const task = `Do this:\n${'say "hi" \\ '.repeat(2000)}`.trim()
     await startRun(request({ task }), { orca })
     for (const { prompt } of orca.launched) {
       assert.ok(prompt.length < 8000)
@@ -89,9 +89,18 @@ describe('starting a run', { concurrency: 4 }, () => {
     const choices = request({ reviewers: 2, goal: 'pr', workspace: newProject() })
     const { id } = await startRun(choices, { orca })
     const sent = orca.launched.map(({ prompt }) => prompt.replaceAll(id, 'RUN-NAME').replace(choices.task, '(what you type above)'))
-    const [lead, ...reviewers] = await previewPrompts({ ...choices, task: undefined })
-    assert.deepEqual([...reviewers, lead].map(({ text }) => text), sent)
-    assert.deepEqual([lead, ...reviewers].map(({ name }) => name), ['Lead', 'Reviewer A', 'Reviewer B'])
+    const [lead, reviewer] = await seePrompts({ ...choices, task: undefined })
+    const results = [...reviewer.results, ...lead.results]
+    assert.deepEqual(results.map(({ text }) => text), sent)
+    assert.deepEqual(results.map(({ name }) => name), ['Reviewer A', 'Reviewer B', 'Lead'])
+  })
+
+  test('nothing opens for somebody who has stopped waiting', async () => {
+    const orca = fakeOrca()
+    const workspace = newFolder()
+    await assert.rejects(startRun(request({ workspace }), { orca, until: Date.now() - 1 }), /took too long to answer, so nothing was started/)
+    assert.equal(orca.launched.length, 0)
+    assert.equal(listRuns().some((run) => run.workspace === workspace), false)
   })
 
   test('mistakes are explained before anything opens', async () => {

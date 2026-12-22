@@ -3,21 +3,27 @@ import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
 import { lookAt, remotesOf } from './git.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
+import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
-import { fillPrompt } from './prompts.mjs'
+import { fill, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 
 export const MAX_ROUNDS = 3
 
 const opposite = (agent) => (agent === 'claude' ? 'codex' : 'claude')
+const reviewersFor = (count) => (count === 2 ? ['A', 'B'].map((letter) => ({ letter, name: `Reviewer ${letter}` })) : [{ letter: 'A', name: 'Reviewer' }])
+
+/** What a person chose for every new task. A task uses what this says at the moment it's started. */
+export const settingsNow = () => ({ chosen: chosenModels(), texts: { lead: textFor('lead'), reviewer: textFor('reviewer') } })
 
 /**
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
  * the lead's instructions come back in `leadPrompt` for that chat to read.
  * `onCreated` gets the run before any chat opens. From then on, a failure is also saved in the run.
+ * After `until`, nothing opens any more, because whoever asked has stopped waiting.
  */
-export async function startRun(request, { orca = realOrca, onCreated = () => {} } = {}) {
+export async function startRun(request, { orca = realOrca, onCreated = () => {}, settings = settingsNow(), until = Infinity } = {}) {
   const { workspace, selector = `path:${workspace}`, leadChat = null } = request
   const task = request.task?.trim()
   if (!task) throw new Problem('Write what you want done first.')
@@ -26,6 +32,18 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
   for (const agent of [lead, reviewerAgent]) {
     if (!installed.includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
   }
+  const { chosen, texts } = settings
+  // A chat that's already open keeps the model it has.
+  const [leadSetup, ...reviewerSetups] = await setupsFor(
+    [
+      { seat: leadChat ? null : 'lead', agent: lead, who: 'the lead' },
+      ...reviewers.map(({ letter, name }) => ({ seat: letter, agent: reviewerAgent, who: reviewers.length === 1 ? 'the reviewer' : name }))
+    ],
+    chosen,
+    selector,
+    orca
+  )
+  if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
 
   updateFiles()
   const title = titleOf(task)
@@ -38,8 +56,8 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
     workspace,
     goal,
     start: { head: project?.head ?? null, changes: project?.changes ?? {} },
-    lead: { agent: lead, sessionId: leadChat },
-    reviewers: reviewers.map((reviewer) => ({ ...reviewer, agent: reviewerAgent, sessionId: null })),
+    lead: { agent: lead, sessionId: leadChat, ...leadSetup },
+    reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, agent: reviewerAgent, sessionId: null, ...reviewerSetups[index] })),
     maxRounds: MAX_ROUNDS,
     asks: [],
     rounds: []
@@ -47,8 +65,8 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
   onCreated(run)
 
   /** `remember` saves the chat at once, so a run that dies right after knows it's open. */
-  const open = async (agent, name, prompt, focus, remember) => {
-    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt, focus })
+  const open = async ({ agent, model, effort }, { name, text }, focus, remember) => {
+    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: text, model, effort, focus })
     await updateRun(run.id, (saved) => remember(saved, sessionId))
     // A plain tab name is only cosmetic.
     await orca.rename(sessionId, `${name}: ${title}`).catch(() => {})
@@ -59,21 +77,26 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
   }
 
   try {
-    const prompts = promptsFor({
-      lead, reviewerAgent, reviewers, goal, project,
-      run: run.id,
-      task: fitsInACommand(task) ? task : `The request is long, so it's in a file. Read all of it first:\n${keepText(run.id, 'request.md', task)}`,
-      isNewChat: !leadChat
-    })
+    const promptsWith = (task) => {
+      const details = { lead, reviewerAgent, reviewers, goal, project, run: run.id, task }
+      const [forLead] = fillFor('lead', texts.lead, leadChat ? { ...details, task: "The task is the user's request in this chat." } : details)
+      const forReviewers = fillFor('reviewer', texts.reviewer, details)
+      const areShort = [...forReviewers, ...(leadChat ? [] : [forLead])].every(({ text }) => fitsInACommand(text))
+      return { forLead, forReviewers, areShort }
+    }
+    let prompts = promptsWith(task)
+    if (!prompts.areShort) prompts = promptsWith(`The request is long, so it's in a file. Read all of it first:\n${keepText(run.id, 'request.md', task)}`)
+    if (!prompts.areShort) throw new Problem('Your own prompts are too long to start an agent with. Make them shorter in the panel.')
+    const { forLead, forReviewers } = prompts
     // Reviewers first: if one can't open, the lead never starts without it.
-    for (const [index, { letter, name }] of reviewers.entries()) {
-      await open(reviewerAgent, name, prompts.reviewers[index], false, (saved, sessionId) => {
-        saved.reviewers.find((reviewer) => reviewer.letter === letter).sessionId = sessionId
+    for (const [index, prompt] of forReviewers.entries()) {
+      await open(run.reviewers[index], prompt, false, (saved, sessionId) => {
+        saved.reviewers[index].sessionId = sessionId
       })
     }
     if (leadChat) await updateRun(run.id, (saved) => leadIsOpen(saved, leadChat))
-    else await open(lead, 'Lead', prompts.lead, true, leadIsOpen)
-    return { id: run.id, title, goal, leadPrompt: prompts.lead }
+    else await open(run.lead, forLead, true, leadIsOpen)
+    return { id: run.id, title, goal, leadPrompt: forLead.text }
   } catch (error) {
     await updateRun(run.id, (saved) => {
       saved.status = 'failed'
@@ -83,57 +106,145 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
   }
 }
 
-/** The prompts a run with these choices would start with, as [{ name, text }]. Opens nothing. */
-export async function previewPrompts(request) {
-  const settled = await settle(request)
-  const { lead, reviewers } = promptsFor({ ...settled, run: 'RUN-NAME', task: '(what you type above)', isNewChat: true })
-  return [{ name: 'Lead', text: lead }, ...settled.reviewers.map(({ name }, index) => ({ name, text: reviewers[index] }))]
-}
-
 /** Checks the choices, and turns them into who does what in this project. */
 async function settle({ lead, goal, workspace, ...request }) {
   const count = Number(request.reviewers ?? 1)
   if (!Object.hasOwn(AGENTS, lead)) throw new Problem('The lead must be claude or codex.')
   if (count !== 1 && count !== 2) throw new Problem('Choose 1 or 2 reviewers.')
   if (!['pr', 'plan'].includes(goal)) throw new Problem('The goal must be pr or plan.')
-  const reviewers = count === 2 ? ['A', 'B'].map((letter) => ({ letter, name: `Reviewer ${letter}` })) : [{ letter: 'A', name: 'Reviewer' }]
   const [project, remotes] = goal === 'plan' ? [null, []] : await Promise.all([lookAt(workspace), remotesOf(workspace)])
   return {
     lead,
     reviewerAgent: opposite(lead),
-    reviewers,
+    reviewers: reviewersFor(count),
     // Without a remote there's nowhere to open a pull request, so the branch is the result.
     goal: goal === 'pr' && !(project && remotes.length) ? 'branch' : goal,
     project
   }
 }
 
-function promptsFor({ lead, reviewerAgent, reviewers, goal, project, run, task, isNewChat }) {
-  const values = {
+// ---- What the agents are told --------------------------------------------------------------------
+
+const ROLES = ['lead', 'reviewer']
+
+/** The panel promises these, so a text can say them anywhere, but can't leave them out. */
+const RULES = {
+  lead: {
+    plan: 'This is planning only. Nobody changes project files, creates branches or commits.',
+    work: "You make every change: code, tests and commits. Reviewers don't touch the repo."
+  },
+  reviewer: {
+    plan: "This is planning only. Don't change anything in the project.",
+    work: "The lead makes all the changes. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards."
+  }
+}
+
+/** What a role's text can't do without, and what would happen. */
+const NEEDED = {
+  lead: {
+    task: "the lead won't know what you want done",
+    rules: "the lead won't know if it can change anything",
+    ask: "the lead can't talk to the reviewers",
+    review: 'nobody can approve the work'
+  },
+  reviewer: { task: "the reviewers won't know what you want done", rules: "the reviewers won't know that they can't change anything" }
+}
+
+function valuesFor({ lead, reviewerAgent, reviewers, goal, project, run, task }) {
+  return {
     task,
-    run,
-    helper: quotedHelper(),
+    ask: `node ${quotedHelper()} ask ${run} <file>`,
+    review: `node ${quotedHelper()} review ${run}${goal === 'plan' ? ' <plan file>' : ''}`,
     lead_agent: AGENTS[lead],
     reviewer_agent: AGENTS[reviewerAgent],
-    new_chat: isNewChat,
+    user_changes: shortList(Object.keys(project?.changes ?? {})),
     one: reviewers.length === 1,
     two: reviewers.length === 2,
     plan: goal === 'plan',
     pull_request: goal === 'pr',
+    only_branch: goal === 'branch',
     local_branch: goal === 'branch' && project !== null,
     no_repo: goal === 'branch' && project === null,
-    user_changes: shortList(Object.keys(project?.changes ?? {})),
     claude_leads: lead === 'claude',
     codex_leads: lead === 'codex'
   }
-  const forReviewer = ({ letter }) =>
-    fillPrompt('reviewer', {
+}
+
+/** Fills in a role's text for each agent that has it, as [{ name, text }]. `other` replaces some of the values. */
+function fillFor(role, text, details, other = {}) {
+  const { ask, review, ...shared } = valuesFor(details)
+  const values = { ...shared, rules: RULES[role][details.goal === 'plan' ? 'plan' : 'work'] }
+  if (role === 'lead') return [{ name: 'Lead', text: fill(text, { ...values, ask, review, ...other }).trim() }]
+  return details.reviewers.map(({ letter, name }) => ({
+    name,
+    text: fill(text, {
       ...values,
-      letter,
+      reviewer_name: values.one ? 'the reviewer' : name,
       reviewer_a: values.two && letter === 'A',
-      reviewer_b: values.two && letter === 'B'
-    })
-  return { lead: fillPrompt('lead', values), reviewers: reviewers.map(forReviewer) }
+      reviewer_b: values.two && letter === 'B',
+      ...other
+    }).trim()
+  }))
+}
+
+/** A person can write anything in their own text. It has to work for every kind of task, not only the next one. */
+function check(role, text) {
+  // Orca doesn't show longer ones in a text field.
+  if (text.length > 16_000) throw new Problem('This text is too long. It can have 16,000 characters.')
+  // Nobody types these, so what's found afterwards was really filled in.
+  const marks = Object.fromEntries(Object.keys(NEEDED[role]).map((name) => [name, `\uE000${name}\uE000`]))
+  const clean = { changes: {} }
+  const changed = { changes: { 'notes.txt': '' } }
+  const places = [['plan', null], ['pr', clean], ['pr', changed], ['branch', clean], ['branch', changed], ['branch', null]]
+  for (const lead of Object.keys(AGENTS)) {
+    for (const count of [1, 2]) {
+      for (const [goal, project] of places) {
+        const details = { lead, reviewerAgent: opposite(lead), reviewers: reviewersFor(count), goal, project, run: 'a-name-as-long-as-they-can-be-1a2b', task: 'x' }
+        if (!fillFor(role, text, details).every((filled) => fitsInACommand(filled.text))) {
+          throw new Problem('This text is too long once every {{word}} in it is filled in.')
+        }
+        for (const filled of fillFor(role, text, details, marks)) {
+          const missing = Object.keys(marks).find((name) => !filled.text.includes(marks[name]))
+          if (missing) throw new Problem(`The text needs {{${missing}}} in every case. Without it, ${NEEDED[role][missing]}.`)
+        }
+      }
+    }
+  }
+}
+
+/** The person's own text for a role, or else the original. */
+function textFor(role) {
+  const own = ownPrompt(role)
+  if (own === null) return originalPrompt(role)
+  try {
+    check(role, own)
+  } catch (error) {
+    throw new Problem(`There's a problem in your own text for the ${role}. ${error.message} Edit the prompt in the panel.`)
+  }
+  return own
+}
+
+/** Both roles' texts, and what each agent would get with these choices. Opens nothing. */
+export async function seePrompts(request) {
+  const details = { ...(await settle(request)), run: 'RUN-NAME', task: '(what you type above)' }
+  return ROLES.map((role) => {
+    const own = ownPrompt(role)
+    const original = originalPrompt(role)
+    const about = { role, text: own ?? original, original, isOwn: own !== null }
+    try {
+      return { ...about, results: fillFor(role, textFor(role), details), problem: '' }
+    } catch (error) {
+      if (!(error instanceof Problem)) throw error
+      return { ...about, results: [], problem: error.message }
+    }
+  })
+}
+
+/** From now on, every new task uses this text. The original text makes it the original again. */
+export function changePrompt(role, text) {
+  if (!ROLES.includes(role)) throw new Problem("There's no such prompt.")
+  check(role, text)
+  keepPrompt(role, text)
 }
 
 /** The first line that says something, cut at a word. */

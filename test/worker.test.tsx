@@ -36,7 +36,7 @@ async function until(isTrue: () => boolean) {
 
 test('a run shows up at once, and then as its chats open', async () => {
   const cli = await open([newFolder()])
-  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, hasCommand: false })
+  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, hasCommand: false, chosen: {} })
   const view = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   assert.deepEqual(view.agents.map(({ doing }) => doing), ['Opening', 'Opening'])
   await until(() => loadRun(view.id).status === 'running')
@@ -52,7 +52,8 @@ test('a workspace only shows its own newest run', async () => {
   const [mine, other] = [newFolder(), newFolder()]
   await open([mine, other])
   const old = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
-  await sleep(5)
+  await until(() => loadRun(old.id).status === 'running')
+  await sleep(50)
   const recent = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   await until(() => [old, recent].every(({ id }) => loadRun(id).status === 'running'))
   assert.equal((await worker.request('collab.look', { workspaceId: 'identity:0' })).run?.id, recent.id)
@@ -108,9 +109,96 @@ test('a project on another computer is left alone', async () => {
 
 test('the preview shows one prompt for each agent', async () => {
   await open([newProject()])
-  const prompts = await worker.request('collab.preview', { lead: 'codex', reviewers: '2', goal: 'pr', workspaceId: 'identity:0' })
-  assert.deepEqual(prompts.map(({ name }) => name), ['Lead', 'Reviewer A', 'Reviewer B'])
-  assert.match(prompts[0].text, /two Claude Code agents/)
+  const see = () => worker.request('collab.prompts', { lead: 'codex', reviewers: '2', goal: 'pr', workspaceId: 'identity:0' })
+  const [lead, reviewer] = await see()
+  assert.deepEqual([lead, reviewer].map(({ role, isOwn }) => [role, isOwn]), [['lead', false], ['reviewer', false]])
+  assert.deepEqual([...lead.results, ...reviewer.results].map(({ name }) => name), ['Lead', 'Reviewer A', 'Reviewer B'])
+  assert.match(lead.results[0].text, /two Claude Code agents/)
+
+  assert.equal(await worker.request('collab.changePrompt', { role: 'reviewer', text: 'Look at {{task}}. {{rules}}' }), null)
+  assert.match((await see())[1].results[1].text, /^Look at \(what you type above\)\. The lead makes all the changes\./)
+  await assert.rejects(worker.request('collab.changePrompt', { role: 'reviewer', text: 'Look' }), /needs \{\{task\}\}/)
+  await worker.request('collab.changePrompt', { role: 'reviewer', text: reviewer.original })
+  assert.equal((await see())[1].isOwn, false)
+})
+
+test('a model that was chosen in the panel is there at the next look, and at the start', async () => {
+  const cli = await open([newFolder()])
+  const choice = { model: 'luna', effort: 'high' }
+  assert.equal(await worker.request('collab.choose', { seat: 'A', agent: 'codex', ...choice }), null)
+  assert.deepEqual((await worker.request('collab.look', {})).chosen, { A: { codex: choice } })
+  const { id, agents } = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  assert.deepEqual(agents.map(({ setup }) => setup), [null, 'GPT-6-Luna, High'])
+  await until(() => loadRun(id).status === 'running')
+  assert.deepEqual(cli.launched.map(({ model, effort }) => [model, effort]), [['luna', 'high'], [undefined, undefined]])
+  await worker.request('collab.choose', { seat: 'A', agent: 'codex', model: '', effort: '' })
+})
+
+test('a task starts once, also when the panel is closed and opened while it starts', async () => {
+  const cli = await open([newFolder(), newFolder()])
+  const start = (workspaceId = 'identity:0') => worker.request('collab.start', { ...request, workspaceId })
+  const { installedAgents } = cli
+  cli.installedAgents = async () => {
+    await sleep(100)
+    return installedAgents()
+  }
+  const [first, second, elsewhere] = await Promise.allSettled([start(), start(), start('identity:1')])
+  assert.deepEqual([first.status, second.status, elsewhere.status], ['fulfilled', 'rejected', 'fulfilled'])
+  assert.match(String((second as PromiseRejectedResult).reason), /already starting here/)
+  await until(() => cli.launched.length === 4)
+  await sleep(50)
+
+  // The run is there, but its chats are still opening, and a panel that was just opened may not show it yet.
+  const { launchChat } = cli
+  cli.launchChat = async (chat) => {
+    await sleep(100)
+    return launchChat(chat)
+  }
+  await start()
+  await assert.rejects(start(), /already starting here/)
+  await until(() => cli.launched.length === 6)
+  cli.launchChat = launchChat
+  await sleep(50)
+
+  // What was refused doesn't keep the next one from starting.
+  cli.installed = ['claude']
+  await assert.rejects(start(), /can't find Codex/)
+  cli.installed = ['claude', 'codex']
+  assert.equal((await start()).title, 'Add a CSV export')
+  await until(() => cli.launched.length === 8)
+})
+
+test('what is changed after Start is for the next task', async () => {
+  const cli = await open([newFolder()])
+  const choose = (model: string) => worker.request('collab.choose', { seat: 'A', agent: 'codex', model, effort: '' })
+  await choose('luna')
+  const [{ id }] = await Promise.all([
+    worker.request('collab.start', { ...request, workspaceId: 'identity:0' }),
+    choose('astra'),
+    worker.request('collab.changePrompt', { role: 'reviewer', text: 'Mine: {{task}} {{rules}}' })
+  ])
+  await until(() => loadRun(id).status === 'running')
+  assert.equal(cli.launched[0].model, 'luna')
+  assert.ok(!cli.launched[0].prompt.startsWith('Mine'))
+  await choose('')
+  const [, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: '1', goal: 'plan', workspaceId: 'identity:0' })
+  assert.equal(reviewer.isOwn, true)
+  await worker.request('collab.changePrompt', { role: 'reviewer', text: reviewer.original })
+})
+
+test("one agent's models are listed even when the other one can't", async () => {
+  const cli = await open([newFolder()])
+  const asked: unknown[] = []
+  const list = cli.models
+  cli.models = async (agent: string, workspace?: string) => {
+    asked.push([agent, workspace])
+    if (agent === 'codex') throw new Error('Codex is signed out.')
+    return list(agent)
+  }
+  const { claude, codex } = await worker.request('collab.models', { workspaceId: 'identity:0' })
+  assert.deepEqual(claude.models.map(({ label }) => label), ['Opus 5.6', 'Haiku 4.5'])
+  assert.deepEqual(codex, { models: [], problem: 'Codex is signed out.' })
+  assert.deepEqual(asked, [['claude', 'identity:0'], ['codex', 'identity:0']])
 })
 
 test('an approval is not the last word when the branch moves on', async () => {

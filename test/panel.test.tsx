@@ -1,7 +1,8 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { View } from '../src/protocol'
+import type { ChosenModels, ModelChoice, Prompt, View } from '../src/protocol'
+import { MODELS } from './helpers.mjs'
 
 const TEXT = { label: 'What do you want done?' }
 const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisComputer: true }
@@ -9,8 +10,8 @@ const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThis
 const running: View = {
   id: 'csv-1a2b', title: 'Add a CSV export', isOver: false, notice: null, rounds: [], pullRequest: null, plan: null, retry: null,
   agents: [
-    { name: 'Claude Code', role: 'Lead', sessionId: 'lead-id', doing: 'Working', tone: 'accent' },
-    { name: 'Codex', role: 'Reviewer', sessionId: 'reviewer-id', doing: 'Writing its own take', tone: 'accent' }
+    { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', sessionId: 'lead-id', doing: 'Working', tone: 'accent' },
+    { name: 'Codex', role: 'Reviewer', setup: null, sessionId: 'reviewer-id', doing: 'Writing its own take', tone: 'accent' }
   ]
 }
 
@@ -18,16 +19,44 @@ let panel: TestPanel
 afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
-async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object } = {}) {
+async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
+  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown } = {}) {
+  const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
+    ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
   const host = mockHost({
     requests: {
       'collab.look': ({ workspaceId }) => {
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
-        return { workspace: isElsewhere ? elsewhere : here, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false }
+        return { workspace: isElsewhere ? elsewhere : here, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
+      },
+      'collab.models': async ({ workspaceId }) => {
+        await world.before?.('models', workspaceId)
+        return {
+          claude: { models: MODELS.claude, problem: '' },
+          codex: world.noCodex ? { models: [], problem: world.noCodex } : { models: MODELS.codex, problem: '' }
+        }
+      },
+      'collab.choose': async ({ seat, agent, model, effort }) => {
+        await world.before?.('choose', seat)
+        if (world.refuse) throw new Error(world.refuse)
+        world.chosen = { ...world.chosen, [seat]: { ...world.chosen?.[seat], [agent]: { model, effort } } }
+        return null
       },
       'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
-      'collab.preview': ({ lead }) => [{ name: 'Lead', text: `${lead} leads` }],
+      'collab.prompts': async ({ lead, reviewers }) => {
+        await world.before?.('prompts', lead)
+        return [
+          promptFor('lead', [{ name: 'Lead', text: `${lead} leads` }]),
+          promptFor('reviewer', (reviewers === '2' ? ['Reviewer A', 'Reviewer B'] : ['Reviewer']).map((name) => ({ name, text: `${name} reviews` })))
+        ]
+      },
+      'collab.changePrompt': async ({ role, text }) => {
+        await world.before?.('changePrompt', text)
+        if (world.refuse) throw new Error(world.refuse)
+        world.own = text === `${role} {{task}}` ? '' : text
+        return null
+      },
       'collab.command': ({ add }) => (world.command ? world.command(add) : add)
     }
   })
@@ -45,9 +74,9 @@ test('starting a task sends every choice, empties the form and shows the run', a
   await open()
   await panel.type(TEXT, 'Add a CSV export')
   await panel.select({ label: 'Who leads' }, 'codex')
-  assert.ok(sees(/One Claude Code chat\./))
+  assert.ok(sees(/Always Claude Code, the opposite of the lead\./) && sees(/Opens two chat tabs here: the lead in front, and the reviewer behind it/))
   await panel.select({ label: 'Reviewers' }, '2')
-  assert.ok(sees(/Two Claude Code chats/))
+  assert.ok(sees(/Each has its own focus/) && sees(/Opens three chat tabs here: the lead in front, and the reviewers behind it/))
   await panel.select({ label: 'Finish with' }, 'plan')
   await panel.press({ role: 'button', text: 'Start' })
   assert.deepEqual(asked('collab.start').map(({ input }) => input), [
@@ -121,16 +150,249 @@ test('Try again puts the same request back in the form', async () => {
 
 test('the prompts follow the choices while they are open', async () => {
   await open()
-  assert.equal(asked('collab.preview').length, 0)
-  await panel.toggle({ label: 'See the prompts' })
+  assert.equal(asked('collab.prompts').length, 0)
+  await panel.toggle(PROMPTS)
   await panel.toggle({ label: 'Lead' })
-  assert.ok(JSON.stringify(panel.tree()).includes('claude leads'))
+  assert.ok(draws('claude leads') && draws('Reviewer reviews'))
   await panel.select({ label: 'Who leads' }, 'codex')
-  assert.ok(JSON.stringify(panel.tree()).includes('codex leads'))
-  await panel.toggle({ label: 'See the prompts' })
+  assert.ok(draws('codex leads'))
+  await panel.select({ label: 'Reviewers' }, '2')
+  assert.ok(draws('Reviewer A reviews') && draws('Reviewer B reviews'))
+  await panel.toggle(PROMPTS)
   await panel.select({ label: 'Who leads' }, 'claude')
-  assert.equal(asked('collab.preview').length, 2)
+  assert.equal(asked('collab.prompts').length, 3)
   isClean()
+})
+
+const PROMPTS = { label: 'See and edit the prompts' }
+const LEAD_TEXT = { label: 'Text for the lead' }
+const draws = (text: string) => JSON.stringify(panel.tree()).includes(text)
+const soon = () => new Promise((resolve) => setTimeout(resolve, 50))
+const press = (text: string) => panel.press({ role: 'button', text })
+
+test('a prompt can be edited, saved, and made the original again', async () => {
+  await open()
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  assert.equal(panel.valueOf(LEAD_TEXT), 'lead {{task}}')
+  assert.equal(panel.find({ role: 'button', text: 'Original text' }), null, 'it is the original')
+  await panel.type(LEAD_TEXT, 'Mine: {{task}}', { replace: true })
+  assert.ok(draws('Reviewer reviews'), 'only the lead is being edited')
+  await press('Save')
+  assert.deepEqual(asked('collab.changePrompt').map(({ input }) => input), [{ role: 'lead', text: 'Mine: {{task}}' }])
+  assert.ok(panel.find({ label: 'Lead (edited)' }) && draws('claude leads') && !panel.find(LEAD_TEXT))
+  assert.deepEqual(panel.persisted.plugin.drafts, {})
+
+  await press('Edit')
+  assert.equal(panel.valueOf(LEAD_TEXT), 'Mine: {{task}}')
+  await press('Original text')
+  assert.equal(panel.valueOf(LEAD_TEXT), 'lead {{task}}')
+  assert.equal(asked('collab.changePrompt').length, 1, 'nothing is lost before Save')
+  await press('Save')
+  assert.ok(panel.find({ label: 'Lead' }) && !panel.find({ label: 'Lead (edited)' }))
+  isClean()
+})
+
+test('the newest choices win, also when their prompts come first', async () => {
+  await open({ before: (name, lead) => name === 'prompts' && lead === 'claude' && soon() })
+  await Promise.all([panel.toggle(PROMPTS), panel.select({ label: 'Who leads' }, 'codex')])
+  assert.deepEqual(asked('collab.prompts').map(({ input }) => input.lead), ['claude', 'codex'])
+  await panel.toggle({ label: 'Lead' })
+  assert.ok(draws('codex leads') && !draws('claude leads'))
+})
+
+test('what is typed while a text is being saved is not lost', async () => {
+  await open({ before: (name) => name === 'changePrompt' && soon(), persisted: { plugin: { drafts: { lead: 'One {{task}}' } } } })
+  await Promise.all([press('Save'), panel.type(LEAD_TEXT, 'One {{task}} and more', { replace: true })])
+  assert.equal(panel.valueOf(LEAD_TEXT), 'One {{task}} and more')
+  assert.deepEqual(asked('collab.changePrompt').map(({ input }) => input.text), ['One {{task}}'])
+})
+
+test('a text that is refused says why, right there, and stays', async () => {
+  const world = { refuse: 'The text needs {{ask}} in every case.' }
+  await open(world)
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  await panel.type(LEAD_TEXT, 'Mine', { replace: true })
+  await press('Save')
+  assert.ok(sees(world.refuse) && !sees("That didn't work"))
+  assert.equal(panel.find(LEAD_TEXT)?.props.invalid, true)
+  assert.equal(panel.valueOf(LEAD_TEXT), 'Mine')
+  await panel.type(LEAD_TEXT, 'Mine, and {{ask}}', { replace: true })
+  assert.ok(!sees(world.refuse), 'it no longer says that about a new text')
+  await press('Cancel')
+  assert.ok(draws('claude leads') && !panel.find(LEAD_TEXT))
+  isClean()
+})
+
+test('an unfinished text is still there after the sidebar was closed', async () => {
+  await open({ persisted: { plugin: { drafts: { lead: 'Half a sent' } } } })
+  assert.equal(panel.valueOf(LEAD_TEXT), 'Half a sent')
+  await panel.toggle(PROMPTS)
+  await panel.post('collab.changed', null)
+  assert.equal(panel.find(LEAD_TEXT), null, 'closing it is enough to get it out of the way')
+  await panel.toggle(PROMPTS)
+  assert.equal(panel.valueOf(LEAD_TEXT), 'Half a sent')
+  isClean()
+})
+
+const model = (who: string) => ({ label: `Model for ${who}` })
+const effort = (who: string) => ({ label: `Effort for ${who}` })
+const optionsOf = (query: { label: string }) => (panel.find(query)?.props.options as { label: string }[]).map(({ label }) => label)
+const shown = (query: { label: string }) => [panel.find(query)?.props.value, Boolean(panel.find(query)?.props.disabled)]
+const choices = () => asked('collab.choose').map(({ input }) => input as ModelChoice & { seat: string; agent: string })
+
+test('every agent has its own model and effort', async () => {
+  await open()
+  assert.deepEqual(optionsOf(model('the lead')), ['Opus 5.6 (default)', 'Opus 5.6', 'Haiku 4.5'])
+  assert.deepEqual(optionsOf(model('the reviewer')), ['GPT-6.3-Astra (default)', 'GPT-6.3-Astra', 'GPT-6-Luna'])
+  await panel.select({ label: 'Reviewers' }, '2')
+  await panel.select(model('reviewer B'), 'luna')
+  await panel.select(effort('reviewer B'), 'high')
+  assert.deepEqual(choices(), [{ seat: 'B', agent: 'codex', model: 'luna', effort: '' }, { seat: 'B', agent: 'codex', model: 'luna', effort: 'high' }])
+  assert.deepEqual(['reviewer A', 'reviewer B', 'the lead'].map((who) => panel.valueOf(model(who))), ['default', 'luna', 'default'])
+  // The other agent leads now, so these are other choices.
+  await panel.select({ label: 'Who leads' }, 'codex')
+  assert.deepEqual(optionsOf(model('reviewer B')), ['Opus 5.6 (default)', 'Opus 5.6', 'Haiku 4.5'])
+  assert.equal(panel.valueOf(model('reviewer B')), 'default')
+  await panel.select({ label: 'Who leads' }, 'claude')
+  assert.equal(panel.valueOf(effort('reviewer B')), 'high')
+  isClean()
+})
+
+test('an effort always goes with a model that has it', async () => {
+  await open()
+  await panel.select(effort('the lead'), 'max')
+  assert.equal(panel.valueOf(model('the lead')), 'opus', 'choosing only an effort keeps the default model, by its name')
+  await panel.select(model('the lead'), 'haiku')
+  assert.deepEqual(shown(effort('the lead')), ['', true], 'this model has no levels')
+  await panel.select(model('the lead'), 'opus')
+  await panel.select(effort('the lead'), 'high')
+  await panel.select(effort('the lead'), 'default')
+  await panel.select(effort('the lead'), 'high')
+  await panel.select(model('the lead'), 'default')
+  assert.deepEqual(choices().map(({ model, effort }) => [model, effort]), [['opus', 'max'], ['haiku', ''], ['opus', ''], ['opus', 'high'], ['opus', ''], ['opus', 'high'], ['', '']])
+  assert.equal(panel.valueOf(effort('the lead')), '')
+})
+
+test('a model that is no longer offered stays visible', async () => {
+  await open({ chosen: { lead: { claude: { model: 'opus-1', effort: 'high' } } } })
+  assert.deepEqual([shown(model('the lead')), shown(effort('the lead'))], [['opus-1', false], ['high', true]])
+  assert.deepEqual(optionsOf(model('the lead')).at(-1), 'opus-1')
+  isClean()
+})
+
+test('without a list, it says why and the default still works', async () => {
+  await open({ noCodex: 'Codex is signed out.' })
+  assert.ok(sees("Orca can't list the models of Codex: Codex is signed out."))
+  assert.deepEqual(optionsOf(model('the reviewer')), ['Default model'])
+  assert.equal(panel.find(effort('the reviewer'))?.props.disabled, true)
+})
+
+test('the last lists are there at once, and stay when a new one fails', async () => {
+  await open({ noCodex: 'Codex is signed out.', persisted: { plugin: { models: { of: here.id, ...MODELS } } } })
+  assert.deepEqual(optionsOf(model('the reviewer')), ['GPT-6.3-Astra (default)', 'GPT-6.3-Astra', 'GPT-6-Luna'])
+  assert.ok(sees(/can't list the models of Codex/))
+})
+
+test('the default of one project is never shown in another one', async () => {
+  const world = { noCodex: '' }
+  await open(world)
+  assert.equal(optionsOf(model('the reviewer'))[0], 'GPT-6.3-Astra (default)')
+  world.noCodex = 'Codex is signed out.'
+  await goTo(elsewhere)
+  assert.deepEqual(optionsOf(model('the reviewer')), ['Default model', 'GPT-6.3-Astra', 'GPT-6-Luna'])
+  assert.equal(panel.find(effort('the reviewer'))?.props.disabled, true, 'an effort alone would choose the wrong model')
+  assert.equal(optionsOf(model('the lead'))[0], 'Opus 5.6 (default)')
+  assert.ok(sees(/can't list the models of Codex: Codex is signed out/))
+})
+
+test('it lists the models once, and again a while after a problem', async () => {
+  const world = { noCodex: 'Codex is signed out.' }
+  await open(world)
+  const look = () => panel.post('collab.changed', null)
+  const lists = () => asked('collab.models').length
+  await look()
+  assert.equal(lists(), 1, 'not at every look')
+  const { now } = Date
+  try {
+    Date.now = () => now() + 31_000
+    world.noCodex = ''
+    await look()
+    assert.deepEqual([lists(), sees(/can't list the models/), optionsOf(model('the reviewer')).length], [2, false, 3])
+    Date.now = () => now() + 3_600_000
+    await look()
+    assert.equal(lists(), 2)
+  } finally {
+    Date.now = now
+  }
+})
+
+test('one choice that fails takes nothing else back', async () => {
+  const world = { refuse: '', before: async (name: string, seat: string) => {
+    if (name !== 'choose' || seat !== 'lead') return
+    await soon()
+    world.refuse = 'The disk is full.'
+  } }
+  await open(world)
+  await Promise.all([panel.select(model('the lead'), 'haiku'), panel.select(model('the reviewer'), 'luna')])
+  assert.deepEqual(['the lead', 'the reviewer'].map((who) => panel.valueOf(model(who))), ['default', 'luna'])
+})
+
+test('after choices that fail, what is saved shows again', async () => {
+  await open({ refuse: 'The disk is full.', chosen: { lead: { claude: { model: 'opus', effort: 'high' } } }, before: (name) => name === 'choose' && soon() })
+  await Promise.all([panel.select(model('the lead'), 'haiku'), panel.select(model('the lead'), 'default')])
+  assert.deepEqual([model('the lead'), effort('the lead')].map((query) => panel.valueOf(query)), ['opus', 'high'])
+  assert.ok(sees('The disk is full.'))
+})
+
+test('another branch lists the models again', async () => {
+  const world = { noCodex: 'Codex is signed out.' }
+  await open(world)
+  world.noCodex = ''
+  await goTo({ ...here, branch: 'feature' })
+  assert.deepEqual([asked('collab.models').length, optionsOf(model('the reviewer')).length], [2, 3])
+})
+
+test('an old list of models never replaces a newer one', async () => {
+  let isFirst = true
+  const world = { noCodex: '', before: async (name: string) => {
+    if (name !== 'models' || !isFirst) return
+    isFirst = false
+    await soon()
+    world.noCodex = 'An old problem.'
+  } }
+  const opening = open(world)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await Promise.all([opening, goTo({ ...here, branch: 'feature' })])
+  assert.equal(asked('collab.models').length, 2)
+  assert.ok(!sees(/An old problem/) && optionsOf(model('the reviewer')).length === 3)
+})
+
+test('what is written after Start is for the next task', async () => {
+  await open({ start: async () => { await soon(); return running } })
+  await panel.type(TEXT, 'Fix it')
+  // One letter, because the next one would wait for the start.
+  await Promise.all([press('Start'), panel.type(TEXT, '!')])
+  assert.equal(asked('collab.start')[0].input.task, 'Fix it')
+  await press('New task')
+  assert.equal(panel.valueOf(TEXT), 'Fix it!')
+})
+
+test('prompts of one project never show up in another one', async () => {
+  await open({ before: (name) => name === 'prompts' && soon() })
+  await Promise.all([panel.toggle(PROMPTS), goTo(elsewhere)])
+  assert.equal(asked('collab.prompts').length, 1)
+  assert.ok(!panel.find({ label: 'Lead' }) && !draws('claude leads'))
+})
+
+test('a choice that could not be saved goes back', async () => {
+  await open({ refuse: 'The disk is full.' })
+  await panel.select(model('the lead'), 'haiku')
+  assert.equal(panel.valueOf(model('the lead')), 'default')
+  assert.ok(sees('The disk is full.'))
 })
 
 test('the slash command has a switch that shows how things are', async () => {
@@ -195,6 +457,7 @@ test('leaving while a task starts does not touch the other workspace', async () 
 test('a run shows who is doing what, and each round in full', async () => {
   const detail = 'Commit 4f1c2ab. Reviewer A approved, Reviewer B blocked'
   await open({ run: { ...running, rounds: [{ title: 'Round 1: blocked', detail, tone: 'danger' }] } })
+  assert.ok(sees('Opus 5.6, High') && sees(/works in its own chat tab/))
   assert.ok(sees('Claude Code Lead') && sees('Working') && sees('Codex Reviewer') && sees('Writing its own take'))
   assert.equal(panel.find({ type: 'Text', text: 'Round 1: blocked' })?.props.tone, 'danger')
   // As a row's description, Orca would cut it off after one line. The end says who blocked it.

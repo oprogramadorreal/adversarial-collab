@@ -5,13 +5,17 @@ import { mkdirSync, watch } from 'node:fs'
 import { relative } from 'node:path'
 import { tipOf } from './git.mjs'
 import { addCommand, hasCommand, removeCommand } from './install.mjs'
+import { chooseModel, chosenModels } from './models.mjs'
 import * as realOrca from './orca.mjs'
+import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { previewPrompts, startRun } from './start.mjs'
+import { changePrompt, seePrompts, settingsNow, startRun } from './start.mjs'
 import { listRuns, runsFolder } from './store.mjs'
 import { approvedRound, viewOf } from './view.mjs'
 
 let watcher
+/** Workspaces where the chats of a task aren't all open yet. The panel can be closed and opened meanwhile, and then knows nothing about it. */
+const starting = new Set()
 
 /**
  * `cli` is Orca's command line, which opens chats. `orca` is what Orca gives a plugin.
@@ -23,25 +27,48 @@ export const workerWith = (cli) => (orca) => {
 
   orca.panels.handle('collab.look', async ({ workspaceId }) => {
     const found = await findWorkspace(orca, workspaceId)
-    if (!found) return { workspace: null, run: null, hasCommand: hasCommand() }
+    const always = { hasCommand: hasCommand(), chosen: chosenModels() }
+    if (!found) return { workspace: null, run: null, ...always }
     const { id, name, branch, path, isOnThisComputer } = found
     const run = isOnThisComputer ? listRuns().find((item) => relative(item.workspace, path) === '') : undefined
-    return { workspace: { id, name, branch, isOnThisComputer }, run: run ? await look(run, cli) : null, hasCommand: hasCommand() }
+    return { workspace: { id, name, branch, isOnThisComputer }, run: run ? await look(run, cli) : null, ...always }
   })
 
-  orca.panels.handle('collab.preview', async ({ workspaceId, ...choices }) => {
-    const { path } = await localWorkspace(orca, workspaceId)
-    return previewPrompts({ ...choices, workspace: path })
+  orca.panels.handle('collab.models', async ({ workspaceId }) => {
+    const selector = selectorOf(await localWorkspace(orca, workspaceId))
+    const lists = Object.keys(AGENTS).map(async (agent) => {
+      const answer = await cli.models(agent, selector).then((models) => ({ models, problem: '' }), ({ message }) => ({ models: [], problem: message }))
+      return [agent, answer]
+    })
+    return Object.fromEntries(await Promise.all(lists))
   })
+
+  orca.panels.handle('collab.choose', ({ seat, agent, ...choice }) => chooseModel(seat, agent, choice) ?? null)
+
+  orca.panels.handle('collab.prompts', async ({ workspaceId, ...choices }) => {
+    const { path } = await localWorkspace(orca, workspaceId)
+    return seePrompts({ ...choices, workspace: path })
+  })
+
+  orca.panels.handle('collab.changePrompt', ({ role, text }) => changePrompt(role, text) ?? null)
 
   orca.panels.handle('collab.start', async ({ workspaceId, ...request }) => {
-    const { id, path } = await localWorkspace(orca, workspaceId)
-    await checkNode()
-    const selector = /^(identity|folder):/.test(id) ? id : `id:${id}`
+    // All of this before the first wait: a second start has to see the first one, and what's changed after
+    // Start is for the next task.
+    if (starting.has(workspaceId)) throw new Problem('A task is already starting here. It shows up in a moment.')
+    const settings = settingsNow()
+    // The panel waits 120 seconds. Closing it is no reason to stop: whoever pressed Start still wants the task.
+    const until = Date.now() + 110_000
+    starting.add(workspaceId)
     return new Promise((resolve, reject) => {
-      startRun({ ...request, workspace: path, selector }, { orca: cli, onCreated: (run) => resolve(viewOf(run)) })
-        // Once the run exists, a problem is saved in it and the panel shows it from there.
-        .catch(reject)
+      const start = async () => {
+        const workspace = await localWorkspace(orca, workspaceId)
+        await checkNode()
+        const onCreated = (run) => resolve(viewOf(run))
+        await startRun({ ...request, workspace: workspace.path, selector: selectorOf(workspace) }, { orca: cli, settings, until, onCreated })
+      }
+      // Once the run exists, a problem is saved in it and the panel shows it from there.
+      start().catch(reject).finally(() => starting.delete(workspaceId))
     })
   })
 
@@ -80,6 +107,9 @@ async function localWorkspace(orca, workspaceId) {
   if (!found.isOnThisComputer) throw new Problem('This only works with projects on this computer.')
   return found
 }
+
+/** How Orca's command line finds a workspace. */
+const selectorOf = ({ id }) => (/^(identity|folder):/.test(id) ? id : `id:${id}`)
 
 /** Orca has its own Node for this file, but the agents run collab.mjs with the computer's. */
 async function checkNode() {
