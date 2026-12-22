@@ -126,7 +126,59 @@ describe('without an open pull request', { concurrency: 4 }, () => {
   })
 })
 
+/** As GitHub describes the repository that this remote is, for a pull request from there. */
+function repositoryAt(folder, remote = 'origin') {
+  const [login, name] = git(folder, 'remote', 'get-url', remote).split('/').slice(-2)
+  return { headRepository: { name }, headRepositoryOwner: { login } }
+}
+
 describe('with an open pull request', { concurrency: 4 }, () => {
+  test('it is waited for in the first review too, but one from a fork is not', async () => {
+    const { folder, link, has } = projectOnGitHub()
+    const { orca, start, check } = await begin(folder)
+    const head = addAndPush(folder)
+    // GitHub still shows the commit before.
+    has({ headRefOid: start.head, ...repositoryAt(folder) })
+    await assert.rejects(check(), { message: /pull\/1 doesn't have your latest commit, [0-9a-f]{12}, yet.*Try again/, isTemporary: true })
+    assert.equal(orca.sent.length, 0)
+    has({ headRefOid: head, ...repositoryAt(folder) })
+    assert.match(await check(), new RegExp(`^APPROVED: [^]*the latest commit of ${link} is still ${head} `))
+
+    addAndPush(folder)
+    const fork = { headRepository: { name: 'b' }, headRepositoryOwner: { login: 'somebody' } }
+    has({ url: `${link}2`, headRefOid: start.head, ...fork })
+    assert.match(await check(), /^APPROVED: [^]*Don't open a PR\.$/)
+  })
+
+  test('the work goes where the pull request comes from, whatever the branch follows later', async () => {
+    const { folder, link, has } = projectOnGitHub()
+    git(folder, 'push', '-qu', 'origin', 'feature:me/feature')
+    has({ headRefName: 'me/feature' })
+    const { orca, start, check } = await begin(folder)
+    assert.deepEqual(start.pushed, { upstream: 'origin/me/feature', sameName: ['origin/feature'] })
+    const head = add(folder)
+    git(folder, 'push', '-qu', 'origin', 'feature')
+    await assert.rejects(check(), /isn't on origin\/me\/feature, where feature already was when this task started\. Push it there: git push origin feature:me\/feature$/)
+    assert.equal(orca.sent.length, 0)
+    git(folder, 'push', '-q', 'origin', 'feature:me/feature')
+    has({ headRefName: 'me/feature', headRefOid: head })
+    assert.match(await check(), new RegExp(`^APPROVED: [^]*the latest commit of ${link} is still ${head} `))
+  })
+
+  test('a branch that was pushed without following anything stays there too', async () => {
+    const { folder, has } = projectOnGitHub()
+    git(folder, 'branch', '-q', '--unset-upstream')
+    has({})
+    const { start, check } = await begin(folder)
+    assert.deepEqual(start.pushed, { upstream: null, sameName: ['origin/feature'] })
+    const head = add(folder)
+    git(folder, 'push', '-qu', 'origin', 'feature:another-name')
+    await assert.rejects(check(), /isn't on origin yet\. Push it first: git push -u origin feature$/)
+    git(folder, 'push', '-q', 'origin', 'feature')
+    has({ headRefOid: head })
+    assert.match(await check(), /^APPROVED/)
+  })
+
   test('it has to have the approved commit, and it stays as the user left it', async () => {
     const { folder, link, has } = projectOnGitHub()
     has({})

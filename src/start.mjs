@@ -1,7 +1,7 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
-import { lookAt, lookInside, remotesOf } from './git.mjs'
+import { lookAt, lookInside, remotesOf, whereItIs } from './git.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
@@ -55,7 +55,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     status: 'starting',
     workspace,
     goal,
-    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, changes: project?.changes ?? {} },
+    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, pushed: project?.pushed, changes: project?.changes ?? {} },
     lead: { agent: lead, sessionId: leadChat, ...leadSetup },
     reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, agent: reviewerAgent, sessionId: null, ...reviewerSetups[index] })),
     maxRounds: MAX_ROUNDS,
@@ -113,9 +113,10 @@ async function settle({ lead, goal, workspace, ...request }) {
   if (count !== 1 && count !== 2) throw new Problem('Choose 1 or 2 reviewers.')
   if (!['pr', 'current-branch', 'plan'].includes(goal)) throw new Problem('The goal must be pr, current-branch or plan.')
   const [project, remotes] = goal === 'plan' ? [null, []] : await Promise.all([lookAt(workspace), remotesOf(workspace)])
-  const repos = goal === 'plan' || project ? null : await lookInside(workspace)
-  if (goal === 'current-branch' && project && !project.branch) {
-    throw new Problem("This project isn't on a branch right now, so there's none to stay on. Switch to one first, or finish with a pull request.")
+  const repos = goal === 'plan' || project ? null : await lookInside(workspace, goal === 'current-branch')
+  if (goal === 'current-branch' && project) {
+    if (!project.branch) throw new Problem("This project isn't on a branch right now, so there's none to stay on. Switch to one first, or finish with a pull request.")
+    project.pushed = await whereItIs(workspace, project)
   }
   return {
     lead,
