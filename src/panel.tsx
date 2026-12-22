@@ -103,13 +103,18 @@ async function listModels(workspaceId: string) {
 
 export function setup({ subscriptions }: PanelContext) {
   let place = ''
+  let terminals: string[] = []
   const states = new Map<string, string>()
   subscriptions.push(
     // Also comes once right away, and whenever a tab opens or closes.
     on('workspace.changed', ({ context }) => {
       front = context?.workspaceId
       const here = JSON.stringify([front, context?.displayName, context?.branch])
-      if (here !== place) {
+      // Without an ID, another folder can look just the same. But two folders never have a terminal in common.
+      const before = terminals
+      terminals = context?.terminals.map(({ id }) => id) ?? []
+      const isSame = here === place && (!context || front || terminals.some((id) => before.includes(id)))
+      if (!isSame) {
         place = here
         isNewPlace = true
         set(workspace, context ? undefined : null)

@@ -116,6 +116,8 @@ describe('what the panel says about the run', () => {
       { url: 'https://example.com/api/1', label: 'Open the pull request in api' },
       { url: 'https://example.com/site/2', label: 'Open the pull request in client/site' }
     ])
+    const onlyApi = see({ ...approved, rounds: [...approved.rounds, round(2, 'approved', { commits: commits.slice(0, 1) })] })
+    assert.deepEqual(onlyApi.pullRequests.map(({ label }) => label), ['Open the pull request in api'])
     const { title, text } = see(approved, {}, { tips: [COMMIT, COMMIT] }).notice
     assert.equal(title, 'New commits since the approval')
     assert.match(text, /^They're in client\/site\. The approval was for commits 4f1c2ab in api, /)

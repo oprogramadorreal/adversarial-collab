@@ -79,7 +79,7 @@ export function commitsOf(run, { commits, target, branch, base }) {
   return commits ?? [{ repo: '', id: target, branch, base, isPushed: run.goal === 'pr' }]
 }
 
-/** The link of each repository's pull request. Up to version 1.1 there was only one. */
+/** The link of each repository's pull request, or null when it has none. Up to version 1.1 there was only one. */
 export const pullRequestsOf = (run) => run.pullRequests ?? (run.pullRequest ? { '': run.pullRequest } : {})
 
 /** Newest first. */

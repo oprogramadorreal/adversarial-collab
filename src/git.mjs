@@ -93,14 +93,14 @@ export async function reposIn(folder, levels = 3) {
   return found.flat().sort()
 }
 
-/** The commit and the uncommitted files of each of these repositories. Leaves out what Git can't read. */
+/** The commit and the uncommitted files of each of these repositories, or null for one that Git can't read. */
 async function lookAtEach(folder, repos) {
   const found = {}
   // Not all at once: there can be hundreds, and a Mac only lets a program have so many open files.
   for (let i = 0; i < repos.length; i += 16) {
     await Promise.all(repos.slice(i, i + 16).map(async (repo) => {
       const project = await lookAt(join(folder, repo))
-      if (project) found[repo] = { head: project.head, changes: project.changes }
+      found[repo] = project && { head: project.head, changes: project.changes }
     }))
   }
   return found
@@ -112,14 +112,14 @@ export async function lookInside(folder) {
   const repos = await reposIn(folder)
   if (!repos.length) return null
   const found = await lookAtEach(folder, repos)
-  if (!Object.keys(found).length) throw new Problem(`Git can't read any of the repositories in this folder. Run git status in ${repos[0]} to see why.`)
+  if (!Object.values(found).some(Boolean)) throw new Problem(`Git can't read any of the repositories in this folder. Run git status in ${repos[0]} to see why.`)
   return found
 }
 
 /** The repositories that aren't as they were at the start, whoever changed them. */
 export async function changedRepos(folder, start) {
   const now = await lookAtEach(folder, await reposIn(folder))
-  const isSame = (a, b) => a?.head === b.head && Object.keys({ ...a.changes, ...b.changes }).every((path) => a.changes[path] === b.changes[path])
+  const isSame = (a, b) => (!a || !b ? a === b : a.head === b.head && Object.keys({ ...a.changes, ...b.changes }).every((path) => a.changes[path] === b.changes[path]))
   return Object.keys(now).filter((repo) => !isSame(start[repo], now[repo])).sort()
 }
 

@@ -22,7 +22,8 @@ export async function review(id, { plan, repos, note = '', extraRounds = 0, wait
     deliver(run, round.verdicts, (item) => (item.reminded ? reminderText(round, item) : requestText(run, round, item, target, leftOut)), save, orca)
 
   let round = await updateRun(id, async (run, save) => {
-    run.pullRequests = target.pullRequests
+    // One that isn't in this review keeps the link it had.
+    run.pullRequests = { ...pullRequestsOf(run), ...target.pullRequests }
     let current = run.rounds.at(-1)
     // Leaving out the note on a repeated command still means the same review.
     const isSame = current && isAbout(run, current, target) && (!note || note === current.note)
@@ -73,7 +74,7 @@ export async function review(id, { plan, repos, note = '', extraRounds = 0, wait
     if (current.result) return saved
     for (const item of Object.values(current.verdicts)) item.verdict = verdictOf(item, current)
     Object.assign(current, { moved, result: resultOf(current, moved) })
-    saved.pullRequests = pullRequests
+    saved.pullRequests = { ...pullRequestsOf(saved), ...pullRequests }
     if (current.result === 'approved') saved.status = 'approved'
     else if (saved.rounds.length >= saved.maxRounds) saved.status = 'needs-human'
     return saved
@@ -95,14 +96,21 @@ async function targetOf(run, { plan, repos }) {
 
 const fingerprint = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16)
 
+/** What a repository was like when the task started. One that wasn't there is new, so everything in it is part of the work. */
+function startOf(run, repo) {
+  if (!repo) return run.start
+  const start = run.start.repos[repo]
+  if (start === null) throw new Problem(`In ${repo}: Git couldn't read this repository when the task started, so nobody knows what was already in it. Tell the user. A new task can work on it.`)
+  return start ?? { head: null, changes: {} }
+}
+
 /** The commit in each of these repositories. `''` is the workspace itself. */
 async function targetIn(run, repos) {
   const known = pullRequestsOf(run)
   const target = { commits: [], changes: [], pullRequests: {} }
   for (const repo of repos) {
     const workspace = join(run.workspace, repo)
-    // One that wasn't there at the start is new, so everything in it is part of the work.
-    const start = repo ? (run.start.repos[repo] ?? { head: null, changes: {} }) : run.start
+    const start = startOf(run, repo)
     const goal = repo && !(await remotesOf(workspace)).length ? 'branch' : run.goal
     const { id, base, branch, changes, pullRequest } = await commitToReview({ workspace, goal, start, pullRequest: known[repo] }).catch((error) => {
       if (repo && error instanceof Problem) throw new Problem(`In ${repo}: ${error.message}`, error)
@@ -110,7 +118,7 @@ async function targetIn(run, repos) {
     })
     target.commits.push({ repo, id, branch, base, isPushed: goal === 'pr' })
     target.changes.push(...Object.keys(changes).map((path) => (repo ? `${repo}/${path}` : path)))
-    if (pullRequest) target.pullRequests[repo] = pullRequest
+    target.pullRequests[repo] = pullRequest
   }
   const [first, ...others] = target.commits
   return { ...target, id: others.length ? fingerprint(JSON.stringify(target.commits)) : first.id }
@@ -151,7 +159,7 @@ async function lookAgain(id, round, plan) {
   } catch (error) {
     // Failing to check isn't a change. Running the command again picks up from here.
     if (!(error instanceof Problem) || error.isTemporary) throw error
-    return { moved: `Something changed during the review. ${error.message}`, pullRequests: pullRequestsOf(run) }
+    return { moved: `Something changed during the review. ${error.message}`, pullRequests: {} }
   }
 }
 

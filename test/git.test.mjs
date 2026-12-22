@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, fakeGitHub, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
@@ -39,6 +39,14 @@ describe('a folder with several repositories', { concurrency: 4 }, () => {
   test('one that Git cannot read is not taken for a folder without repositories', async () => {
     const folder = newFolder()
     mkdirSync(join(folder, 'api', '.git'), { recursive: true })
+    const some = folderWith({ api: newProject({ remote: false }), site: newProject({ remote: false }) })
+    const config = readFileSync(join(some, 'site', '.git', 'config'), 'utf8')
+    write(some, 'site/.git/config', '[broken')
+    const start = await lookInside(some)
+    assert.deepEqual([start.api.head.length, start.site], [40, null])
+    assert.deepEqual(await changedRepos(some, start), [])
+    write(some, 'site/.git/config', config)
+    assert.deepEqual(await changedRepos(some, start), ['site'])
     await assert.rejects(lookInside(folder), /Git can't read any of the repositories in this folder\. Run git status in api/)
     await assert.rejects(commitToReview({ workspace: join(folder, 'api'), goal: 'pr', start: { head: null, changes: {} } }), /Git can't read this repository/)
   })

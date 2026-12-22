@@ -36,11 +36,20 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
       )
     ],
     rounds: run.rounds.map((round) => roundLine(run, round)),
-    pullRequests: Object.entries(pullRequestsOf(run)).map(([repo, url]) => ({ url, label: repo ? `Open the pull request in ${repo}` : 'Open the pull request' })),
+    pullRequests: linksOf(run),
     plan: approvedRound(run)?.plan ?? null,
     // What to put back in the form when it has to be started again.
     retry: status === 'failed' ? { task: run.task, reviewers: String(run.reviewers.length), goal: run.goal === 'plan' ? 'plan' : 'pr' } : null
   }
+}
+
+/** The pull requests of the newest round. The run can know others, from repositories that are no longer in the review. */
+function linksOf(run) {
+  const commits = run.rounds.length ? commitsOf(run, run.rounds.at(-1)) : []
+  return commits.flatMap(({ repo }) => {
+    const url = pullRequestsOf(run)[repo]
+    return url ? [{ url, label: repo ? `Open the pull request in ${repo}` : 'Open the pull request' }] : []
+  })
 }
 
 /** The round that got the approval, if the run ended with one. */

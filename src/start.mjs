@@ -157,7 +157,7 @@ const NEEDED = {
 }
 
 function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, task }) {
-  const changesInside = Object.entries(repos ?? {}).flatMap(([repo, { changes }]) => Object.keys(changes).map((path) => `${repo}/${path}`))
+  const changesInside = Object.entries(repos ?? {}).flatMap(([repo, project]) => Object.keys(project?.changes ?? {}).map((path) => `${repo}/${path}`))
   return {
     task,
     ask: `node ${quotedHelper()} ask ${run} <file>`,

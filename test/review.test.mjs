@@ -444,7 +444,7 @@ describe('reviewing a commit', { concurrency: 4 }, () => {
     // A link from an earlier round doesn't outlive a round that finds none.
     await updateRun(id, (run) => void (run.pullRequests = { '': 'https://example.com/pull/1' }))
     assert.match(await review(id, { orca }), /^APPROVED[^]*tell the user the branch is ready\. Don't merge it\.$/)
-    assert.deepEqual(loadRun(id).pullRequests, {})
+    assert.deepEqual(loadRun(id).pullRequests, { '': null })
   })
 
   test("the user's own uncommitted files are named to the reviewer", async () => {
@@ -542,6 +542,20 @@ describe('reviewing several repositories', { concurrency: 4 }, () => {
     assert.match(orca.sent[0].text, /diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904 /)
   })
 
+  test('one that Git could not read at the start is not taken for a new one', async () => {
+    const workspace = folderWith({ api: newProject({ remote: false }), site: newProject({ remote: false }) })
+    const config = readFileSync(join(workspace, 'site', '.git', 'config'), 'utf8')
+    write(workspace, 'site/.git/config', '[broken')
+    const { id, orca } = await newRun({ goal: 'pr', workspace, orca: fakeOrca(approve) })
+    write(workspace, 'site/.git/config', config)
+    await assert.rejects(review(id, { orca, repos: ['site'] }), /In site: Git couldn't read this repository when the task started/)
+    work(join(workspace, 'site'))
+    await assert.rejects(review(id, { orca, repos: ['site'] }), /In site: Git couldn't read this repository when the task started/)
+    work(join(workspace, 'api'))
+    assert.match(await review(id, { orca, repos: ['api'] }), /^APPROVED/)
+    assert.match(orca.sent[0].text, /not in this review: site\./)
+  })
+
   test('losing the network for one of them costs nothing either', async () => {
     const { orca, at, check } = await folderRun({ api: newProject() })
     work(at('api'))
@@ -614,6 +628,12 @@ describe('reviewing a pull request', () => {
     assert.match(text, /^APPROVED: commits [^]*for each PR, confirm that its latest commit is still the one above/)
     assert.deepEqual(loadRun(id).pullRequests, { api: one.link, site: `${two.link}2` })
     assert.match(orca.sent[0].text, new RegExp(`/api" diff ${one.release} [^]*/site" diff ${two.release} `))
+
+    // Leaving one out for a round is no reason to forget its pull request, and what it's compared with.
+    assert.match(await review(id, { orca, repos: ['site'] }), /^APPROVED: .*round 2 of 3/)
+    assert.equal(loadRun(id).pullRequests.api, one.link)
+    write(workspace, 'api/.git/gh-fails', "GraphQL: Could not resolve to a Repository with the name 'a/b'. (repository)")
+    await assert.rejects(review(id, { orca, repos: ['api', 'site'] }), /In api: Couldn't ask GitHub about the pull request\. Try again/)
   })
 
   test('its link is always the one that is open now', async () => {

@@ -118,6 +118,23 @@ test('a plain folder works too, although Orca keeps its ID from the panel', asyn
   isClean()
 })
 
+test('two plain folders that look the same are not mixed up', async () => {
+  const world = { trouble: '' }
+  await open(world)
+  const goToFolder = (...ids: string[]) =>
+    panel.emit('workspace.changed', { context: { displayName: 'app', branch: '', terminals: ids.map((id) => ({ id })) } })
+  await goToFolder('one')
+  await panel.type(TEXT, 'Work on it')
+  world.trouble = 'Orca is very busy.'
+  await goToFolder('one', 'two')
+  assert.ok(sees('Orca is very busy.') && panel.find(TEXT), 'only a new tab, so the form stays')
+  await goToFolder('three')
+  assert.ok(sees('Orca is very busy.') && !panel.find(TEXT), 'nothing can start in the folder from before')
+  world.trouble = ''
+  await panel.press({ role: 'button', text: 'Check again' })
+  assert.ok(panel.find(TEXT) && !sees('Orca is very busy.'))
+})
+
 test('when it cannot look, it says why and can check again', async () => {
   const world = { run: running, trouble: 'Orca is still starting.' }
   await open(world)
