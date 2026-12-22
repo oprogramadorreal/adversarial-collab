@@ -56,7 +56,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/models.mjs` | The model and effort chosen for each agent |
 | `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
 | `src/delivery.mjs` | Sends each message once and waits for the answers |
-| `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed |
+| `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed. It also finds the repositories in a folder that has several |
 | `src/orca.mjs` | Every call to Orca's command line. If an Orca update breaks something, look here first |
 | `src/install.mjs` | What it keeps outside its own folder: the file that the agents run, and the slash command |
 | `src/store.mjs` | One folder for each run, in `~/.adversarial-collab/runs` |

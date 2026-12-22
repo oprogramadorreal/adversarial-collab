@@ -1,7 +1,7 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
-import { lookAt, remotesOf } from './git.mjs'
+import { lookAt, lookInside, remotesOf } from './git.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
@@ -27,7 +27,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   const { workspace, selector = `path:${workspace}`, leadChat = null } = request
   const task = request.task?.trim()
   if (!task) throw new Problem('Write what you want done first.')
-  const { lead, reviewerAgent, reviewers, goal, project } = await settle(request)
+  const { lead, reviewerAgent, reviewers, goal, project, repos } = await settle(request)
   const installed = await orca.installedAgents()
   for (const agent of [lead, reviewerAgent]) {
     if (!installed.includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
@@ -55,7 +55,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     status: 'starting',
     workspace,
     goal,
-    start: { head: project?.head ?? null, changes: project?.changes ?? {} },
+    start: repos ? { repos } : { head: project?.head ?? null, changes: project?.changes ?? {} },
     lead: { agent: lead, sessionId: leadChat, ...leadSetup },
     reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, agent: reviewerAgent, sessionId: null, ...reviewerSetups[index] })),
     maxRounds: MAX_ROUNDS,
@@ -78,7 +78,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
 
   try {
     const promptsWith = (task) => {
-      const details = { lead, reviewerAgent, reviewers, goal, project, run: run.id, task }
+      const details = { lead, reviewerAgent, reviewers, goal, project, repos, run: run.id, task }
       const [forLead] = fillFor('lead', texts.lead, leadChat ? { ...details, task: "The task is the user's request in this chat." } : details)
       const forReviewers = fillFor('reviewer', texts.reviewer, details)
       const areShort = [...forReviewers, ...(leadChat ? [] : [forLead])].every(({ text }) => fitsInACommand(text))
@@ -113,13 +113,16 @@ async function settle({ lead, goal, workspace, ...request }) {
   if (count !== 1 && count !== 2) throw new Problem('Choose 1 or 2 reviewers.')
   if (!['pr', 'plan'].includes(goal)) throw new Problem('The goal must be pr or plan.')
   const [project, remotes] = goal === 'plan' ? [null, []] : await Promise.all([lookAt(workspace), remotesOf(workspace)])
+  const repos = goal === 'plan' || project ? null : await lookInside(workspace)
   return {
     lead,
     reviewerAgent: opposite(lead),
     reviewers: reviewersFor(count),
-    // Without a remote there's nowhere to open a pull request, so the branch is the result.
-    goal: goal === 'pr' && !(project && remotes.length) ? 'branch' : goal,
-    project
+    // Without a remote there's nowhere to open a pull request, so the branch is the result. In a folder
+    // with several repositories, that's settled for each one when it's reviewed.
+    goal: goal === 'pr' && !repos && !(project && remotes.length) ? 'branch' : goal,
+    project,
+    repos
   }
 }
 
@@ -127,15 +130,18 @@ async function settle({ lead, goal, workspace, ...request }) {
 
 const ROLES = ['lead', 'reviewer']
 
-/** The panel promises these, so a text can say them anywhere, but can't leave them out. */
+/** The panel promises these, so a text can say them anywhere, but can't leave them out. `inside` is for a folder with several repositories. */
 const RULES = {
   lead: {
     plan: 'This is planning only. Nobody changes project files, creates branches or commits.',
-    work: "You make every change: code, tests and commits. Reviewers don't touch the repo."
+    work: "You make every change: code, tests and commits. Reviewers don't touch the repo.",
+    inside:
+      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote. Leave the others alone. One review covers all of them together: give `review` the folder of each one you changed, in the same command."
   },
   reviewer: {
     plan: "This is planning only. Don't change anything in the project.",
-    work: "The lead makes all the changes. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards."
+    work: "The lead makes all the changes. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards.",
+    inside: "The lead makes all the changes. This folder has several Git repositories inside. Don't edit files in any of them, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards in each one."
   }
 }
 
@@ -150,14 +156,15 @@ const NEEDED = {
   reviewer: { task: "the reviewers won't know what you want done", rules: "the reviewers won't know that they can't change anything" }
 }
 
-function valuesFor({ lead, reviewerAgent, reviewers, goal, project, run, task }) {
+function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, task }) {
+  const changesInside = Object.entries(repos ?? {}).flatMap(([repo, { changes }]) => Object.keys(changes).map((path) => `${repo}/${path}`))
   return {
     task,
     ask: `node ${quotedHelper()} ask ${run} <file>`,
-    review: `node ${quotedHelper()} review ${run}${goal === 'plan' ? ' <plan file>' : ''}`,
+    review: `node ${quotedHelper()} review ${run}${goal === 'plan' ? ' <plan file>' : repos ? ' <repo folder>...' : ''}`,
     lead_agent: AGENTS[lead],
     reviewer_agent: AGENTS[reviewerAgent],
-    user_changes: shortList(Object.keys(project?.changes ?? {})),
+    user_changes: shortList(repos ? changesInside : Object.keys(project?.changes ?? {})),
     one: reviewers.length === 1,
     two: reviewers.length === 2,
     plan: goal === 'plan',
@@ -173,7 +180,7 @@ function valuesFor({ lead, reviewerAgent, reviewers, goal, project, run, task })
 /** Fills in a role's text for each agent that has it, as [{ name, text }]. `other` replaces some of the values. */
 function fillFor(role, text, details, other = {}) {
   const { ask, review, ...shared } = valuesFor(details)
-  const values = { ...shared, rules: RULES[role][details.goal === 'plan' ? 'plan' : 'work'] }
+  const values = { ...shared, rules: RULES[role][details.goal === 'plan' ? 'plan' : details.repos ? 'inside' : 'work'] }
   if (role === 'lead') return [{ name: 'Lead', text: fill(text, { ...values, ask, review, ...other }).trim() }]
   return details.reviewers.map(({ letter, name }) => ({
     name,
@@ -195,11 +202,12 @@ function check(role, text) {
   const marks = Object.fromEntries(Object.keys(NEEDED[role]).map((name) => [name, `\uE000${name}\uE000`]))
   const clean = { changes: {} }
   const changed = { changes: { 'notes.txt': '' } }
-  const places = [['plan', null], ['pr', clean], ['pr', changed], ['branch', clean], ['branch', changed], ['branch', null]]
+  const inside = { 'my-app': changed }
+  const places = [['plan', null], ['pr', clean], ['pr', changed], ['branch', clean], ['branch', changed], ['branch', null], ['pr', null, inside]]
   for (const lead of Object.keys(AGENTS)) {
     for (const count of [1, 2]) {
-      for (const [goal, project] of places) {
-        const details = { lead, reviewerAgent: opposite(lead), reviewers: reviewersFor(count), goal, project, run: 'a-name-as-long-as-they-can-be-1a2b', task: 'x' }
+      for (const [goal, project, repos = null] of places) {
+        const details = { lead, reviewerAgent: opposite(lead), reviewers: reviewersFor(count), goal, project, repos, run: 'a-name-as-long-as-they-can-be-1a2b', task: 'x' }
         if (!fillFor(role, text, details).every((filled) => fitsInACommand(filled.text))) {
           throw new Problem('This text is too long once every {{word}} in it is filled in.')
         }

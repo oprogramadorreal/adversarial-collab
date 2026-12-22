@@ -37,6 +37,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 // ---- Keeping up with Orca and the runs -----------------------------------------------------------
 
+/** The workspace in front. Orca doesn't tell a panel the ID of a plain folder, because there's a path in it. */
 let front: string | undefined
 let looking: Promise<void> | undefined
 let lookAgain = false
@@ -55,7 +56,8 @@ async function lookUntilDone() {
   while (lookAgain) {
     lookAgain = false
     try {
-      const seen = await plugin.request('collab.look', { workspaceId: front })
+      // Orca refuses a request with something undefined in it. Without an ID, the worker finds it itself.
+      const seen = await plugin.request('collab.look', front ? { workspaceId: front } : {})
       if (lookAgain) continue
       set(workspace, seen.workspace)
       set(run, seen.run)
@@ -174,6 +176,12 @@ async function showPrompts(isOpen: boolean) {
     set(prompts, null)
     set(problem, message(error))
   }
+}
+
+/** Takes the message away first, so it's clear that something happens even if the same one comes back. */
+function checkAgain() {
+  set(problem, '')
+  void look()
 }
 
 function edit(role: Role, text: string | undefined) {
@@ -406,12 +414,14 @@ function Form({ last }: { last: View | null }) {
 }
 
 function Progress({ of: view }: { of: View }) {
-  const { title, isOver, notice, agents, rounds, pullRequest, plan, retry } = view
+  const { title, isOver, notice, agents, rounds, pullRequests, plan, retry } = view
   return (
     <Stack gap="md">
       <Heading level={2}>{title}</Heading>
       {notice ? <Callout tone={notice.tone} title={notice.title}><Text>{notice.text}</Text></Callout> : null}
-      {pullRequest ? <Button variant="solid" tone="accent" icon="open-external" onPress={() => shell.openExternal(pullRequest)}>Open the pull request</Button> : null}
+      {pullRequests.map(({ url, label }) => (
+        <Button key={url} variant="solid" tone="accent" icon="open-external" onPress={() => shell.openExternal(url)}>{label}</Button>
+      ))}
       {plan ? <Collapsible title="The approved plan"><Markdown content={plan} /></Collapsible> : null}
       <List label="Agents">
         {agents.map(({ name, role, setup, doing, tone }) => (
@@ -455,7 +465,7 @@ export default function Panel() {
       {read(problem) ? (
         <Callout tone="danger" title="That didn't work">
           <Text>{read(problem)}</Text>
-          <Row><Button onPress={() => look()}>{here ? 'OK' : 'Check again'}</Button></Row>
+          <Row><Button onPress={checkAgain}>{here ? 'OK' : 'Check again'}</Button></Row>
         </Callout>
       ) : null}
       {here ? view && view.id !== read(dismissed) ? <Progress of={view} /> : <Form last={view} /> : read(problem) ? null : <Skeleton lines={6} />}

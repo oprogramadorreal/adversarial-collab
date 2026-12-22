@@ -1,12 +1,13 @@
 // What the panel says about a run. It's told what Orca and Git know, and calls neither.
 import { isDone } from './delivery.mjs'
 import { AGENTS } from './orca.mjs'
+import { commitsOf, pullRequestsOf } from './store.mjs'
 
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
 const STILL_OPENING_MS = 5 * 60_000
 
-/** `chats` is Orca's list of open agents, and `tip` the newest commit of the approved branch. */
-export function viewOf(run, { chats = [], tip = null, now = Date.now() } = {}) {
+/** `chats` is Orca's list of open agents, and `tips` the newest commit of each approved branch. */
+export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
   const isStuck = run.status === 'starting' && now - run.createdAt > STILL_OPENING_MS
   const status = isStuck ? 'failed' : run.status
   const isOver = !['starting', 'running'].includes(status)
@@ -27,7 +28,7 @@ export function viewOf(run, { chats = [], tip = null, now = Date.now() } = {}) {
     id: run.id,
     title: run.title,
     isOver,
-    notice: noticeFor(run, status, isStuck, tip),
+    notice: noticeFor(run, status, isStuck, tips),
     agents: [
       lineFor(run.lead, 'Lead', leadWork(run), ['Stopped. Look at its tab', 'warning']),
       ...run.reviewers.map((reviewer) =>
@@ -35,7 +36,7 @@ export function viewOf(run, { chats = [], tip = null, now = Date.now() } = {}) {
       )
     ],
     rounds: run.rounds.map((round) => roundLine(run, round)),
-    pullRequest: run.pullRequest ?? null,
+    pullRequests: Object.entries(pullRequestsOf(run)).map(([repo, url]) => ({ url, label: repo ? `Open the pull request in ${repo}` : 'Open the pull request' })),
     plan: approvedRound(run)?.plan ?? null,
     // What to put back in the form when it has to be started again.
     retry: status === 'failed' ? { task: run.task, reviewers: String(run.reviewers.length), goal: run.goal === 'plan' ? 'plan' : 'pr' } : null
@@ -65,7 +66,10 @@ function reviewerWork(run, reviewer) {
   return run.asks.length || run.rounds.length ? 'Working' : 'Writing its own take'
 }
 
-const shortTarget = (run, round) => (run.goal === 'plan' ? `plan version ${round.number}` : `commit ${round.target.slice(0, 7)}`)
+function shortTarget(run, round) {
+  const commits = commitsOf(run, round).map(({ repo, id }) => `${id.slice(0, 7)}${repo && ` in ${repo}`}`)
+  return commits.length ? `commit${commits.length > 1 ? 's' : ''} ${commits.join(', ')}` : `plan version ${round.number}`
+}
 
 function roundLine(run, round) {
   const [result, tone] = {
@@ -83,7 +87,7 @@ function roundLine(run, round) {
   return { title: `Round ${round.number}${round.result ? '' : ` of ${run.maxRounds}`}: ${result}`, detail: detail[0].toUpperCase() + detail.slice(1), tone }
 }
 
-function noticeFor(run, status, isStuck, tip) {
+function noticeFor(run, status, isStuck, tips) {
   if (status === 'failed') {
     const text = isStuck ? 'Orca closed while the chats were opening. Close any tab that did open, then try again.' : run.problem
     return { tone: 'danger', title: "It couldn't start", text }
@@ -93,11 +97,13 @@ function noticeFor(run, status, isStuck, tip) {
   }
   if (status !== 'approved') return null
   const round = approvedRound(run)
-  if (tip && tip !== round.target) {
+  const moved = commitsOf(run, round).filter(({ id }, index) => tips[index] && tips[index] !== id)
+  if (moved.length) {
+    const where = moved.map(({ repo }) => repo).filter(Boolean).join(', ')
     return {
       tone: 'warning',
       title: 'New commits since the approval',
-      text: `The approval was for ${shortTarget(run, round)}. Ask the lead to run the review again.`
+      text: `${where && `They're in ${where}. `}The approval was for ${shortTarget(run, round)}. Ask the lead to run the review again.`
     }
   }
   const by = run.reviewers.length === 2 ? 'both reviewers' : 'the reviewer'

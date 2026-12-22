@@ -8,7 +8,7 @@ const TEXT = { label: 'What do you want done?' }
 const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThisComputer: true }
 const running: View = {
-  id: 'csv-1a2b', title: 'Add a CSV export', isOver: false, notice: null, rounds: [], pullRequest: null, plan: null, retry: null,
+  id: 'csv-1a2b', title: 'Add a CSV export', isOver: false, notice: null, rounds: [], pullRequests: [], plan: null, retry: null,
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', sessionId: 'lead-id', doing: 'Working', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer', setup: null, sessionId: 'reviewer-id', doing: 'Writing its own take', tone: 'accent' }
@@ -106,6 +106,16 @@ test('a start that is refused says why and keeps the text', async () => {
   await panel.press({ role: 'button', text: 'OK' })
   assert.ok(!sees("Orca can't find Codex on this computer."))
   assert.equal(panel.valueOf(TEXT), 'Fix it')
+})
+
+test('a plain folder works too, although Orca keeps its ID from the panel', async () => {
+  await open()
+  await panel.emit('workspace.changed', { context: { displayName: 'my-folder', branch: '', terminals: [] } })
+  assert.deepEqual(asked('collab.look').at(-1)?.input, {})
+  assert.ok(panel.find(TEXT) && !sees("That didn't work"))
+  await panel.type(TEXT, 'Fix it', { submit: true })
+  assert.equal(asked('collab.start')[0].input.workspaceId, here.id, 'the ID that the worker found')
+  isClean()
 })
 
 test('when it cannot look, it says why and can check again', async () => {
@@ -466,7 +476,7 @@ test('a run shows who is doing what, and each round in full', async () => {
 })
 
 test('the pull request opens in the browser', async () => {
-  await open({ run: { ...running, isOver: true, pullRequest: 'https://github.com/example/my-app/pull/12' } })
+  await open({ run: { ...running, isOver: true, pullRequests: [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }] } })
   await panel.press({ role: 'button', text: 'Open the pull request' })
   assert.deepEqual(panel.host.callsOf('shell.openExternal'), [{ url: 'https://github.com/example/my-app/pull/12' }])
   isClean()

@@ -34,7 +34,7 @@ const working: View = {
     { title: 'Round 1: blocked', detail: 'Commit 4f1c2ab. Reviewer A approved, Reviewer B blocked', tone: 'danger' },
     { title: 'Round 2 of 3: in review', detail: 'Commit 9b7e310', tone: 'accent' }
   ],
-  pullRequest: null,
+  pullRequests: [],
   plan: null,
   retry: null
 }
@@ -44,7 +44,7 @@ const finished: View = {
   notice: { tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' },
   agents: working.agents.map((agent) => ({ ...agent, doing: 'Finished', tone: 'neutral' as const })),
   rounds: [working.rounds[0], { title: 'Round 2: approved', detail: 'Commit 9b7e310. Reviewer A approved, Reviewer B approved', tone: 'success' }],
-  pullRequest: 'https://github.com/example/my-app/pull/12'
+  pullRequests: [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }]
 }
 
 const seeing = (run: View | null, more = {}) => ({
@@ -79,11 +79,17 @@ export default defineCheck({
   'form while another task runs': { ...seeing(working), persisted: { workspace: { dismissed: working.id } } },
   working: seeing(working),
   approved: seeing(finished),
+  'approved in two repositories': seeing({
+    ...finished,
+    notice: { tone: 'success', title: 'Approved', text: 'By both reviewers, on commits 9b7e310 in reports-api, 4f1c2ab in reports-site. Nothing was merged.' },
+    rounds: [{ title: 'Round 1: approved', detail: 'Commits 9b7e310 in reports-api, 4f1c2ab in reports-site. Reviewer A approved, Reviewer B approved', tone: 'success' }],
+    pullRequests: ['reports-api', 'reports-site'].map((repo) => ({ url: `https://github.com/example/${repo}/pull/12`, label: `Open the pull request in ${repo}` }))
+  }),
   'approved plan': seeing({
     ...finished,
     notice: { tone: 'success', title: 'Approved', text: 'By both reviewers, on plan version 2.' },
     rounds: finished.rounds.map((round, index) => ({ ...round, detail: round.detail.replace(/Commit \w+/, `Plan version ${index + 1}`) })),
-    pullRequest: null,
+    pullRequests: [],
     plan: '# CSV export\n\n1. Export every filtered row, not only the visible page.\n2. Quote cells that hold commas.'
   }),
   'no agreement': seeing({

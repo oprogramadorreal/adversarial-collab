@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
-import { fakeOrca, newFolder, newProject, write } from './helpers.mjs'
+import { join } from 'node:path'
+import { fakeOrca, folderWith, newFolder, newProject, write } from './helpers.mjs'
 import { seePrompts, startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
 
@@ -82,6 +83,26 @@ describe('starting a run', { concurrency: 4 }, () => {
     assert.equal(goal, 'pr')
     assert.match(orca.launched[1].prompt, /already had uncommitted changes in these files: notes\.txt\. .*Never stash or discard/)
     assert.deepEqual(Object.keys(loadRun(id).start.changes), ['notes.txt'])
+  })
+
+  test('a folder with several repositories is worked on as it is, not turned into one', async () => {
+    const orca = fakeOrca()
+    const workspace = folderWith({ api: newProject(), site: newProject({ remote: false }) })
+    write(join(workspace, 'site'), 'notes.txt', 'mine')
+    const { id, goal } = await startRun(request({ goal: 'pr', workspace }), { orca })
+    assert.equal(goal, 'pr')
+    const [reviewer, lead] = orca.launched.map(({ prompt }) => prompt)
+    assert.match(lead, /has several inside\. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote/)
+    assert.match(lead, new RegExp(`review ${id} <repo folder>\\.\\.\\.\``))
+    assert.match(lead, /already had uncommitted changes in these files: site\/notes\.txt\./)
+    assert.doesNotMatch(lead, /isn't a Git repository yet/)
+    assert.match(reviewer, /several Git repositories inside\. Don't edit files in any of them/)
+    assert.deepEqual(Object.entries(loadRun(id).start.repos).map(([repo, { changes }]) => [repo, Object.keys(changes)]).sort(), [['api', []], ['site', ['notes.txt']]])
+
+    // Only a plan needs no commits, so nothing changes for it.
+    const plan = await startRun(request({ workspace }), { orca })
+    assert.equal(loadRun(plan.id).start.repos, undefined)
+    assert.match(orca.launched.at(-1).prompt, /This is planning only/)
   })
 
   test('the preview is what the agents get, apart from the request and the run name', async () => {

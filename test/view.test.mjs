@@ -95,15 +95,31 @@ describe('what the panel says about the run', () => {
 
   test('an approval, until the branch gets another commit', () => {
     const approved = { status: 'approved', pullRequest: 'https://example.com/pull/1', rounds: [round(1, 'blocked'), round(2, 'approved', { target: LATER })] }
-    const view = see(approved, {}, { tip: LATER })
+    const view = see(approved, {}, { tips: [LATER] })
     assert.deepEqual(view.notice, { tone: 'success', title: 'Approved', text: 'By the reviewer, on commit 9b7e310. Nothing was merged.' })
-    assert.equal(view.pullRequest, 'https://example.com/pull/1')
+    assert.deepEqual(view.pullRequests, [{ url: 'https://example.com/pull/1', label: 'Open the pull request' }])
     assert.ok(view.isOver)
     // A branch that's gone was probably merged and deleted.
-    assert.equal(see(approved, {}, { tip: null }).notice.title, 'Approved')
-    const moved = see(approved, {}, { tip: COMMIT }).notice
+    assert.equal(see(approved, {}, { tips: [null] }).notice.title, 'Approved')
+    const moved = see(approved, {}, { tips: [COMMIT] }).notice
     assert.equal(moved.tone, 'warning')
     assert.match(moved.text, /approval was for commit 9b7e310/)
+  })
+
+  test('commits in several repositories say where they are', () => {
+    const commits = [{ repo: 'api', id: COMMIT, branch: 'csv', base: LATER, isPushed: true }, { repo: 'client/site', id: LATER, branch: 'csv', base: COMMIT, isPushed: true }]
+    const approved = { status: 'approved', pullRequests: { api: 'https://example.com/api/1', 'client/site': 'https://example.com/site/2' }, rounds: [round(1, 'approved', { target: 'ab12', commits })] }
+    const view = see(approved, {}, { tips: [COMMIT, LATER] })
+    assert.equal(view.notice.text, 'By the reviewer, on commits 4f1c2ab in api, 9b7e310 in client/site. Nothing was merged.')
+    assert.equal(view.rounds[0].detail, 'Commits 4f1c2ab in api, 9b7e310 in client/site')
+    assert.deepEqual(view.pullRequests, [
+      { url: 'https://example.com/api/1', label: 'Open the pull request in api' },
+      { url: 'https://example.com/site/2', label: 'Open the pull request in client/site' }
+    ])
+    const { title, text } = see(approved, {}, { tips: [COMMIT, COMMIT] }).notice
+    assert.equal(title, 'New commits since the approval')
+    assert.match(text, /^They're in client\/site\. The approval was for commits 4f1c2ab in api, /)
+    assert.equal(see(approved, {}, { tips: [null, LATER] }).notice.title, 'Approved')
   })
 
   test('an approved plan', () => {

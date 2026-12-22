@@ -1,8 +1,8 @@
 // A stand-in for Orca, and real Git repositories in a temporary folder.
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after } from 'node:test'
 import { startRun } from '../src/start.mjs'
 
@@ -84,6 +84,16 @@ export function newProject({ remote = true } = {}) {
     mkdirSync(join(folder, '.git', 'refs', 'remotes', 'origin'), { recursive: true })
     writeFileSync(join(folder, '.git', 'refs', 'remotes', 'origin', 'main'), `${main}\n`)
     writeFileSync(join(folder, '.git', 'refs', 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n')
+  }
+  return folder
+}
+
+/** A folder that isn't a repository, with these projects inside, by their path. */
+export function folderWith(projects) {
+  const folder = newFolder('many')
+  for (const [path, project] of Object.entries(projects)) {
+    mkdirSync(dirname(join(folder, path)), { recursive: true })
+    renameSync(project, join(folder, path))
   }
   return folder
 }

@@ -1,28 +1,31 @@
 // `review`: asks every reviewer for a verdict on one exact commit or plan, and takes that verdict
 // from the reviewer's own chat, never from the lead.
 import { createHash } from 'node:crypto'
+import { join, relative, resolve } from 'node:path'
 import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
-import { commitToReview } from './git.mjs'
+import { changedRepos, commitToReview, remotesOf, reposIn } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { keepText, loadRun, shortId, updateRun } from './store.mjs'
+import { commitsOf, keepText, loadRun, pullRequestsOf, shortId, updateRun } from './store.mjs'
 import { readText, shortList } from './text.mjs'
 
 /**
  * One round: all reviewers judge the same commit or plan. Calling it again picks up where the last
- * call stopped, and shows a finished round again instead of starting another.
+ * call stopped, and shows a finished round again instead of starting another. `repos` are the folders
+ * to review when the workspace has several repositories.
  */
-export async function review(id, { plan, note = '', extraRounds = 0, waitSeconds = WAIT_SECONDS, orca = realOrca } = {}) {
+export async function review(id, { plan, repos, note = '', extraRounds = 0, waitSeconds = WAIT_SECONDS, orca = realOrca } = {}) {
   const until = Date.now() + waitSeconds * 1000
-  const target = await targetOf(loadRun(id), plan)
+  const target = await targetOf(loadRun(id), { plan, repos })
+  const leftOut = await changedButLeftOut(loadRun(id), target)
   const send = (run, round, save) =>
-    deliver(run, round.verdicts, (item) => (item.reminded ? reminderText(round, item) : requestText(run, round, item, target)), save, orca)
+    deliver(run, round.verdicts, (item) => (item.reminded ? reminderText(round, item) : requestText(run, round, item, target, leftOut)), save, orca)
 
   let round = await updateRun(id, async (run, save) => {
-    run.pullRequest = target.pullRequest ?? null
+    run.pullRequests = target.pullRequests
     let current = run.rounds.at(-1)
     // Leaving out the note on a repeated command still means the same review.
-    const isSame = current && isAbout(current, target) && (!note || note === current.note)
+    const isSame = current && isAbout(run, current, target) && (!note || note === current.note)
     if (current && !current.result && !isSame) Object.assign(current, { result: 'outdated', moved: 'A newer review replaced it.' })
     if (extraRounds && current?.result && run.rounds.length >= run.maxRounds) {
       run.maxRounds = run.rounds.length + extraRounds
@@ -64,13 +67,13 @@ export async function review(id, { plan, note = '', extraRounds = 0, waitSeconds
     if (Date.now() >= until) return stillWorking(loadRun(id), round.verdicts, needs)
   }
 
-  const { moved, pullRequest } = await lookAgain(id, round, plan)
+  const { moved, pullRequests } = await lookAgain(id, round, plan)
   const run = await updateRun(id, (saved) => {
     const current = sameRound(saved, round)
     if (current.result) return saved
     for (const item of Object.values(current.verdicts)) item.verdict = verdictOf(item, current)
     Object.assign(current, { moved, result: resultOf(current, moved) })
-    saved.pullRequest = pullRequest
+    saved.pullRequests = pullRequests
     if (current.result === 'approved') saved.status = 'approved'
     else if (saved.rounds.length >= saved.maxRounds) saved.status = 'needs-human'
     return saved
@@ -82,28 +85,73 @@ const sameRound = (run, { number }) => run.rounds.find((round) => round.number =
 
 // ---- What is being judged ----------------------------------------------------------------------
 
-async function targetOf(run, plan) {
-  if (run.goal !== 'plan') return commitToReview(run)
+async function targetOf(run, { plan, repos }) {
+  if (run.goal !== 'plan') return targetIn(run, run.start.repos ? await chosenRepos(run, repos) : [''])
   if (!plan) throw new Problem('Name the plan file: review <run> <plan file>')
   const text = readText(plan)
   if (!text.trim()) throw new Problem('The plan file is empty.')
-  return { id: createHash('sha256').update(text).digest('hex').slice(0, 16), text }
+  return { id: fingerprint(text), text, commits: [], pullRequests: {} }
 }
 
-/** The same commit on another branch, or compared with another base, is something else to review. */
-const isAbout = (round, target) => round.target === target.id && round.branch === target.branch && round.base === target.base
+const fingerprint = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16)
+
+/** The commit in each of these repositories. `''` is the workspace itself. */
+async function targetIn(run, repos) {
+  const known = pullRequestsOf(run)
+  const target = { commits: [], changes: [], pullRequests: {} }
+  for (const repo of repos) {
+    const workspace = join(run.workspace, repo)
+    // One that wasn't there at the start is new, so everything in it is part of the work.
+    const start = repo ? (run.start.repos[repo] ?? { head: null, changes: {} }) : run.start
+    const goal = repo && !(await remotesOf(workspace)).length ? 'branch' : run.goal
+    const { id, base, branch, changes, pullRequest } = await commitToReview({ workspace, goal, start, pullRequest: known[repo] }).catch((error) => {
+      if (repo && error instanceof Problem) throw new Problem(`In ${repo}: ${error.message}`, error)
+      throw error
+    })
+    target.commits.push({ repo, id, branch, base, isPushed: goal === 'pr' })
+    target.changes.push(...Object.keys(changes).map((path) => (repo ? `${repo}/${path}` : path)))
+    if (pullRequest) target.pullRequests[repo] = pullRequest
+  }
+  const [first, ...others] = target.commits
+  return { ...target, id: others.length ? fingerprint(JSON.stringify(target.commits)) : first.id }
+}
+
+/** The repositories that the lead named, as they're called in the folder and each one once. */
+async function chosenRepos(run, names = []) {
+  const usage = `review ${run.id} <repo folder>...`
+  if (!names.length) {
+    const changed = await changedRepos(run.workspace, run.start.repos)
+    throw new Problem(`This folder has several repositories. Name every one you changed, in one command: ${usage}\n${changed.length ? `Different from when the task started: ${shortList(changed)}` : 'None of them has changed since the task started.'}`)
+  }
+  const all = await reposIn(run.workspace)
+  const chosen = names.map((name) => {
+    const found = all.find((repo) => relative(resolve(run.workspace, repo), resolve(run.workspace, name)) === '')
+    if (!found) throw new Problem(`There's no repository "${name}" in ${run.workspace}. Name its folder as seen from there: ${usage}\nThere are: ${shortList(all)}`)
+    return found
+  })
+  return [...new Set(chosen)].sort()
+}
+
+/** Something else that changed can be the user's own work, so it's no reason to refuse. But the reviewers should know. */
+async function changedButLeftOut(run, { commits }) {
+  if (run.goal === 'plan' || !run.start.repos) return []
+  return (await changedRepos(run.workspace, run.start.repos)).filter((repo) => !commits.some((commit) => commit.repo === repo))
+}
+
+/** The same commit in another repository, on another branch, or compared with another base, is something else to review. */
+const isAbout = (run, round, target) => round.target === target.id && JSON.stringify(commitsOf(run, round)) === JSON.stringify(target.commits)
 
 /** A verdict only counts while what it judged is still what's there. */
 async function lookAgain(id, round, plan) {
   const run = loadRun(id)
   try {
-    const now = await targetOf(run, plan)
+    const now = await targetOf(run, { plan, repos: commitsOf(run, round).map(({ repo }) => repo) })
     const what = round.plan ? 'plan' : round.target === now.id ? 'branch or its base' : 'latest commit'
-    return { moved: isAbout(round, now) ? null : `The ${what} changed during the review.`, pullRequest: now.pullRequest ?? null }
+    return { moved: isAbout(run, round, now) ? null : `The ${what} changed during the review.`, pullRequests: now.pullRequests }
   } catch (error) {
     // Failing to check isn't a change. Running the command again picks up from here.
     if (!(error instanceof Problem) || error.isTemporary) throw error
-    return { moved: `Something changed during the review. ${error.message}`, pullRequest: run.pullRequest }
+    return { moved: `Something changed during the review. ${error.message}`, pullRequests: pullRequestsOf(run) }
   }
 }
 
@@ -114,23 +162,28 @@ function newRound(run, target, note) {
     number,
     note,
     target: target.id,
-    ...(target.branch && { branch: target.branch, base: target.base }),
     startedAt: Date.now(),
     result: null,
     // The reviewers judge this text, and this text is what the user gets.
-    ...(target.text && { plan: target.text }),
+    ...(target.text ? { plan: target.text } : { commits: target.commits }),
     verdicts: Object.fromEntries(run.reviewers.map(({ letter }) => [letter, { mark: markFor(letter) }]))
   }
 }
 
-function requestText(run, round, { mark }, target) {
+function requestText(run, round, { mark }, target, leftOut) {
   const lines = [`Review request, round ${round.number} of ${run.maxRounds}`, '']
   if (target.text) {
     lines.push(`Fingerprint of this plan: ${target.id}`, '', '<plan>', target.text.trimEnd(), '</plan>')
   } else {
-    lines.push(`Commit: ${target.id}`, `Branch: ${target.branch}`, `Everything it changes: git diff ${target.base} ${target.id}`)
-    const theirs = Object.keys(target.changes)
-    if (theirs.length) lines.push(`Not part of it, the user's own uncommitted files from before: ${shortList(theirs)}`)
+    if (target.commits.length > 1) lines.push(`${target.commits.length} repositories, reviewed together. Fingerprint of all of them: ${target.id}`, '')
+    for (const { repo, id, branch, base } of target.commits) {
+      const folder = join(run.workspace, repo).replaceAll('\\', '/')
+      if (repo) lines.push(`Repository: ${folder}`)
+      lines.push(`Commit: ${id}`, `Branch: ${branch}`, `Everything it changes: git ${repo ? `-C "${folder}" ` : ''}diff ${base} ${id}`)
+      if (repo) lines.push('')
+    }
+    if (target.changes.length) lines.push(`Not part of it, the user's own uncommitted files from before: ${shortList(target.changes)}`)
+    if (leftOut.length) lines.push(`Also different from when the task started, but not in this review: ${shortList(leftOut)}. That can be the user's own work. If the lead did it, it has to be in the review.`)
   }
   if (round.note) lines.push('', 'From the lead:', round.note.trim())
   if (round.number > 1) lines.push('', 'For each of your earlier blocking points, say whether it is resolved or still open.')
@@ -183,7 +236,7 @@ function resultOf({ verdicts }, moved) {
 // ---- Words for the lead ------------------------------------------------------------------------
 
 function roundText(run, round, { isRepeat = false } = {}) {
-  const what = `${run.goal === 'plan' ? 'plan' : 'commit'} ${round.target} (round ${round.number} of ${run.maxRounds})`
+  const what = `${nameOf(run, round)} (round ${round.number} of ${run.maxRounds})`
   // Another command can have started a newer one while this one waited.
   if (round.number < run.rounds.length) return `OUTDATED: ${what}. A newer review replaced it.\n\n${AGAIN}`
   const headline = {
@@ -209,6 +262,11 @@ function roundText(run, round, { isRepeat = false } = {}) {
 
 const AGAIN = 'Next: run review again on what you have now.'
 
+function nameOf(run, round) {
+  const commits = commitsOf(run, round).map(({ repo, id }) => (repo ? `${id} in ${repo}` : id))
+  return commits.length ? `commit${commits.length > 1 ? 's' : ''} ${commits.join(', ')}` : `plan ${round.target}`
+}
+
 function nextStep(run, round) {
   if (round.result === 'blocked') {
     const fix = run.goal === 'plan' ? 'change the plan' : 'commit a fix'
@@ -218,9 +276,12 @@ function nextStep(run, round) {
   if (round.result === 'no-answer') return 'Next: look at the tab of the reviewer that gave no verdict, or tell the user. Then run review again.'
   // Written now, so it's what was approved even if somebody edited the file.
   if (run.goal === 'plan') return `Next: show the user this approved text word for word: ${keepText(run.id, `plan-${round.number}.md`, round.plan)}`
-  if (run.goal === 'branch') return "Next: tell the user the branch is ready. Don't merge it."
-  return `Next: confirm that the PR's latest commit is still ${round.target} and that the checks pass. Then mark the PR ready. Don't merge it.`
+  const commits = commitsOf(run, round)
+  const [pushed, ...others] = commits.filter(({ isPushed }) => isPushed)
+  if (!pushed) return `Next: tell the user ${commits.length > 1 ? "the branches are ready. Don't merge them." : "the branch is ready. Don't merge it."}`
+  if (others.length) return "Next: for each PR, confirm that its latest commit is still the one above and that the checks pass. Then mark it ready. Don't merge any of them."
+  return `Next: confirm that the PR's latest commit is still ${pushed.id} and that the checks pass. Then mark the PR ready. Don't merge it.`
 }
 
 const whenOver = (run) =>
-  `Stop here and tell the user what each side says.${run.goal === 'pr' ? ' Leave the PR as a draft.' : ''} Only if the user asks for more rounds, run review again with --extra-rounds 2.`
+  `Stop here and tell the user what each side says.${run.goal === 'pr' ? ` Leave ${run.start.repos ? 'every' : 'the'} PR as a draft.` : ''} Only if the user asks for more rounds, run review again with --extra-rounds 2.`

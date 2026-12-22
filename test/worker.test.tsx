@@ -2,7 +2,8 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { deactivate, workerWith } from '../src/worker.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
-import { commit, fakeOrca, newFolder, newProject, withoutPrograms, work } from './helpers.mjs'
+import { join } from 'node:path'
+import { commit, fakeOrca, folderWith, newFolder, newProject, withoutPrograms, work } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -215,6 +216,23 @@ test('an approval is not the last word when the branch moves on', async () => {
   assert.equal(await notice(), 'Approved')
   commit(folder, 'app.js', 'export const answer = 43\n')
   assert.equal(await notice(), 'New commits since the approval')
+})
+
+test('in a folder with several repositories, each approved branch is watched', async () => {
+  const folder = folderWith({ api: newProject({ remote: false }), site: newProject({ remote: false }) })
+  await open([folder], { ids: [`repo::${folder}`] })
+  const workspaceId = (await worker.request('collab.look', {})).workspace?.id ?? ''
+  const { id } = await worker.request('collab.start', { ...request, goal: 'pr', workspaceId })
+  await until(() => loadRun(id).status === 'running')
+  const commits = ['api', 'site'].map((repo) => ({ repo, id: work(join(folder, repo)), branch: 'feature', base: '', isPushed: false }))
+  await updateRun(id, (run: any) => {
+    run.status = 'approved'
+    run.rounds.push({ number: 1, target: 'ab12', commits, result: 'approved', verdicts: { A: { verdict: 'APPROVE' } } })
+  })
+  const notice = async () => (await worker.request('collab.look', {})).run?.notice
+  assert.equal((await notice())?.title, 'Approved')
+  commit(join(folder, 'site'), 'app.js', 'export const answer = 43\n')
+  assert.match((await notice())?.text ?? '', /^They're in site\. The approval was for commits /)
 })
 
 test('the shortcut opens the panel', async () => {
