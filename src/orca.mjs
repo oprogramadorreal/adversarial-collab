@@ -126,4 +126,7 @@ export const rename = (sessionId, name) => call(['chat', 'rename', `--session=${
 /** Every open agent, with its state: working, blocked, waiting or done. */
 export const agents = async () => (await call(['agent', 'list'])).agents
 
+/** Shows the panel in the right sidebar. A plugin that runs from its own folder has `local` in its name. */
+export const openPanel = () => call(['plugin', 'open', 'local.adversarial-collab', '--panel=collab'])
+
 export const installedAgents = async () => (await call(['agent', 'installed'])).agents.map((agent) => agent.id)

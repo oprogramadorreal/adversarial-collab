@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import { viewOf } from '../src/view.mjs'
+
+const NOW = 1_000_000_000
+const COMMIT = '4f1c2ab9d0e14f1c2ab9d0e14f1c2ab9d0e14f1c'
+const LATER = '9b7e310c2d4f9b7e310c2d4f9b7e310c2d4f9b7e'
+
+const run = (more) => ({
+  id: 'csv-1a2b',
+  title: 'Add a CSV export',
+  task: 'Add a CSV export',
+  createdAt: NOW,
+  status: 'running',
+  goal: 'pr',
+  lead: { agent: 'claude', sessionId: 'lead' },
+  reviewers: [{ letter: 'A', name: 'Reviewer', agent: 'codex', sessionId: 'a' }],
+  maxRounds: 3,
+  asks: [],
+  rounds: [],
+  ...more
+})
+const two = { reviewers: ['A', 'B'].map((letter) => ({ letter, name: `Reviewer ${letter}`, agent: 'codex', sessionId: letter.toLowerCase() })) }
+const chats = (states) => Object.entries(states).map(([orcaSessionId, state]) => ({ orcaSessionId, state }))
+const round = (number, result, more) => ({ number, target: COMMIT, result, moved: null, verdicts: { A: {}, B: {} }, ...more })
+const doing = (view) => view.agents.map((agent) => agent.doing)
+const see = (more, states = { lead: 'working', a: 'working', b: 'working' }, rest) => viewOf(run(more), { chats: chats(states), now: NOW, ...rest })
+
+describe('what the panel says about each agent', () => {
+  test('while they work', () => {
+    assert.deepEqual(see().agents, [
+      { name: 'Claude Code', role: 'Lead', sessionId: 'lead', doing: 'Working', tone: 'accent' },
+      { name: 'Codex', role: 'Reviewer', sessionId: 'a', doing: 'Writing its own take', tone: 'accent' }
+    ])
+    assert.deepEqual(doing(see({ asks: [{ to: { A: {} } }] })), ['Asking for opinions', 'Answering the lead'])
+    assert.deepEqual(doing(see({ asks: [{ to: { A: { reply: 'Yes' } } }] }, { lead: 'working', a: 'done' })), ['Working', 'Waiting for the lead'])
+    assert.deepEqual(doing(see({ rounds: [round(1, null)] })), ['Waiting for the review', 'Reviewing'])
+  })
+
+  test('only the reviewer that was asked is answering', () => {
+    const view = see({ ...two, asks: [{ to: { B: {} } }] }, { lead: 'working', a: 'done', b: 'working' })
+    assert.deepEqual(doing(view), ['Asking for opinions', 'Waiting for the lead', 'Answering the lead'])
+  })
+
+  test('when one of them needs the person', () => {
+    for (const state of ['blocked', 'waiting']) {
+      const { agents } = see({}, { lead: 'working', a: state })
+      assert.deepEqual(agents[1], { name: 'Codex', role: 'Reviewer', sessionId: 'a', doing: 'Needs you in its tab', tone: 'danger' })
+    }
+    assert.deepEqual(doing(see({}, { lead: 'done', a: 'done' })), ['Stopped. Look at its tab', 'Waiting for the lead'])
+    assert.deepEqual(doing(see({}, { lead: 'working' })), ['Working', 'Its tab is closed'])
+  })
+
+  test('while the chats open, and when one did not', () => {
+    const opening = { status: 'starting', lead: { agent: 'claude', sessionId: null } }
+    assert.deepEqual(doing(see(opening)), ['Opening', 'Writing its own take'])
+    assert.deepEqual(doing(see({ ...opening, status: 'failed', problem: 'No' })), ["Didn't open", 'Finishing up'])
+  })
+
+  test('after the end, an idle or closed chat is just finished', () => {
+    const approved = { status: 'approved', rounds: [round(1, 'approved')] }
+    assert.deepEqual(doing(see(approved, { lead: 'working', a: 'done' })), ['Finishing up', 'Finished'])
+    assert.deepEqual(doing(see(approved, { lead: 'done' })), ['Finished', 'Finished'])
+    // Marking the pull request ready may need a permission.
+    assert.deepEqual(doing(see(approved, { lead: 'blocked', a: 'done' })), ['Needs you in its tab', 'Finished'])
+  })
+})
+
+describe('what the panel says about the run', () => {
+  test('rounds', () => {
+    const verdicts = { A: { verdict: 'APPROVE' }, B: { verdict: 'BLOCK' } }
+    const { rounds } = see({ ...two, rounds: [round(1, 'blocked', { verdicts }), round(2, 'outdated', { moved: 'The latest commit changed during the review.' }), round(3, null)] })
+    assert.deepEqual(rounds, [
+      { title: 'Round 1: blocked', detail: 'Commit 4f1c2ab. Reviewer A approved, Reviewer B blocked', tone: 'danger' },
+      { title: "Round 2: doesn't count", detail: 'Commit 4f1c2ab. The latest commit changed during the review. Reviewer A gave no verdict, Reviewer B gave no verdict', tone: 'warning' },
+      { title: 'Round 3 of 3: in review', detail: 'Commit 4f1c2ab', tone: 'accent' }
+    ])
+    assert.deepEqual(see({ rounds: [round(1, 'approved')] }).rounds, [{ title: 'Round 1: approved', detail: 'Commit 4f1c2ab', tone: 'success' }])
+  })
+
+  test('an approval, until the branch gets another commit', () => {
+    const approved = { status: 'approved', pullRequest: 'https://example.com/pull/1', rounds: [round(1, 'blocked'), round(2, 'approved', { target: LATER })] }
+    const view = see(approved, {}, { tip: LATER })
+    assert.deepEqual(view.notice, { tone: 'success', title: 'Approved', text: 'By the reviewer, on commit 9b7e310. Nothing was merged.' })
+    assert.equal(view.pullRequest, 'https://example.com/pull/1')
+    assert.ok(view.isOver)
+    // A branch that's gone was probably merged and deleted.
+    assert.equal(see(approved, {}, { tip: null }).notice.title, 'Approved')
+    const moved = see(approved, {}, { tip: COMMIT }).notice
+    assert.equal(moved.tone, 'warning')
+    assert.match(moved.text, /approval was for commit 9b7e310/)
+  })
+
+  test('an approved plan', () => {
+    const view = see({ ...two, goal: 'plan', status: 'approved', rounds: [round(1, 'approved')] }, {}, { plan: '# The plan' })
+    assert.equal(view.notice.text, 'By both reviewers, on plan version 1.')
+    assert.equal(view.plan, '# The plan')
+  })
+
+  test('no agreement', () => {
+    const { notice, isOver } = see({ status: 'needs-human', rounds: [1, 2, 3].map((number) => round(number, 'blocked')) })
+    assert.deepEqual([notice.title, notice.tone, isOver], ['No agreement after 3 rounds', 'warning', true])
+  })
+
+  test('a start that failed can be tried again with the same request', () => {
+    const view = see({ status: 'failed', problem: "Orca can't open it", goal: 'branch' })
+    assert.equal(view.notice.text, "Orca can't open it")
+    assert.deepEqual(view.retry, { task: 'Add a CSV export', reviewers: '1', goal: 'pr' })
+    assert.equal(see().retry, null)
+  })
+
+  test('a start that was cut short is not shown as opening forever', () => {
+    const starting = { status: 'starting', ...two, lead: { agent: 'claude', sessionId: null } }
+    assert.equal(see(starting, {}, { now: NOW + 60_000 }).notice, null)
+    const stuck = see(starting, {}, { now: NOW + 6 * 60_000 })
+    assert.match(stuck.notice.text, /Orca closed while the chats were opening/)
+    assert.deepEqual([stuck.isOver, stuck.retry.reviewers], [true, '2'])
+  })
+})

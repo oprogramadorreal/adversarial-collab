@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "adversarial-collab",
+  "name": "Adversarial Collab",
+  "version": "1.0.0",
+  "description": "One agent leads a task and the other one tries to break its work, in open chat tabs, until they agree on the exact final commit.",
+  "engines": { "orca": ">=1.4.316" },
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      { "id": "collab", "title": "Adversarial Collab", "icon": "agent", "entry": "src/panel.tsx", "ui": "components" }
+    ],
+    "commands": [{ "id": "open", "title": "Open Adversarial Collab", "when": "workspace" }],
+    "keybindings": [{ "command": "open", "key": "Mod+Alt+D", "when": "workspace" }]
+  },
+  "capabilities": [{ "kind": "workspace:read" }, { "kind": "agent:read" }]
+}

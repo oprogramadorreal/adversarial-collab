@@ -95,11 +95,14 @@ export function fakeOrca(answer = () => 'Fine.') {
   const orca = {
     answer,
     chats,
+    /** @type {{ id: string, agent: string, workspace: string, prompt: string, focus: boolean }[]} */
     launched: [],
     sent: [],
     installed: ['claude', 'codex'],
-    failToLaunch: null,
-    crash: null,
+    /** Which chat can't open: 1 is the first. */
+    failToLaunch: 0,
+    /** 'before' or 'after' the next message arrives. */
+    crash: '',
     isTemporary: (error) => error.code === 'runtime_unavailable',
     installedAgents: async () => orca.installed,
     async launchChat({ agent, workspace, prompt, focus }) {
@@ -114,7 +117,7 @@ export function fakeOrca(answer = () => 'Fine.') {
     },
     async send(id, text) {
       const { crash } = orca
-      orca.crash = null
+      orca.crash = ''
       if (crash === 'before') throw new Error('died before sending')
       orca.sent.push({ id, text })
       const requestId = `request-${orca.sent.length}`
