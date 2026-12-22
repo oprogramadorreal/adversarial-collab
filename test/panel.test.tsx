@@ -17,11 +17,15 @@ const running: View = {
 let panel: TestPanel
 afterEach(() => panel?.unmount())
 
-/** `world.run` is what the worker answers for the newest run. Tests change it. */
-async function open(world: { run?: View | null; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object } = {}) {
+/** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
+async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object } = {}) {
   const host = mockHost({
     requests: {
-      'collab.look': ({ workspaceId }) => ({ workspace: workspaceId === elsewhere.id ? elsewhere : here, run: workspaceId === elsewhere.id ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false }),
+      'collab.look': ({ workspaceId }) => {
+        if (world.trouble) throw new Error(world.trouble)
+        const isElsewhere = workspaceId === elsewhere.id
+        return { workspace: isElsewhere ? elsewhere : here, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false }
+      },
       'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
       'collab.preview': ({ lead }) => [{ name: 'Lead', text: `${lead} leads` }],
       'collab.command': ({ add }) => (world.command ? world.command(add) : add)
@@ -70,15 +74,37 @@ test('a start that is refused says why and keeps the text', async () => {
   assert.ok(sees("Orca can't find Codex on this computer."))
   assert.equal(panel.valueOf(TEXT), 'Fix it')
   assert.equal(panel.find({ role: 'button', text: 'Start' })?.props.disabled, false)
+  await panel.press({ role: 'button', text: 'OK' })
+  assert.ok(!sees("Orca can't find Codex on this computer."))
+  assert.equal(panel.valueOf(TEXT), 'Fix it')
+})
+
+test('when it cannot look, it says why and can check again', async () => {
+  const world = { run: running, trouble: 'Orca is still starting.' }
+  await open(world)
+  assert.ok(sees('Orca is still starting.') && !panel.find(TEXT))
+  await panel.press({ role: 'button', text: 'Check again' })
+  assert.ok(sees('Orca is still starting.'))
+  world.trouble = ''
+  await panel.press({ role: 'button', text: 'Check again' })
+  assert.ok(sees('Writing its own take') && !sees('Orca is still starting.'))
 })
 
 test('New task brings the form back, with a way to return', async () => {
   await open({ run: running })
   await panel.press({ role: 'button', text: 'New task' })
-  assert.ok(panel.find(TEXT) && sees('Two at once would change the same files. Show it'))
+  assert.ok(panel.find(TEXT) && sees('Two at once would change the same files.'))
   await panel.post('collab.changed', null)
   assert.ok(panel.find(TEXT), 'news about that run must not take the form away')
-  await panel.press({ text: 'Show it' })
+  await panel.press({ role: 'button', text: 'Show it' })
+  assert.ok(sees('Writing its own take'))
+})
+
+test('a finished task is one press away', async () => {
+  await open({ run: { ...running, isOver: true } })
+  await panel.press({ role: 'button', text: 'New task' })
+  assert.ok(panel.find(TEXT) && !sees('Two at once would change the same files.'))
+  await panel.press({ role: 'button', text: 'Back to the last task' })
   assert.ok(sees('Writing its own take'))
 })
 
@@ -160,6 +186,16 @@ test('leaving while a task starts does not touch the other workspace', async () 
   assert.equal(asked('collab.start').length, 1)
   assert.ok(sees('other, branch dev') && !sees('Add a CSV export'))
   assert.equal(panel.valueOf(TEXT), 'Fix it', 'the form of the workspace on screen must stay as it is')
+})
+
+test('a run shows who is doing what, and each round in full', async () => {
+  const detail = 'Commit 4f1c2ab. Reviewer A approved, Reviewer B blocked'
+  await open({ run: { ...running, rounds: [{ title: 'Round 1: blocked', detail, tone: 'danger' }] } })
+  assert.ok(sees('Claude Code Lead') && sees('Working') && sees('Codex Reviewer') && sees('Writing its own take'))
+  assert.equal(panel.find({ type: 'Text', text: 'Round 1: blocked' })?.props.tone, 'danger')
+  // As a row's description, Orca would cut it off after one line. The end says who blocked it.
+  assert.ok(panel.find({ type: 'Text', text: detail }))
+  isClean()
 })
 
 test('the pull request opens in the browser', async () => {

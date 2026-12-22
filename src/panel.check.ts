@@ -52,12 +52,14 @@ export default defineCheck({
   'approved plan': seeing({
     ...finished,
     notice: { tone: 'success', title: 'Approved', text: 'By both reviewers, on plan version 2.' },
+    rounds: finished.rounds.map((round, index) => ({ ...round, detail: round.detail.replace(/Commit \w+/, `Plan version ${index + 1}`) })),
     pullRequest: null,
     plan: '# CSV export\n\n1. Export every filtered row, not only the visible page.\n2. Quote cells that hold commas.'
   }),
   'no agreement': seeing({
     ...finished,
-    notice: { tone: 'warning', title: 'No agreement after 3 rounds', text: "The lead's tab has both sides. You decide." }
+    notice: { tone: 'warning', title: 'No agreement after 3 rounds', text: "The lead's tab has both sides. You decide." },
+    rounds: [1, 2, 3].map((number) => ({ ...working.rounds[0], title: `Round ${number}: blocked` }))
   }),
   'could not start': seeing({
     ...working,

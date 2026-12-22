@@ -1,7 +1,7 @@
 // The panel in Orca's right sidebar: a form, and then how the run is going. Orca draws it with its
 // own controls. The work happens in worker.mjs and the words about a run come from view.mjs.
 import {
-  atom, Badge, Button, Callout, CodeView, Collapsible, EmptyState, Heading, Link, List, ListItem, Markdown, on,
+  atom, Badge, Button, Callout, CodeView, Collapsible, EmptyState, Heading, List, ListItem, Markdown, on,
   plugin, RadioGroup, read, Row, Select, set, shell, Skeleton, Stack, Switch, Text, Textarea, update, type PanelContext
 } from 'orca'
 import type { Agent, Prompt, View, Workspace } from './protocol'
@@ -146,7 +146,8 @@ function Form({ last }: { last: View | null }) {
     <Stack gap="md">
       {last && !last.isOver ? (
         <Callout tone="warning" title="Another task is still going here">
-          <Text>Two at once would change the same files. <Link onPress={() => set(dismissed, '')}>Show it</Link></Text>
+          <Text>Two at once would change the same files.</Text>
+          <Row><Button onPress={() => set(dismissed, '')}>Show it</Button></Row>
         </Callout>
       ) : null}
       <Textarea
@@ -183,7 +184,7 @@ function Form({ last }: { last: View | null }) {
         onChange={(value) => choose(() => update(form, (now) => ({ ...now, goal: value })))}
       />
       <Row gap="sm">
-        <Button variant="solid" icon="play" disabled={!task.trim() || read(isStarting)} onPress={start}>Start</Button>
+        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || read(isStarting)} onPress={start}>Start</Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
       <Collapsible title="See the prompts" open={read(prompts) !== null} onChange={showPrompts}>
@@ -205,34 +206,42 @@ function Form({ last }: { last: View | null }) {
           </Text>
         </Stack>
       </Collapsible>
-      {last?.isOver ? <Link onPress={() => set(dismissed, '')}>Back to the last task</Link> : null}
+      {last?.isOver ? <Button onPress={() => set(dismissed, '')}>Back to the last task</Button> : null}
     </Stack>
   )
 }
 
 function Progress({ of: view }: { of: View }) {
-  const { title, notice, agents, rounds, pullRequest, plan, retry, isOver } = view
+  const { title, notice, agents, rounds, pullRequest, plan, retry } = view
   return (
     <Stack gap="md">
       <Heading level={2}>{title}</Heading>
       {notice ? <Callout tone={notice.tone} title={notice.title}><Text>{notice.text}</Text></Callout> : null}
-      {pullRequest ? <Button variant="solid" icon="open-external" onPress={() => shell.openExternal(pullRequest)}>Open the pull request</Button> : null}
+      {pullRequest ? <Button variant="solid" tone="accent" icon="open-external" onPress={() => shell.openExternal(pullRequest)}>Open the pull request</Button> : null}
       {plan ? <Collapsible title="The approved plan"><Markdown content={plan} /></Collapsible> : null}
       <List label="Agents">
         {agents.map(({ name, role, doing, tone }) => (
-          <ListItem key={role} title={name} description={role}><Badge tone={tone}>{doing}</Badge></ListItem>
+          <ListItem key={role}>
+            <Row justify="between" wrap>
+              <Text>{name} <Text muted size="xs">{role}</Text></Text>
+              <Badge tone={tone}>{doing}</Badge>
+            </Row>
+          </ListItem>
         ))}
       </List>
       {rounds.length ? (
         <List label="Reviews">
-          {rounds.map((round) => (
-            <ListItem key={round.title} title={round.title} description={round.detail} />
+          {rounds.map(({ title, detail, tone }) => (
+            <ListItem key={title}>
+              <Text tone={tone}>{title}</Text>
+              <Text muted size="xs">{detail}</Text>
+            </ListItem>
           ))}
         </List>
       ) : null}
-      <Row>
-        <Button variant={retry ? 'solid' : isOver ? 'outline' : 'ghost'} onPress={() => newTask(view)}>{retry ? 'Try again' : 'New task'}</Button>
-      </Row>
+      {retry
+        ? <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
+        : <Button onPress={() => newTask(view)}>New task</Button>}
     </Stack>
   )
 }
@@ -250,7 +259,7 @@ export default function Panel() {
       {read(problem) ? (
         <Callout tone="danger" title="That didn't work">
           <Text>{read(problem)}</Text>
-          <Button size="sm" onPress={() => look()}>Check again</Button>
+          <Row><Button onPress={() => look()}>{here ? 'OK' : 'Check again'}</Button></Row>
         </Callout>
       ) : null}
       {here ? view && view.id !== read(dismissed) ? <Progress of={view} /> : <Form last={view} /> : read(problem) ? null : <Skeleton lines={6} />}
