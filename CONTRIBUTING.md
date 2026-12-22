@@ -35,7 +35,7 @@ The first runs all the tests. They use a stand-in for Orca and temporary Git rep
 
 ## Release it
 
-1. Raise `version` in [orca-plugin.json](orca-plugin.json). Orca then turns the plugin off for you until you review your folder again in **Settings → Plugins**. That happens after every change to this file, but only with a development folder.
+1. Raise `version` in [orca-plugin.json](orca-plugin.json), in the same pull request as the change: the last number for a fix, the middle one for something new. Do that every time people who use the plugin would notice the change. Orca then turns the plugin off for you until you review your folder again in **Settings → Plugins**. That happens after every change to this file, but only with a development folder.
 2. Commit and push to `main`.
 
 GitHub tests it on Windows, macOS and Linux. If everything passes, it publishes that commit as the new version, with your commit messages as the release notes. If something fails, push a fix. You don't have to raise the version again.
