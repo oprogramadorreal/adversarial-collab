@@ -113,6 +113,10 @@ test('Try again puts the same request back in the form', async () => {
   await open({ run: { ...running, isOver: true, retry } })
   await panel.press({ role: 'button', text: 'Try again' })
   assert.deepEqual([TEXT, { label: 'Reviewers' }, { label: 'Finish with' }].map((query) => panel.valueOf(query)), ['Fix it all', '2', 'plan'])
+  await panel.type(TEXT, 'Fix half of it', { replace: true })
+  await panel.press({ role: 'button', text: 'Back to the last task' })
+  await panel.press({ role: 'button', text: 'Try again' })
+  assert.equal(panel.valueOf(TEXT), 'Fix half of it', 'what was changed since then must stay')
 })
 
 test('the prompts follow the choices while they are open', async () => {

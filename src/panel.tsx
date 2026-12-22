@@ -133,7 +133,8 @@ function choose(change: () => void) {
 }
 
 function newTask({ id, retry }: View) {
-  if (retry) set(form, retry)
+  // The form is empty after a start. If it isn't, the person has already changed the task.
+  if (retry && !read(form).task.trim()) set(form, retry)
   set(dismissed, id)
 }
 
