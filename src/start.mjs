@@ -5,7 +5,7 @@ import { AGENTS } from './orca.mjs'
 import { lookAt, remotesOf } from './git.mjs'
 import { Problem } from './problem.mjs'
 import { fillPrompt } from './prompts.mjs'
-import { createRun, keepText, newRunId, updateRun } from './store.mjs'
+import { createRun, keepText, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 
 export const MAX_ROUNDS = 3
@@ -33,7 +33,6 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
   const title = titleOf(task)
   const run = createRun({
     version: 1,
-    id: newRunId(title),
     title,
     task,
     createdAt: Date.now(),

@@ -1,8 +1,8 @@
 // `review`: asks every reviewer for a verdict on one exact commit or plan, and takes that verdict
 // from the reviewer's own chat, never from the lead.
 import { createHash } from 'node:crypto'
-import { collect, deliver, isDone, keepAnswers, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
-import { commitToReview, pullRequestOf } from './git.mjs'
+import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
+import { commitToReview } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { keepText, loadRun, shortId, updateRun } from './store.mjs'
@@ -46,24 +46,21 @@ export async function review(id, { plan, note = '', extraRounds = 0, waitSeconds
 
   const isAnswer = (text, { mark }) => verdictIn(text, mark, round.target) !== null
   for (;;) {
-    const answers = await collect(loadRun(id), round.verdicts, { until, orca, isAnswer })
+    const needs = await collect(id, (run) => sameRound(run, round).verdicts, { until, orca, isAnswer })
     round = await updateRun(id, async (run, save) => {
       const current = sameRound(run, round)
       // Another command may have finished it meanwhile.
       if (current.result) return current
-      keepAnswers(current.verdicts, answers)
       askUnclearOnesAgain(current)
       await send(run, current, save)
       return current
     })
     if (round.result) return roundText(loadRun(id), round)
     if (Object.values(round.verdicts).every(isDone)) break
-    if (Date.now() >= until) return stillWorking(loadRun(id), round.verdicts, answers)
+    if (Date.now() >= until) return stillWorking(loadRun(id), round.verdicts, needs)
   }
 
-  const moved = await whatMoved(id, round, plan)
-  const { goal, workspace } = loadRun(id)
-  const pullRequest = goal === 'pr' ? await pullRequestOf(workspace, target.branch, target.id) : null
+  const { moved, pullRequest } = await lookAgain(id, round, plan)
   const run = await updateRun(id, (saved) => {
     const current = sameRound(saved, round)
     if (current.result) return saved
@@ -93,16 +90,15 @@ async function targetOf(run, plan) {
 const isAbout = (round, target) => round.target === target.id && round.branch === target.branch && round.base === target.base
 
 /** A verdict only counts while what it judged is still what's there. */
-async function whatMoved(id, round, plan) {
+async function lookAgain(id, round, plan) {
   try {
     const now = await targetOf(loadRun(id), plan)
-    if (isAbout(round, now)) return null
     const what = round.plan ? 'plan' : round.target === now.id ? 'branch or its base' : 'latest commit'
-    return `The ${what} changed during the review.`
+    return { moved: isAbout(round, now) ? null : `The ${what} changed during the review.`, pullRequest: now.pullRequest ?? null }
   } catch (error) {
     // Failing to check isn't a change. Running the command again picks up from here.
     if (!(error instanceof Problem) || error.isTemporary) throw error
-    return `Something changed during the review. ${error.message}`
+    return { moved: `Something changed during the review. ${error.message}`, pullRequest: null }
   }
 }
 
@@ -123,7 +119,7 @@ function newRound(run, target, note) {
 }
 
 function requestText(run, round, { mark }, target) {
-  const lines = [`Review request ${mark}, round ${round.number} of ${run.maxRounds}`, '']
+  const lines = [`Review request, round ${round.number} of ${run.maxRounds}`, '']
   if (target.text) {
     lines.push(`Fingerprint of this plan: ${target.id}`, '', '<plan>', target.text.trim(), '</plan>')
   } else {
@@ -141,15 +137,15 @@ function requestText(run, round, { mark }, target) {
 
 const verdictLines = (mark, target) => [`VERDICT: APPROVE ${mark} ${target}`, `VERDICT: BLOCK ${mark} ${target}`]
 
-/** Agents like to decorate a line, but `>` makes it a quotation. */
-const VERDICT = /^(?:(?!>)[\W_])*VERDICT:[\W_]*(APPROVE|BLOCK)[\W_]+([a-z0-9-]+)[\W_]+([0-9a-f]+)[\W_]*$/i
+/** Agents like to decorate a line, but `>` makes it a quotation, and a word in any language can take it back. */
+const VERDICT = /^[^\p{L}\p{N}>]*VERDICT:[^\p{L}\p{N}]*(APPROVE|BLOCK)[^\p{L}\p{N}]+([a-z0-9-]+)[^\p{L}\p{N}]+([0-9a-f]+)[^\p{L}\p{N}]*$/iu
 
 /**
  * The verdict in a reply, or null when it isn't clear. It has to be the last line, carry this round's
  * code and name this exact target. The other verdict anywhere above it isn't clear either.
  */
 export function verdictIn(reply, mark, target) {
-  const lines = (reply ?? '').split('\n').filter((line) => /[a-z0-9]/i.test(line))
+  const lines = (reply ?? '').split('\n').filter((line) => /[\p{L}\p{N}]/u.test(line))
   const verdicts = lines.map((line) => {
     const [, kind, code, id] = line.match(VERDICT) ?? []
     return code?.toLowerCase() === mark && id.toLowerCase() === target ? kind.toUpperCase() : null
@@ -183,6 +179,8 @@ function resultOf({ verdicts }, moved) {
 
 function roundText(run, round, { isRepeat = false } = {}) {
   const what = `${run.goal === 'plan' ? 'plan' : 'commit'} ${round.target} (round ${round.number} of ${run.maxRounds})`
+  // Another command can have started a newer one while this one waited.
+  if (round.number < run.rounds.length) return `OUTDATED: ${what}. A newer review replaced it.\n\n${AGAIN}`
   const headline = {
     approved: `APPROVED: ${what}`,
     blocked: `BLOCKED: ${what}`,
@@ -204,12 +202,14 @@ function roundText(run, round, { isRepeat = false } = {}) {
   return parts.filter(Boolean).join('\n\n')
 }
 
+const AGAIN = 'Next: run review again on what you have now.'
+
 function nextStep(run, round) {
   if (round.result === 'blocked') {
     const fix = run.goal === 'plan' ? 'change the plan' : 'commit a fix'
     return `Next: for each blocking point, ${fix} or answer it with evidence (--note <file>). Then run review again.`
   }
-  if (round.result === 'outdated') return 'Next: run review again on what you have now.'
+  if (round.result === 'outdated') return AGAIN
   if (round.result === 'no-answer') return 'Next: look at the tab of the reviewer that gave no verdict, or tell the user. Then run review again.'
   // Written now, so it's what was approved even if somebody edited the file.
   if (run.goal === 'plan') return `Next: show the user this approved text word for word: ${keepText(run.id, `plan-${round.number}.md`, round.plan)}`

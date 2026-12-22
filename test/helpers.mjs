@@ -106,6 +106,7 @@ export function fakeOrca(answer = () => 'Fine.') {
     /** 'before' or 'after' the next message arrives. */
     crash: '',
     isTemporary: (error) => error.code === 'runtime_unavailable',
+    isGone: (error) => error.code === 'agent_unknown',
     installedAgents: async () => orca.installed,
     async launchChat({ agent, workspace, prompt, focus }) {
       if (orca.failToLaunch === chats.size + 1) throw new Error(`${agent} can't open`)
@@ -118,6 +119,7 @@ export function fakeOrca(answer = () => 'Fine.') {
       chats.get(id).name = name
     },
     async send(id, text) {
+      if (chats.get(id).isGone) throw gone()
       const { crash } = orca
       orca.crash = ''
       if (crash === 'before') throw new Error('died before sending')
@@ -145,12 +147,15 @@ export function fakeOrca(answer = () => 'Fine.') {
       return request.ended
     },
     async read(id) {
-      const { entries, state, limited } = chats.get(id)
+      const { entries, state, limited, isGone } = chats.get(id)
+      if (isGone) throw gone()
       return { entries: entries.slice(-100), state, limited: limited || entries.length > 100 }
     }
   }
   return orca
 }
+
+const gone = () => Object.assign(new Error('No agent with this ID.'), { code: 'agent_unknown' })
 
 /** An Orca whose first answer to `method` arrives late: `meanwhile` happens before it, and can replace it. */
 export function lateBy(orca, method, meanwhile) {

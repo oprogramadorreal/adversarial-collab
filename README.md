@@ -52,7 +52,9 @@ runs everything except the panel's own tests, and needs no Orca.
 
 ## Install it on another computer
 
-You need Orca, Claude Code, Codex, Git and Node 22 or newer. Clone this repository, then in its folder:
+You need Orca, Claude Code, Codex, Git and Node 22 or newer. With GitHub's command line (`gh`) too, the
+panel links to the pull request, and the reviewers see the same changes it does even when it isn't based
+on the main branch. Clone this repository, then in its folder:
 
 1. `node collab.mjs setup` links the slash command to this folder for both agents, so later changes here
    apply at once.

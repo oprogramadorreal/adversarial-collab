@@ -1,18 +1,34 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import { existsSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import './helpers.mjs'
-import { createRun, listRuns, loadRun, newRunId, runFolder, updateRun } from '../src/store.mjs'
+import { createRun, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
 
-const newRun = (more) => createRun({ id: newRunId('Test'), createdAt: Date.now(), count: 0, ...more })
+const newRun = (more) => createRun({ title: 'Test', createdAt: Date.now(), count: 0, ...more })
 
 test('run names are easy to type', () => {
-  assert.match(newRunId('Add a CSV export to the reports page'), /^add-a-csv-export-to-the-[0-9a-f]{4}$/)
-  assert.match(newRunId('Correção: não é ação'), /^correcao-nao-e-acao-[0-9a-f]{4}$/)
-  assert.match(newRunId('日本語'), /^run-[0-9a-f]{4}$/)
+  const nameFor = (title) => newRun({ title }).id
+  assert.match(nameFor('Add a CSV export to the reports page'), /^add-a-csv-export-to-the-[0-9a-f]{4}$/)
+  assert.match(nameFor('Correção: não é ação'), /^correcao-nao-e-acao-[0-9a-f]{4}$/)
+  assert.match(nameFor('日本語'), /^run-[0-9a-f]{4}$/)
+})
+
+test('a new run never replaces another one', (t) => {
+  const random = ['ab12', 'ab12', 'cd34']
+  t.mock.method(crypto, 'randomBytes', () => Buffer.from(random.shift(), 'hex'))
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  assert.equal(newRun({ title: 'Same', count: 1 }).id, 'same-ab12')
+  assert.equal(newRun({ title: 'Same', count: 2 }).id, 'same-cd34')
+  assert.equal(loadRun('same-ab12').count, 1)
 })
 
 test('changes made at the same time are all kept', async () => {

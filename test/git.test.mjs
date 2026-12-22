@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject, work, write } from './helpers.mjs'
 import { commitToReview, EMPTY_TREE, lookAt } from '../src/git.mjs'
+
+// Node stands in for GitHub's command line: a preloaded script answers for it.
+const stub = write(
+  newFolder(),
+  'gh.cjs',
+  `if (process.argv.some((arg) => arg.includes('baseRefName'))) {
+  const fs = require('fs')
+  fs.writeSync(1, fs.readFileSync('.git/pull-request', 'utf8'))
+  process.exit(0)
+}`
+)
+Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(stub.replaceAll('\\', '/'))}` })
 
 /** What a run remembers from its start. */
 async function begin(workspace, goal = 'pr') {
@@ -18,7 +30,7 @@ describe('the commit to review', { concurrency: 4 }, () => {
     const base = git(folder, 'rev-parse', 'HEAD')
     work(folder, 'one\n')
     const id = work(folder, 'two\n')
-    assert.deepEqual(await commitToReview(run), { id, base, branch: 'feature', changes: {} })
+    assert.deepEqual(await commitToReview(run), { id, base, branch: 'feature', changes: {}, pullRequest: null })
 
     // Main moving on doesn't change what this branch adds.
     git(folder, 'switch', '-q', 'main')
@@ -74,7 +86,7 @@ describe('the commit to review', { concurrency: 4 }, () => {
     git(folder, 'config', 'user.name', 'Test')
     git(folder, 'config', 'user.email', 'test@example.com')
     const id = commit(folder, 'app.js', 'first\n')
-    assert.deepEqual(await commitToReview(run), { id, base: EMPTY_TREE, branch: 'main', changes: {} })
+    assert.deepEqual(await commitToReview(run), { id, base: EMPTY_TREE, branch: 'main', changes: {}, pullRequest: null })
     assert.match(git(folder, 'diff', '--stat', EMPTY_TREE, id), /app\.js/)
   })
 
@@ -114,12 +126,36 @@ describe('the commit to review', { concurrency: 4 }, () => {
     assert.equal((await commitToReview(run)).id, second)
   })
 
+  test('is compared with the base of its open pull request', async () => {
+    const folder = newProject()
+    const url = git(folder, 'remote', 'get-url', 'origin')
+    renameSync(url, `${url}-github`)
+    git(folder, 'remote', 'set-url', 'origin', `${url}-github`)
+    const main = git(folder, 'rev-parse', 'HEAD')
+    git(folder, 'switch', '-qc', 'release')
+    const release = commit(folder, 'release.js', 'x\n')
+    git(folder, 'push', '-qu', 'origin', 'release')
+    const run = await begin(folder)
+    git(folder, 'switch', '-qc', 'feature')
+    const id = work(folder)
+    const found = async (pullRequest) => {
+      writeFileSync(join(folder, '.git', 'pull-request'), JSON.stringify({ url: 'https://github.com/a/b/pull/1', state: 'OPEN', headRefOid: id, baseRefName: 'release', ...pullRequest }))
+      const { base, pullRequest: link } = await commitToReview(run)
+      return [base, link]
+    }
+    assert.deepEqual(await found(), [release, 'https://github.com/a/b/pull/1'])
+    assert.deepEqual(await found({ headRefOid: release }), [release, null], 'the link is only for this commit')
+    assert.deepEqual(await found({ state: 'MERGED' }), [main, null], 'an old one says nothing about this work')
+    writeFileSync(join(folder, '.git', 'pull-request'), '')
+    assert.equal((await commitToReview(run)).base, main)
+  })
+
   test('works without a remote', async () => {
     const folder = newProject({ remote: false })
     const run = await begin(folder, 'branch')
     const base = git(folder, 'rev-parse', 'HEAD')
     const id = work(folder)
-    assert.deepEqual(await commitToReview(run), { id, base, branch: 'feature', changes: {} })
+    assert.deepEqual(await commitToReview(run), { id, base, branch: 'feature', changes: {}, pullRequest: null })
   })
 
   test('renamed, deleted and oddly named files are all noticed', async () => {

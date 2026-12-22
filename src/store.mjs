@@ -21,7 +21,7 @@ export function keepText(id, name, text) {
 export const shortId = () => randomBytes(2).toString('hex')
 
 /** A name an agent can type: the first words of the task and four random characters. */
-export function newRunId(title) {
+function newRunId(title) {
   const words = title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[a-z0-9]+/g) ?? []
   let name = ''
   for (const word of words) {
@@ -32,10 +32,21 @@ export function newRunId(title) {
   return `${name || 'run'}-${shortId()}`
 }
 
-export function createRun(run) {
-  mkdirSync(runFolder(run.id), { recursive: true })
-  save(run)
-  return run
+/** Gives a new run its name and its folder. */
+export function createRun(details) {
+  mkdirSync(runsFolder(), { recursive: true })
+  for (;;) {
+    const run = { ...details, id: newRunId(details.title) }
+    try {
+      mkdirSync(runFolder(run.id))
+    } catch (error) {
+      // Another run already has this name.
+      if (error.code === 'EEXIST') continue
+      throw error
+    }
+    save(run)
+    return run
+  }
 }
 
 export function loadRun(id) {
@@ -115,7 +126,10 @@ function save(run) {
   }
 }
 
-/** A lock is only taken over when its process is gone. */
+/**
+ * A lock is only taken over when its process is gone. Two commands that notice that in the same
+ * instant could both take it. That needs a crash and split-second timing, so it isn't handled.
+ */
 async function takeLock(id) {
   const file = join(runFolder(id), 'lock')
   const mine = JSON.stringify({ pid: process.pid, key: shortId() })

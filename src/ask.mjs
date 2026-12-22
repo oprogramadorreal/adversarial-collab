@@ -1,5 +1,5 @@
 // `ask`: a message from the lead to one or both reviewers, and what they answer.
-import { collect, deliver, isDone, keepAnswers, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
+import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { loadRun, shortId, updateRun } from './store.mjs'
@@ -18,16 +18,14 @@ export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = 
       run.asks.push({ number, message, to: Object.fromEntries(letters.map((letter) => [letter, newItem(number)])) })
       save()
     }
-    const text = ({ mark }) => `Message from the lead (${mark})\n\n${message.trim()}`
-    await deliver(run, find(run).to, text, save, orca)
+    await deliver(run, find(run).to, () => `Message from the lead\n\n${message.trim()}`, save, orca)
     return find(run)
   })
   const isRepeat = Object.values(asked.to).every((item) => item.reply)
 
-  const answers = await collect(loadRun(id), asked.to, { until, orca })
+  const needs = await collect(id, (run) => find(run).to, { until, orca })
   const { run, items } = await updateRun(id, (saved) => {
     const { to: current } = find(saved)
-    keepAnswers(current, answers)
     const items = { ...current }
     // The lead is about to hear that one failed. From then on, the same command asks that one again.
     if (Object.values(items).every(isDone)) {
@@ -35,7 +33,7 @@ export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = 
     }
     return { run: saved, items }
   })
-  if (!Object.values(items).every(isDone)) return stillWorking(run, items, answers)
+  if (!Object.values(items).every(isDone)) return stillWorking(run, items, needs)
 
   const parts = Object.entries(items).flatMap(([letter, { reply, earlier, failed }]) => {
     const who = label(run, letter)

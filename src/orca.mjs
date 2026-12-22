@@ -73,6 +73,9 @@ function parse(text) {
 const TEMPORARY = ['runtime_unavailable', 'runtime_timeout', 'timeout', 'agent_unavailable', 'agent_session_ownership_unknown']
 export const isTemporary = (error) => TEMPORARY.includes(error?.code)
 
+/** The chat no longer exists. One with a closed tab still does. */
+export const isGone = (error) => error?.code === 'agent_unknown'
+
 /** Opens an agent as a chat tab and gives it its first message. */
 export async function launchChat({ agent, workspace, prompt, focus = false }) {
   const args = ['agent', 'launch', `--agent=${agent}`, '--surface=chat', `--worktree=${workspace}`, `--prompt=${prompt}`]

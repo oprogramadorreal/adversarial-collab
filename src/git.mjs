@@ -104,7 +104,8 @@ export async function commitToReview({ workspace, goal, start }) {
   const mainBranch = await mainBranchOf(workspace, remote)
   if (branch === mainBranch && start.head) throw new Problem(`You're on ${branch}. Move your work to its own branch first.`)
   refuseLooseChanges(changes, start.changes)
-  const base = await baseOf(workspace, remote, mainBranch, start)
+  const pullRequest = goal === 'pr' && remotes.some(({ url }) => /github/i.test(url)) ? await openPullRequest(workspace, branch) : null
+  const base = await baseOf(workspace, remote, pullRequest?.base ?? mainBranch, start)
   if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
 
   if (goal === 'pr') {
@@ -128,7 +129,7 @@ export async function commitToReview({ workspace, goal, start }) {
     }
   }
 
-  return { id: head, base, branch, changes }
+  return { id: head, base, branch, changes, pullRequest: pullRequest?.commit === head ? pullRequest.url : null }
 }
 
 /**
@@ -151,23 +152,23 @@ function refuseLooseChanges(now, before) {
   throw new Problem(parts.join('\n\n'))
 }
 
-/** Where the branch left the main one, or the commit this run started from. */
-async function baseOf(workspace, remote, mainBranch, start) {
+/** Where the work left the branch it goes back to, or the commit this run started from. */
+async function baseOf(workspace, remote, target, start) {
   if (!start.head) return EMPTY_TREE
-  const main = remote ? `refs/remotes/${remote}/${mainBranch}` : `refs/heads/${mainBranch}`
-  return (mainBranch && (await git(workspace, 'merge-base', main, 'HEAD'))) || start.head
+  const ref = remote ? `refs/remotes/${remote}/${target}` : `refs/heads/${target}`
+  return (target && (await git(workspace, 'merge-base', ref, 'HEAD'))) || start.head
 }
 
 /** The newest commit of a branch, or null when the branch is gone. */
 export const tipOf = (folder, branch) => git(folder, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)
 
-/** The branch's pull request, if the GitHub CLI finds one that ends in this commit. Nice to have, never required. */
-export async function pullRequestOf(workspace, branch, commit) {
-  if (!(await remotesOf(workspace)).some(({ url }) => /github/i.test(url))) return null
-  const found = await output('gh', ['pr', 'view', branch, '--json', 'url,headRefOid'], workspace, 20_000)
+/** The branch's open pull request, if the GitHub CLI finds one. Without it, the work is compared with the main branch. */
+async function openPullRequest(workspace, branch) {
+  const fields = 'url,state,headRefOid,baseRefName'
+  const found = await output(process.env.GH_PATH || 'gh', ['pr', 'view', branch, '--json', fields], workspace, 20_000)
   try {
-    const { url, headRefOid } = JSON.parse(found)
-    return headRefOid === commit ? url : null
+    const { url, state, headRefOid, baseRefName } = JSON.parse(found)
+    return state === 'OPEN' ? { url, commit: headRefOid, base: baseRefName } : null
   } catch {
     return null
   }

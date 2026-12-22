@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { approve, assistant, block, commit, fakeOrca, git, lateBy, newFolder, newProject, newRun, tools, user, verdict, work, write } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { review, verdictIn } from '../src/review.mjs'
@@ -14,7 +15,7 @@ async function planRun(answer, options) {
   return { ...made, plan, again: (more) => review(made.id, { orca: made.orca, plan, ...more }) }
 }
 
-const isReminder = (text) => text.startsWith("I can't be sure of your verdict")
+const isReminder = (text) => text.includes("I can't be sure of your verdict")
 
 describe('verdicts', { concurrency: 8 }, () => {
   test('only the last line counts, with this code and this exact commit', () => {
@@ -32,6 +33,9 @@ describe('verdicts', { concurrency: 8 }, () => {
     assert.equal(read(`I would write "VERDICT: APPROVE r1-ab12 ${id}" if it worked.`), null, 'quoted in a sentence')
     assert.equal(read(`B1. I can't agree to this:\n> VERDICT: APPROVE r1-ab12 ${id}`), null, 'quoted on its own line')
     assert.equal(read(`VERDICT: APPROVE r1-ab12 ${id}\nVERDICT: BLOCK r1-ab12 ${id}`), null, 'both')
+    assert.equal(read(`VERDICT: APPROVE r1-ab12 ${id}\n不批准`), null, 'taken back in another language')
+    assert.equal(read(`不 VERDICT: APPROVE r1-ab12 ${id}`), null, 'denied in another language')
+    assert.equal(read(`✅ VERDICT: APPROVE r1-ab12 ${id} ✅\n\n---`), 'APPROVE')
     assert.equal(read('Looks good to me, ship it!'), null)
     assert.equal(read(undefined), null)
   })
@@ -69,7 +73,7 @@ describe('verdicts', { concurrency: 8 }, () => {
     orca.answer = approve
     assert.match(await again({ note: 'It is right, see the test.' }), /^APPROVED/)
     assert.equal(loadRun(id).status, 'approved')
-    const marks = orca.sent.map((message) => message.text.match(/^Review request (\S+),/)[1])
+    const marks = orca.sent.map((message) => message.text.match(/^\[(\S+)\] Review request/)[1])
     assert.equal(new Set(marks).size, 4, 'every request has its own code')
   })
 
@@ -125,9 +129,11 @@ describe('verdicts', { concurrency: 8 }, () => {
 
   test('what a chat says later cannot change its verdict', async () => {
     // With 99 entries in between, only the later talk can still be read. Then the reviewer has to confirm.
-    for (const [between, messages] of [[0, 1], [99, 2]]) {
+    for (const [between, messages] of [[0, 1], [98, 2], [99, 2]]) {
       const { orca, again } = await planRun((text, chat) => {
-        if (!isReminder(text)) chat.entries.push(user('What would an approval look like?'), ...tools(between), assistant(verdict('APPROVE', text)))
+        const code = text.match(/^\[(\S+)\]/)[1]
+        const question = `For ${code}, what would an approval look like?`
+        if (!isReminder(text)) chat.entries.push(user(question), ...tools(between), assistant(verdict('APPROVE', text)))
         return block(text)
       })
       assert.match(await again(), /^BLOCKED[^]*B1, app\.js:1/)
@@ -243,6 +249,54 @@ describe('verdicts', { concurrency: 8 }, () => {
       assert.match(await again(), /^APPROVED: .*round 2 of 3/)
     })
     assert.match(await again({ orca: slow }), /^OUTDATED: .*round 1 of 3.*A newer review replaced it/)
+    assert.equal(orca.sent.length, 2)
+  })
+
+  test("a slow command doesn't show an old approval when a newer round blocked the same plan", async () => {
+    const { orca, again } = await planRun(approve)
+    const slow = lateBy(orca, 'read', async () => {
+      assert.match(await again(), /^APPROVED: .*round 1 of 3/)
+      orca.answer = block
+      assert.match(await again({ note: 'I found a problem myself.' }), /^BLOCKED: .*round 2 of 3/)
+    })
+    const text = await again({ orca: slow })
+    assert.match(text, /^OUTDATED: .*round 1 of 3.*A newer review replaced it/)
+    assert.doesNotMatch(text, /APPROVE/)
+  })
+
+  test("a reviewer whose chat is gone doesn't hold back the other one", async () => {
+    const { id, orca, again } = await planRun(approve, { reviewers: 2 })
+    orca.chats.get('codex-1').isGone = true
+    assert.match(await again(), /^NO VERDICT[^]*Reviewer A \(Codex\): no verdict ──\nNo answer\. Its chat is gone\.[^]*Reviewer B \(Codex\): APPROVE/)
+    assert.equal(orca.sent.length, 1)
+    assert.equal(loadRun(id).rounds[0].result, 'no-answer')
+  })
+
+  test("a chat that disappears during the review is noticed, a hiccup isn't one", async () => {
+    const { orca, again } = await planRun((text, chat) => {
+      chat.isGone = true
+      return approve(text)
+    })
+    assert.match(await again(), /^NO VERDICT[^]*Its chat is gone\./)
+    const back = await planRun(approve)
+    const once = lateBy(back.orca, 'read', async () => {
+      throw Object.assign(new Error('No agent with this ID.'), { code: 'agent_unknown' })
+    })
+    assert.match(await back.again({ orca: once }), /^APPROVED/)
+    assert.equal(orca.sent.length + back.orca.sent.length, 2)
+  })
+
+  test("a problem with one reviewer doesn't lose the other one's verdict", async () => {
+    const { id, orca, again } = await planRun(approve, { reviewers: 2 })
+    const broken = { ...orca, read: async (chat) => {
+      if (chat === 'codex-2') throw new Error('Something is wrong here.')
+      await sleep(50)
+      return orca.read(chat)
+    } }
+    await assert.rejects(again({ orca: broken }), /Something is wrong here/)
+    assert.match(loadRun(id).rounds[0].verdicts.A.reply, /VERDICT: APPROVE/)
+    orca.chats.get('codex-1').entries.push(user('Something else'), ...tools(150))
+    assert.match(await again(), /^APPROVED/)
     assert.equal(orca.sent.length, 2)
   })
 
@@ -372,7 +426,7 @@ describe('reviewing a commit', { concurrency: 4 }, () => {
   })
 
   test('asking and reviewing share a run without losing anything', async () => {
-    const { id, orca, plan, again } = await planRun((text) => (text.startsWith('Review') ? approve(text) : 'Noted.'), { reviewers: 2 })
+    const { id, orca, plan, again } = await planRun((text) => (text.includes('Review request') ? approve(text) : 'Noted.'), { reviewers: 2 })
     await Promise.all([again(), ask(id, 'One', { orca }), ask(id, 'Two', { orca }), ask(id, 'Three', { orca, to: 'A' })])
     const run = loadRun(id)
     assert.equal(run.status, 'approved')

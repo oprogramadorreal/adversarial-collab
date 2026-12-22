@@ -91,8 +91,11 @@ test('problems are put in words', async () => {
   process.env.ORCA_CLI_COMMAND = process.execPath
 })
 
-test('an outage is temporary, a refusal is not', () => {
-  assert.ok(orca.isTemporary(new orca.OrcaError('runtime_unavailable', '')))
-  assert.ok(!orca.isTemporary(new orca.OrcaError('agent_unknown', '')))
-  assert.ok(!orca.isTemporary(new Error('x')))
+test('an outage is temporary, and a chat that no longer exists is gone', () => {
+  const kindOf = (error) => [orca.isTemporary(error) && 'temporary', orca.isGone(error) && 'gone'].filter(Boolean).join()
+  assert.equal(kindOf(new orca.OrcaError('runtime_unavailable', '')), 'temporary')
+  assert.equal(kindOf(new orca.OrcaError('agent_unknown', '')), 'gone')
+  // The message may have arrived. Only the chat can tell.
+  assert.equal(kindOf(new orca.OrcaError('operation_unknown', '')), '')
+  assert.equal(kindOf(new Error('x')), '')
 })

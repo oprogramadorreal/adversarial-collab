@@ -2,7 +2,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { keepText } from './store.mjs'
+import { keepText, loadRun, updateRun } from './store.mjs'
 import { fitsInACommand } from './text.mjs'
 
 /** Agents' shells stop a command after about 10 minutes, so one command waits a bit less. */
@@ -22,46 +22,63 @@ export async function deliver(run, items, textFor, save, orca) {
     if (item.requestId || item.arrived || isDone(item)) continue
     const { sessionId, name } = reviewerOf(run, letter)
     if (!sessionId) throw new Problem(`${name} isn't open. ${run.problem ?? 'Try again in a moment.'}`)
-    // A date without a request: the last command died while sending. The chat knows if it got there,
-    // unless it has gone on for too long since.
-    const { asked } = item.sentAt ? await turnOf(sessionId, item, orca) : { asked: false }
-    if (asked) {
-      item.arrived = true
-    } else if (asked === undefined) {
-      item.failed = "I can't tell if it got the message: the last command stopped while sending it."
-    } else {
-      item.sentAt = Date.now()
-      save()
-      item.requestId = await orca.send(sessionId, asMessage(run.id, item.mark, textFor(item)))
+    try {
+      // A date without a request: the last command died while sending. The chat knows if it got there,
+      // unless it has gone on for too long since.
+      const { asked } = item.sentAt ? await turnOf(sessionId, item, orca) : { asked: false }
+      if (asked) {
+        item.arrived = true
+      } else if (asked === undefined) {
+        item.failed = "I can't tell if it got the message: the last command stopped while sending it."
+      } else {
+        item.sentAt = Date.now()
+        save()
+        item.requestId = await orca.send(sessionId, asMessage(run.id, item.mark, textFor(item)))
+      }
+    } catch (error) {
+      // The other reviewer can still get its message.
+      if (!orca.isGone(error)) throw error
+      item.failed = LOST.session_gone
     }
     save()
   }
 }
 
+/** Every message starts with its mark. That's how it's found again in the chat. */
+const headingOf = (mark) => `[${mark}]`
+
 function asMessage(id, mark, text) {
-  if (fitsInACommand(text)) return text
-  const file = keepText(id, `message-${mark}.md`, text)
-  return `${text.split('\n', 1)[0]}\n\nThe whole message is long, so it's in a file. Read all of it, then answer here:\n${file}`
+  const message = `${headingOf(mark)} ${text}`
+  if (fitsInACommand(message)) return message
+  const file = keepText(id, `message-${mark}.md`, message)
+  return `${message.split('\n', 1)[0]}\n\nThe whole message is long, so it's in a file. Read all of it, then answer here:\n${file}`
 }
 
 /**
- * Waits for every answer at once, until `until`. Each one is { reply }, { failed } or { waiting }, with
- * the mark of the message it's for. `isAnswer` recognizes the answer in a turn that says more than that.
+ * Waits for every answer at once, until `until`, and saves each one as soon as it's known. `itemsOf`
+ * finds the messages in a run, and `isAnswer` recognizes the answer in a turn that says more than that.
+ * Returns what each reviewer that isn't done needs from the user, if anything.
  */
-export async function collect(run, items, options) {
-  const answers = Object.entries(items).map(async ([letter, item]) => {
-    const answer = isDone(item) ? item : await answerTo(reviewerOf(run, letter).sessionId, item, options)
-    return [letter, { ...answer, mark: item.mark }]
+export async function collect(id, itemsOf, { until, orca, isAnswer }) {
+  const run = loadRun(id)
+  const needs = {}
+  const waits = Object.entries(itemsOf(run)).map(async ([letter, item]) => {
+    if (isDone(item)) return
+    const { waiting, needsUser, ...answer } = await answerTo(reviewerOf(run, letter).sessionId, item, { until, orca, isAnswer })
+    if (waiting) {
+      needs[letter] = needsUser
+      return
+    }
+    await updateRun(id, (saved) => {
+      const current = itemsOf(saved)[letter]
+      // Unless another command has got further meanwhile.
+      if (current.mark === item.mark && !isDone(current)) Object.assign(current, answer)
+    })
   })
-  return Object.fromEntries(await Promise.all(answers))
-}
-
-/** Puts each answer next to its message, unless another command has got further meanwhile. */
-export function keepAnswers(items, answers) {
-  for (const [letter, { mark, waiting, needsUser, ...answer }] of Object.entries(answers)) {
-    const item = items[letter]
-    if (!waiting && item.mark === mark && !isDone(item)) Object.assign(item, answer)
-  }
+  // A problem with one of them doesn't lose the other one's answer.
+  const problem = (await Promise.allSettled(waits)).find(({ status }) => status === 'rejected')
+  if (problem) throw problem.reason
+  return needs
 }
 
 async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }) {
@@ -71,6 +88,7 @@ async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }
   let sawItRunning = false
   let quietChecks = 0
   let emptyChecks = 0
+  let goneChecks = 0
   do {
     try {
       const turn = item.requestId ? await turnOfRequest(item.requestId, end, orca) : {}
@@ -96,7 +114,10 @@ async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }
         if (isOver && ++emptyChecks >= 3) return { failed: `Its turn ended without a reply${turn.cut ? ` (${turn.cut})` : ''}.` }
       }
     } catch (error) {
-      if (!orca.isTemporary(error)) throw error
+      // Orca can also say this about a chat that's fine, when it can't open its own records.
+      if (orca.isGone(error)) {
+        if (++goneChecks >= 3) return { failed: LOST.session_gone }
+      } else if (!orca.isTemporary(error)) throw error
       // Anything can have happened in the meantime.
       sawItRunning = false
     }
@@ -136,7 +157,7 @@ async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const { entries, state, limited } = await orca.read(sessionId)
   const isReply = (entry) => entry.role === 'assistant' && Boolean(entry.text?.trim())
   const repliesIn = (some) => some.filter(isReply).map((entry) => entry.text.trim())
-  const at = entries.findIndex((entry) => entry.role === 'user' && entry.text?.includes(item.mark))
+  const at = entries.findIndex((entry) => entry.role === 'user' && entry.text?.trimStart().startsWith(headingOf(item.mark)))
   // A long turn pushes its own question off the page, and then the page starts inside that turn.
   // But if this is the whole chat, the message never got here.
   if (at < 0 && !limited) return { asked: false, state }
@@ -165,9 +186,9 @@ export function label(run, letter) {
 
 export const noAnswer = (failed) => ['No answer.', failed, 'Silence is not agreement.'].filter(Boolean).join(' ')
 
-export function stillWorking(run, items, answers) {
+export function stillWorking(run, items, needs) {
   const lines = Object.entries(items).map(([letter, item]) => {
-    const { needsUser } = answers[letter]
+    const needsUser = needs[letter]
     if (isDone(item)) return `- ${label(run, letter)} is done. You'll get its answer with the rest.`
     if (needsUser === 'permission') return `- ${label(run, letter)} is waiting for the user to approve something in its tab. Tell them.`
     if (needsUser) return `- ${label(run, letter)} is waiting for the user to answer a question in its tab. Tell them.`
