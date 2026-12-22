@@ -149,6 +149,9 @@ async function baseOf(workspace, remote, mainBranch, start) {
   return (mainBranch && (await git(workspace, 'merge-base', main, 'HEAD'))) || start.head
 }
 
+/** The newest commit of a branch, or null when the branch is gone. */
+export const tipOf = (folder, branch) => git(folder, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)
+
 /** The pull request of a branch when the GitHub CLI knows one. Nice to have, never required. */
 export async function pullRequestOf(workspace, branch) {
   if (!(await remotesOf(workspace)).some(({ url }) => /github/i.test(url))) return null

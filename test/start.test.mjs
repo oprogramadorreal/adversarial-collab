@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import { fakeOrca, newFolder, newProject, write } from './helpers.mjs'
-import { startRun } from '../src/start.mjs'
+import { previewPrompts, startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
 
 const request = (more) => ({ task: 'Add a CSV export', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder(), ...more })
@@ -11,11 +11,11 @@ describe('starting a run', { concurrency: 4 }, () => {
   test('the reviewer is the other agent, opens first, and only the lead takes the focus', async () => {
     for (const [lead, reviewer] of [['claude', 'codex'], ['codex', 'claude']]) {
       const orca = fakeOrca()
-      const steps = []
-      const { id } = await startRun(request({ lead }), { orca, onStep: (step) => steps.push(step) })
+      const created = []
+      const { id } = await startRun(request({ lead }), { orca, onCreated: (run) => created.push([run.id, run.status, orca.launched.length]) })
+      assert.deepEqual(created, [[id, 'starting', 0]])
       assert.deepEqual(orca.launched.map(({ agent, focus }) => [agent, focus]), [[reviewer, false], [lead, true]])
       assert.deepEqual([...orca.chats.values()].map((chat) => chat.name), ['Reviewer: Add a CSV export', 'Lead: Add a CSV export'])
-      assert.equal(steps.length, 2)
       const run = loadRun(id)
       assert.equal(run.status, 'running')
       assert.equal(run.lead.sessionId, orca.launched[1].id)
@@ -69,6 +69,16 @@ describe('starting a run', { concurrency: 4 }, () => {
     assert.equal(goal, 'pr')
     assert.match(orca.launched[1].prompt, /already had uncommitted changes in these files: notes\.txt\. .*Never stash or discard/)
     assert.deepEqual(Object.keys(loadRun(id).start.changes), ['notes.txt'])
+  })
+
+  test('the preview is what the agents get, apart from the request and the run name', async () => {
+    const orca = fakeOrca()
+    const choices = request({ reviewers: 2, goal: 'pr', workspace: newProject() })
+    const { id } = await startRun(choices, { orca })
+    const sent = orca.launched.map(({ prompt }) => prompt.replaceAll(id, 'RUN-NAME').replace(choices.task, '(what you type above)'))
+    const [lead, ...reviewers] = await previewPrompts({ ...choices, task: undefined })
+    assert.deepEqual([...reviewers, lead].map(({ text }) => text), sent)
+    assert.deepEqual([lead, ...reviewers].map(({ name }) => name), ['Lead', 'Reviewer A', 'Reviewer B'])
   })
 
   test('mistakes are explained before anything opens', async () => {

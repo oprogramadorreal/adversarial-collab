@@ -8,7 +8,8 @@ import { Problem } from './problem.mjs'
 
 const home = () => process.env.ADVERSARIAL_COLLAB_HOME || join(homedir(), '.adversarial-collab')
 
-export const runFolder = (id) => join(home(), 'runs', id)
+export const runsFolder = () => join(home(), 'runs')
+export const runFolder = (id) => join(runsFolder(), id)
 
 /** Keeps a text next to the run. The path it returns works in every shell. */
 export function keepText(id, name, text) {
@@ -55,7 +56,7 @@ export function loadRun(id) {
 export function listRuns() {
   let ids = []
   try {
-    ids = readdirSync(join(home(), 'runs'))
+    ids = readdirSync(runsFolder())
   } catch {
     return []
   }

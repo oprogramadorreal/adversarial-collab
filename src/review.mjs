@@ -104,6 +104,7 @@ function newRound(run, target, note) {
     number,
     note,
     target: target.id,
+    ...(target.branch && { branch: target.branch }),
     startedAt: Date.now(),
     result: null,
     // The reviewers judge this copy, and this copy is what the user gets.
