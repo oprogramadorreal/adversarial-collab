@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { approve, block, commit, fakeGitHub, fakeOrca, folderWith, git, newProject, newRun, projectOnGitHub, work, write } from './helpers.mjs'
+import { pushCommand } from '../src/git.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun } from '../src/store.mjs'
 
@@ -27,13 +28,13 @@ describe('without an open pull request', { concurrency: 4 }, () => {
   test('commits that are pushed to main are reviewed there, and nobody is told to open a pull request', async () => {
     const folder = newProject()
     const { id, orca, start, check } = await begin(folder)
-    assert.deepEqual([start.head, start.branch], [headOf(folder), 'main'])
+    assert.deepEqual([start.head, start.branch, start.remote, start.isNew], [headOf(folder), 'main', 'origin', undefined])
     // Somebody's fork can have a pull request from a branch called main.
     write(folder, '.git/github', JSON.stringify({ pullRequests: [{ url: 'https://github.com/a/b/pull/9', headRefName: 'main', headRefOid: start.head, headRepository: { name: 'b' }, headRepositoryOwner: { login: 'somebody' } }], compared: { [`repos/${repoAt(folder)}`]: repoAt(folder) } }))
 
     await assert.rejects(check(), /main has no new commits since this task started/)
     const first = add(folder)
-    await assert.rejects(check(), /isn't on origin yet\. Push it first: git push -u origin main$/)
+    await assert.rejects(check(), /isn't on origin yet\. Push it first: git push origin refs\/heads\/main:refs\/heads\/main$/)
     git(folder, 'push', '-q', 'origin', 'main')
     const text = await check()
     assert.match(text, new RegExp(`^APPROVED: commit ${first} [^]*Next: tell the user that the work is on main\\. Don't open a PR\\.$`))
@@ -115,12 +116,13 @@ describe('without an open pull request', { concurrency: 4 }, () => {
     // This is how Orca makes the branch of a new workspace.
     git(folder, 'switch', '-qc', 'feature', 'origin/main')
     const { start, check } = await begin(folder)
-    assert.equal(start.remote, null)
+    assert.deepEqual([start.remote, start.isNew], ['origin', true])
     add(folder)
+    const isMissing = /isn't on origin yet\. Push it first: git push -u origin refs\/heads\/feature:refs\/heads\/feature$/
     git(folder, 'push', '-q', 'origin', 'feature:main')
-    await assert.rejects(check(), /isn't on origin yet\. Push it first: git push -u origin feature$/)
+    await assert.rejects(check(), isMissing)
     git(folder, 'push', '-qu', 'origin', 'feature:another-name')
-    await assert.rejects(check(), /isn't on origin yet\. Push it first: git push -u origin feature$/)
+    await assert.rejects(check(), isMissing)
     // Without write access to origin, it goes to a fork.
     git(folder, 'clone', '-q', '--bare', '.', `${folder}-fork`)
     git(folder, 'remote', 'add', 'fork', `${folder}-fork`)
@@ -143,7 +145,7 @@ describe('where the branch goes', { concurrency: 4 }, () => {
     assert.equal(start.remote, 'fork')
     add(folder)
     git(folder, 'push', '-qu', 'origin', 'feature')
-    await assert.rejects(check(), /isn't on fork yet\. Push it first: git push -u fork feature$/)
+    await assert.rejects(check(), /isn't on fork yet\. Push it first: git push fork refs\/heads\/feature:refs\/heads\/feature$/)
     assert.equal(orca.sent.length, 0)
     git(folder, 'push', '-q', 'fork', 'feature')
     assert.match(await check(), /^APPROVED/)
@@ -152,6 +154,77 @@ describe('where the branch goes', { concurrency: 4 }, () => {
     await assert.rejects(starts(folder), /It isn't clear where to push feature, because there's fork\/feature and origin\/feature\. Choose the one to follow, like this: git branch -u fork\/feature\. Then start again/)
     git(folder, 'branch', '-qu', 'fork/feature')
     assert.equal(await starts(folder), 'fork')
+  })
+
+  /** Adds a fork, and does exactly what the lead was told to do to push. */
+  function withFork() {
+    const folder = newProject()
+    git(folder, 'branch', '-qu', 'origin/main')
+    const fork = `${folder}-fork`.replaceAll('\\', '/')
+    git(folder, 'clone', '-q', '--bare', '.', fork)
+    git(folder, 'remote', 'add', 'fork', fork)
+    const at = (remote, branch) => git(folder, 'ls-remote', remote, `refs/heads/${branch}`).split('\t')[0]
+    const pushAsTold = (orca) => git(folder, ...orca.launched[1].prompt.match(/goes to the right place: `git (push [^`]+)`/)[1].split(' '))
+    return { folder, fork, at, pushAsTold }
+  }
+
+  test("Git's own settings for where to push count, and the lead knows the place before it pushes", async () => {
+    for (const setting of ['branch.main.pushRemote', 'remote.pushDefault']) {
+      const { folder, at, pushAsTold } = withFork()
+      git(folder, 'config', setting, 'fork')
+      onGitHub(folder, [])
+      const { id, orca, start, check } = await begin(folder)
+      assert.equal(start.remote, 'fork')
+      const head = add(folder)
+      await assert.rejects(check(), /isn't on fork yet\. Push it first: git push fork refs\/heads\/main:refs\/heads\/main$/)
+      pushAsTold(orca)
+      assert.deepEqual([at('fork', 'main'), at('origin', 'main')], [head, start.head], setting)
+      assert.equal(git(folder, 'rev-parse', '--abbrev-ref', '@{u}'), 'origin/main', 'it still reads from there')
+      onGitHub(folder, [{ headRefName: 'main', repo: repoAt(folder, 'fork'), headRefOid: head }])
+      assert.match(await check(), /^APPROVED/)
+      assert.deepEqual(loadRun(id).pullRequests, { '': LINK })
+    }
+    const { folder } = withFork()
+    git(folder, 'config', 'remote.pushDefault', 'gone')
+    await assert.rejects(begin(folder), /Git's pushRemote or pushDefault setting says gone, and there's no remote with that name/)
+  })
+
+  test('a remote can be pushed to another address than it is read from, and to several', async () => {
+    const { folder, fork, at, pushAsTold } = withFork()
+    git(folder, 'remote', 'set-url', '--push', 'origin', fork)
+    const { id, orca, start, check } = await begin(folder)
+    const head = add(folder)
+    await assert.rejects(check(), /isn't on origin yet/)
+    pushAsTold(orca)
+    assert.deepEqual([at('fork', 'main'), at('origin', 'main')], [head, start.head])
+    onGitHub(folder, [{ headRefName: 'main', repo: repoAt(folder, 'fork'), headRefOid: head }])
+    assert.match(await check(), /^APPROVED/)
+    assert.deepEqual(loadRun(id).pullRequests, { '': LINK })
+
+    git(folder, 'remote', 'set-url', '--push', '--add', 'origin', git(folder, 'remote', 'get-url', 'origin'))
+    const next = add(folder)
+    git(folder, 'push', '-q', 'fork', 'main')
+    await assert.rejects(check(), /isn't on origin yet/, 'only one of them has it')
+    pushAsTold(orca)
+    assert.equal(at('origin', 'main'), next)
+    onGitHub(folder, [{ headRefName: 'main', repo: repoAt(folder, 'fork'), headRefOid: next }])
+    assert.match(await check(), /^APPROVED/)
+  })
+
+  test('no setting can send the push to another branch', async () => {
+    const { folder, at, pushAsTold } = withFork()
+    git(folder, 'config', 'remote.origin.push', 'refs/heads/main:refs/heads/release')
+    git(folder, 'config', 'push.default', 'upstream')
+    const { orca, check } = await begin(folder)
+    const head = add(folder)
+    pushAsTold(orca)
+    assert.deepEqual([at('origin', 'main'), at('origin', 'release')], [head, ''])
+    assert.match(await check(), /^APPROVED/)
+  })
+
+  test('a name that a shell would run is only a name', () => {
+    assert.equal(pushCommand({ remote: 'origin', branch: 'fix/a_b-1.0' }), 'git push origin refs/heads/fix/a_b-1.0:refs/heads/fix/a_b-1.0')
+    assert.equal(pushCommand({ remote: 'origin', branch: '$(id);x' }), "git push origin 'refs/heads/$(id);x:refs/heads/$(id);x'")
   })
 
   test('when it follows a branch with another name, the user has to say what that is, before any chat opens', async () => {
@@ -173,7 +246,7 @@ describe('where the branch goes', { concurrency: 4 }, () => {
 })
 
 /** The repository of a remote, as GitHub writes it. */
-const repoAt = (folder) => git(folder, 'remote', 'get-url', 'origin').split('/').slice(-2).join('/')
+const repoAt = (folder, remote = 'origin') => git(folder, 'remote', 'get-url', remote).split('/').slice(-2).join('/')
 /** Sets what GitHub has: pull requests from a branch called feature, and the names that it knows for repositories. */
 function onGitHub(folder, pullRequests, names = {}) {
   const described = pullRequests.map(({ repo, ...more }) => {
@@ -285,8 +358,11 @@ describe('in a folder with several repositories', { concurrency: 4 }, () => {
     const site = newProject()
     git(site, 'switch', '-qc', 'redesign')
     git(site, 'push', '-qu', 'origin', 'redesign:me/redesign')
-    const folder = folderWith({ api: newProject({ remote: false }), site })
+    const docs = newProject()
+    git(docs, 'remote', 'rename', 'origin', 'mirror')
+    const folder = folderWith({ api: newProject({ remote: false }), site, docs })
     const { orca, check } = await begin(folder)
+    assert.match(orca.launched[1].prompt, /`git push origin refs\/heads\/<branch>:refs\/heads\/<branch>`\. In these, use another remote instead of origin: docs \(mirror\)\. Only commit/)
     assert.match(orca.launched[1].prompt, /Leave the other repositories alone\. Also site: it isn't clear where to push the branch there, so if the task needs it, stop and tell me\. One review/)
     addAndPush(join(folder, 'site'))
     await assert.rejects(check('site'), /^Problem: In site: It isn't clear where to push redesign, because it follows origin\/me\/redesign\. .*Then start again\. Tell the user\.$/)

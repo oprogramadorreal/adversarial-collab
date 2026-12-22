@@ -1,7 +1,7 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
-import { lookAt, lookInside, remoteFor, remotesOf } from './git.mjs'
+import { lookAt, lookInside, pushCommand, remoteFor, remotesOf } from './git.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
@@ -55,7 +55,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     status: 'starting',
     workspace,
     goal,
-    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, changes: project?.changes ?? {} },
+    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, changes: project?.changes ?? {} },
     lead: { agent: lead, sessionId: leadChat, ...leadSetup },
     reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, agent: reviewerAgent, sessionId: null, ...reviewerSetups[index] })),
     maxRounds: MAX_ROUNDS,
@@ -116,7 +116,7 @@ async function settle({ lead, goal, workspace, ...request }) {
   const repos = goal === 'plan' || project ? null : await lookInside(workspace, goal === 'current-branch')
   if (goal === 'current-branch' && project) {
     if (!project.branch) throw new Problem("This project isn't on a branch right now, so there's none to stay on. Switch to one first, or finish with a pull request.")
-    project.remote = await remoteFor(workspace, project)
+    Object.assign(project, await remoteFor(workspace, project))
   }
   return {
     lead,
@@ -141,9 +141,9 @@ const RULES = {
     work: "You make every change: code, tests and commits. Reviewers don't touch the repo.",
     inside:
       "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote. Leave the others alone. One review covers all of them together: give `review` the folder of each one you changed, in the same command.",
-    here: "You make every change: code, tests and commits. Reviewers don't touch the repo. I want this work on the branch we're on, {{branch}}. Don't create another branch or switch to one. Commit and push as you go, or only commit if the repo has no remote. If the branch has an open PR, keep it up to date. If it has none, don't open one.",
+    here: "You make every change: code, tests and commits. Reviewers don't touch the repo. I want this work on the branch we're on, {{branch}}. Don't create another branch or switch to one. {{#if push}}Commit as you go, and push with exactly this, so that it goes to the right place: `{{push}}`. If the branch has an open PR, keep it up to date. If it has none, don't open one.{{else}}Commit as you go. This repo has no remote, so there's nothing to push and no PR.{{/if}}",
     hereInside:
-      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, I want the work on the branch it's on now. Don't create another branch or switch to one, and if it isn't on a branch, ask me first. Commit and push as you go, or only commit if it has no remote. If the branch has an open PR, keep it up to date. If it has none, don't open one. Leave the other repositories alone.{{#if unclear}} Also {{unclear}}: it isn't clear where to push the branch there, so if the task needs it, stop and tell me.{{/if}} One review covers all of them together: give `review` the folder of each one you changed, in the same command."
+      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, I want the work on the branch it's on now. Don't create another branch or switch to one, and if it isn't on a branch, ask me first. Commit as you go, and push with exactly this, so that it goes to the right place: `git push origin refs/heads/<branch>:refs/heads/<branch>`.{{#if others}} In these, use another remote instead of origin: {{others}}.{{/if}} Only commit if it has no remote. If the branch has an open PR, keep it up to date. If it has none, don't open one. Leave the other repositories alone.{{#if unclear}} Also {{unclear}}: it isn't clear where to push the branch there, so if the task needs it, stop and tell me.{{/if}} One review covers all of them together: give `review` the folder of each one you changed, in the same command."
   },
   reviewer: {
     plan: "This is planning only. Don't change anything in the project.",
@@ -193,8 +193,12 @@ function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, 
 function rulesFor(role, { goal, project, repos }) {
   if (goal === 'plan') return RULES[role].plan
   if (goal !== 'current-branch' || !(project || repos)) return RULES[role][repos ? 'inside' : 'work']
-  if (!repos) return fill(RULES[role].here, { branch: project.branch })
-  return fill(RULES[role].hereInside, { unclear: shortList(Object.keys(repos).filter((repo) => repos[repo]?.unclear)) })
+  if (!repos) return fill(RULES[role].here, { branch: project.branch, push: project.remote && pushCommand(project) })
+  const each = Object.entries(repos).filter(([, project]) => project)
+  return fill(RULES[role].hereInside, {
+    others: shortList(each.filter(([, { remote }]) => remote && remote !== 'origin').map(([repo, { remote }]) => `${repo} (${remote})`)),
+    unclear: shortList(each.filter(([, { unclear }]) => unclear).map(([repo]) => repo))
+  })
 }
 
 /** Fills in a role's text for each agent that has it, as [{ name, text }]. `other` replaces some of the values. */
@@ -214,7 +218,7 @@ function fillFor(role, text, details, other = {}) {
   }))
 }
 
-const clean = { branch: 'a-branch-with-quite-a-long-name', changes: {} }
+const clean = { branch: 'a-branch-with-quite-a-long-name', remote: 'origin', changes: {} }
 const changed = { ...clean, changes: { 'notes.txt': '' } }
 const inside = { 'my-app': changed }
 /** The kinds of task that a text is tried with, as [goal, project, repos]. */

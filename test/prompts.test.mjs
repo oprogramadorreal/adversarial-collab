@@ -71,7 +71,9 @@ test('work on this branch gives clean prompts that never ask for a new branch or
       }
       assert.equal(made.lead.match(/^[1-6]\. /gm).join(''), '1. 2. 3. 4. 5. 6. ', `${name}: every step once`)
       const stays = place !== 'folder'
-      assert.equal(/If the branch has an open PR, keep it up to date\. If it has none, don't open one\./.test(made.lead), stays, name)
+      assert.equal(/If the branch has an open PR, keep it up to date\. If it has none, don't open one\./.test(made.lead), ['remote', 'several'].includes(place), name)
+      assert.equal(/`git push -u origin refs\/heads\/my-branch:refs\/heads\/my-branch`/.test(made.lead), place === 'remote', name)
+      assert.equal(/This repo has no remote, so there's nothing to push and no PR/.test(made.lead), place === 'local', name)
       assert.equal(/Never rebase, amend or force-push/.test(made.lead) && /Leave it as a draft or ready, as it is, and don't merge it/.test(made.lead), stays, name)
       assert.equal(/what was on (the|a) branch before is only context/.test(made.reviewers[0]), stays, name)
       assert.match(made.reviewers[0], /switch branches, commit or push\..*git status/, name)
