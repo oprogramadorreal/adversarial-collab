@@ -84,6 +84,52 @@ export function work(folder, text = 'export const answer = 42\n', { push = true 
   return id
 }
 
+/**
+ * From now on, Node stands in for GitHub's command line: a preloaded script gives the answers that a
+ * project has in .git. One without them isn't on GitHub.
+ */
+export function fakeGitHub() {
+  const script = write(
+    newFolder(),
+    'gh.cjs',
+    `const { argv } = process
+const { existsSync, readFileSync, writeSync } = require('fs')
+const isList = argv.includes('--head')
+if (isList || argv.includes('--hostname')) {
+  const fail = (text) => {
+    writeSync(2, text)
+    process.exit(1)
+  }
+  if (existsSync('.git/gh-fails')) fail(readFileSync('.git/gh-fails', 'utf8'))
+  if (!existsSync('.git/github')) fail('none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use "gh auth login"')
+  const { pullRequests, compared } = JSON.parse(readFileSync('.git/github', 'utf8'))
+  const branch = argv[argv.indexOf('--head') + 1]
+  const said = isList ? JSON.stringify(pullRequests.filter(({ headRefName }) => headRefName === branch)) : compared[argv.find((arg) => arg.startsWith('repos/'))]
+  if (!said) fail('gh: Bad credentials (HTTP 401)\\nTry authenticating with:  gh auth login')
+  writeSync(1, said)
+  process.exit(0)
+}`
+  )
+  Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(script.replaceAll('\\', '/'))}` })
+}
+
+/** A pushed branch that was made from a release branch. `has` sets its pull requests on GitHub. */
+export function projectOnGitHub() {
+  const folder = newProject()
+  const main = git(folder, 'rev-parse', 'HEAD')
+  git(folder, 'switch', '-qc', 'release/1.0')
+  const release = commit(folder, 'release.js', 'x\n')
+  git(folder, 'switch', '-qc', 'feature')
+  const id = work(folder)
+  const link = 'https://github.com/a/b/pull/1'
+  const compared = { [`repos/a/b/compare/release%2F1.0...${id}`]: release, [`repos/a/b/compare/main...${id}`]: main }
+  const has = (...some) => {
+    const pullRequests = some.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', ...more }))
+    write(folder, '.git/github', JSON.stringify({ pullRequests, compared }))
+  }
+  return { folder, main, release, link, has }
+}
+
 export const user = (text) => ({ kind: 'message', role: 'user', text })
 export const assistant = (text) => ({ kind: 'message', role: 'assistant', text })
 /** A chat's newest 100 entries are all Orca shows, so this many push everything before them out of sight. */

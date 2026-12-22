@@ -30,12 +30,16 @@ async function git(cwd, ...args) {
 /** GitHub's command line says one of these about a repository that isn't on GitHub, or that it can't see. */
 const NOT_THERE = /gh auth login|Could not resolve to a Repository/
 
-/** What GitHub answers, or null when its command line isn't installed or can't see this repository. */
-async function gitHub(cwd, ...args) {
+/**
+ * What GitHub answers. When `isOptional`, null means that its command line isn't installed or can't
+ * see this repository.
+ */
+async function gitHub(cwd, isOptional, ...args) {
   const { error, stdout, stderr } = await run(process.env.GH_PATH || 'gh', args, cwd, 20_000)
   if (!error) return stdout
-  if (error.code === 'ENOENT' || NOT_THERE.test(stderr)) return null
-  throw new Problem(`Couldn't ask GitHub about the pull request. Try again. ${stderr.split('\n', 1)[0]}`.trim(), { isTemporary: true })
+  if (isOptional && (error.code === 'ENOENT' || NOT_THERE.test(stderr))) return null
+  const reason = (stderr || error.message).split('\n', 1)[0]
+  throw new Problem(`Couldn't ask GitHub about the pull request. Try again. ${reason}`, { isTemporary: true })
 }
 
 /** The base of a repository that had no commits when the run started. */
@@ -108,7 +112,7 @@ async function mainBranchOf(folder, remote) {
  * The exact commit to review, and what to compare it with. Refuses anything a reviewer couldn't
  * see or that could still change: uncommitted files, and commits missing from the remote.
  */
-export async function commitToReview({ workspace, goal, start }) {
+export async function commitToReview({ workspace, goal, start, pullRequest: known }) {
   const project = await lookAt(workspace)
   if (!project) throw new Problem("This folder isn't a Git repository yet, so there's no commit to review.")
   const { head, branch, upstream, changes } = project
@@ -123,7 +127,7 @@ export async function commitToReview({ workspace, goal, start }) {
   let pullRequest = null
   if (goal === 'pr') {
     const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
-    pullRequest = await openPullRequest(workspace, pushedAs, head)
+    pullRequest = await openPullRequest(workspace, pushedAs, head, known)
   }
   // What counts is what the pull request changes, and only GitHub knows that for sure.
   const base = pullRequest?.base ?? (await baseOf(workspace, remote, mainBranch, start))
@@ -160,15 +164,18 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
   )
 }
 
-/** The open pull request that ends in this commit, and where its work left the branch it goes into. */
-async function openPullRequest(workspace, branch, commit) {
-  const found = await gitHub(workspace, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName')
+/**
+ * The open pull request that ends in this commit, and where its work left the branch it goes into.
+ * Once a run knows its pull request, no longer seeing the repository isn't an answer.
+ */
+async function openPullRequest(workspace, branch, commit, known) {
+  const found = await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName')
   const pullRequest = JSON.parse(found ?? '[]').find(({ headRefOid }) => headRefOid === commit)
   if (!pullRequest) return null
   const { hostname, pathname } = new URL(pullRequest.url)
   const [, owner, repo] = pathname.split('/')
   const compare = `repos/${owner}/${repo}/compare/${encodeURIComponent(pullRequest.baseRefName)}...${commit}`
-  return { url: pullRequest.url, base: await gitHub(workspace, 'api', '--hostname', hostname, compare, '--jq', '.merge_base_commit.sha') }
+  return { url: pullRequest.url, base: await gitHub(workspace, false, 'api', '--hostname', hostname, compare, '--jq', '.merge_base_commit.sha') }
 }
 
 /**

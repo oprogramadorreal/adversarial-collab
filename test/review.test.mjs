@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, test } from 'node:test'
+import { before, describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { approve, assistant, block, commit, fakeOrca, git, lateBy, newFolder, newProject, newRun, tools, user, verdict, work, write } from './helpers.mjs'
+import { approve, assistant, block, commit, fakeGitHub, fakeOrca, git, lateBy, newFolder, newProject, newRun, projectOnGitHub, tools, user, verdict, work, write } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { review, verdictIn } from '../src/review.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
@@ -464,5 +464,52 @@ describe('reviewing a commit', { concurrency: 4 }, () => {
     assert.equal(run.asks.length, 3)
     assert.ok(run.asks.every((item) => Object.values(item.to).every(({ reply }) => reply === 'Noted.')))
     rmSync(plan)
+  })
+})
+
+// These come last because the stand-in for GitHub's command line is for the whole process.
+describe('reviewing a pull request', () => {
+  before(fakeGitHub)
+
+  test('a run that knows its pull request never goes on without it', async () => {
+    const { folder, release, has } = projectOnGitHub()
+    has({})
+    const { id, orca } = await newRun({ goal: 'pr', workspace: folder })
+    const loseAccess = () => write(folder, '.git/gh-fails', "GraphQL: Could not resolve to a Repository with the name 'a/b'. (repository)")
+    const getItBack = () => rmSync(join(folder, '.git', 'gh-fails'))
+    orca.answer = (text) => {
+      loseAccess()
+      return block(text)
+    }
+    await assert.rejects(review(id, { orca }), /Couldn't ask GitHub about the pull request\. Try again/)
+    getItBack()
+    assert.match(await review(id, { orca }), /^BLOCKED: .*round 1 of 3/)
+    loseAccess()
+    await assert.rejects(review(id, { orca }), /Couldn't ask GitHub about the pull request\. Try again/)
+    assert.equal(orca.sent.length, 1)
+    assert.match(orca.sent[0].text, new RegExp(`git diff ${release} `))
+  })
+
+  test('its link is always the one that is open now', async () => {
+    const { folder, link, has } = projectOnGitHub()
+    has()
+    const { id, orca } = await newRun({ goal: 'pr', workspace: folder })
+    orca.answer = (text) => {
+      has({ baseRefName: 'main' })
+      return approve(text)
+    }
+    assert.match(await review(id, { orca }), /^APPROVED/)
+    assert.equal(loadRun(id).pullRequest, link, 'opened during the review')
+
+    has({ baseRefName: 'main', url: `${link}2` })
+    assert.match(await review(id, { orca }), /^APPROVED: .*round 1 of 3[^]*Nothing has changed/)
+    assert.equal(loadRun(id).pullRequest, `${link}2`, 'opened again')
+
+    orca.answer = (text) => {
+      write(folder, 'app.js', 'half done')
+      return approve(text)
+    }
+    assert.match(await review(id, { orca, note: 'Once more.' }), /^OUTDATED: .*These files aren't committed/)
+    assert.equal(loadRun(id).pullRequest, `${link}2`, "still there when the last look can't tell")
   })
 })

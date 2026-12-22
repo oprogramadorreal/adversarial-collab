@@ -2,32 +2,10 @@ import assert from 'node:assert/strict'
 import { mkdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, test } from 'node:test'
-import { commit, git, newFolder, newProject, work, write } from './helpers.mjs'
+import { commit, fakeGitHub, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
 import { commitToReview, EMPTY_TREE, lookAt } from '../src/git.mjs'
 
-// Node stands in for GitHub's command line: a preloaded script gives the answers a project has in .git.
-const stub = write(
-  newFolder(),
-  'gh.cjs',
-  `const { argv } = process
-const { existsSync, readFileSync, writeSync } = require('fs')
-const isList = argv.includes('--head')
-if (isList || argv.includes('--hostname')) {
-  const fail = (text) => {
-    writeSync(2, text)
-    process.exit(1)
-  }
-  if (existsSync('.git/gh-fails')) fail(readFileSync('.git/gh-fails', 'utf8'))
-  if (!existsSync('.git/github')) fail('none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use "gh auth login"')
-  const { pullRequests, compared } = JSON.parse(readFileSync('.git/github', 'utf8'))
-  const branch = argv[argv.indexOf('--head') + 1]
-  const said = isList ? JSON.stringify(pullRequests.filter(({ headRefName }) => headRefName === branch)) : compared[argv.find((arg) => arg.startsWith('repos/'))]
-  if (!said) fail('gh: Not Found (HTTP 404)')
-  writeSync(1, said)
-  process.exit(0)
-}`
-)
-Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(stub.replaceAll('\\', '/'))}` })
+fakeGitHub()
 
 /** What a run remembers from its start. */
 async function begin(workspace, goal = 'pr') {
@@ -139,24 +117,16 @@ describe('the commit to review', { concurrency: 4 }, () => {
     assert.equal((await commitToReview(run)).id, second)
   })
 
-  /** A project that GitHub knows, on a branch made from a release branch. */
+  /** What the review finds out about a branch when GitHub has these pull requests for it. */
   async function onGitHub() {
-    const folder = newProject()
-    const main = git(folder, 'rev-parse', 'HEAD')
-    git(folder, 'switch', '-qc', 'release/1.0')
-    const release = commit(folder, 'release.js', 'x\n')
-    git(folder, 'switch', '-qc', 'feature')
-    const run = await begin(folder)
-    const id = work(folder)
-    const link = 'https://github.com/a/b/pull/1'
+    const project = projectOnGitHub()
+    const run = await begin(project.folder)
     const found = async (...pullRequests) => {
-      const all = pullRequests.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', ...more }))
-      const compared = { [`repos/a/b/compare/release%2F1.0...${id}`]: release, [`repos/a/b/compare/main...${id}`]: main }
-      write(folder, '.git/github', JSON.stringify({ pullRequests: all, compared }))
+      project.has(...pullRequests)
       const { base, pullRequest } = await commitToReview(run)
       return [base, pullRequest]
     }
-    return { folder, main, release, link, found }
+    return { ...project, run, found }
   }
 
   test('is compared with the base of its open pull request', async () => {
@@ -181,12 +151,12 @@ describe('the commit to review', { concurrency: 4 }, () => {
   })
 
   test("doesn't take silence from GitHub for an answer", async () => {
-    const { folder, main, found } = await onGitHub()
+    const { folder, main, link, run, found } = await onGitHub()
     const failing = (text) => write(folder, '.git/gh-fails', text)
     failing('Post "https://api.github.com/graphql": connection reset\nMore details')
     await assert.rejects(found({}), { message: /^Couldn't ask GitHub about the pull request\. Try again\. Post .*connection reset$/, isTemporary: true })
     rmSync(join(folder, '.git', 'gh-fails'))
-    await assert.rejects(found({ baseRefName: 'gone' }), /Couldn't ask GitHub.*Not Found/)
+    await assert.rejects(found({ baseRefName: 'gone' }), /Couldn't ask GitHub.*Bad credentials/)
 
     // Where the command line can't see the repository, there's nothing to wait for.
     for (const text of [
@@ -195,6 +165,7 @@ describe('the commit to review', { concurrency: 4 }, () => {
     ]) {
       failing(text)
       assert.deepEqual(await found({}), [main, null])
+      await assert.rejects(commitToReview({ ...run, pullRequest: link }), { isTemporary: true }, 'it could see it before')
     }
   })
 

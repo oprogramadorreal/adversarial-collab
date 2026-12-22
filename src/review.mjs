@@ -19,6 +19,7 @@ export async function review(id, { plan, note = '', extraRounds = 0, waitSeconds
     deliver(run, round.verdicts, (item) => (item.reminded ? reminderText(round, item) : requestText(run, round, item, target)), save, orca)
 
   let round = await updateRun(id, async (run, save) => {
+    run.pullRequest = target.pullRequest ?? null
     let current = run.rounds.at(-1)
     // Leaving out the note on a repeated command still means the same review.
     const isSame = current && isAbout(current, target) && (!note || note === current.note)
@@ -94,14 +95,15 @@ const isAbout = (round, target) => round.target === target.id && round.branch ==
 
 /** A verdict only counts while what it judged is still what's there. */
 async function lookAgain(id, round, plan) {
+  const run = loadRun(id)
   try {
-    const now = await targetOf(loadRun(id), plan)
+    const now = await targetOf(run, plan)
     const what = round.plan ? 'plan' : round.target === now.id ? 'branch or its base' : 'latest commit'
     return { moved: isAbout(round, now) ? null : `The ${what} changed during the review.`, pullRequest: now.pullRequest ?? null }
   } catch (error) {
     // Failing to check isn't a change. Running the command again picks up from here.
     if (!(error instanceof Problem) || error.isTemporary) throw error
-    return { moved: `Something changed during the review. ${error.message}`, pullRequest: null }
+    return { moved: `Something changed during the review. ${error.message}`, pullRequest: run.pullRequest }
   }
 }
 
