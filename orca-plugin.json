@@ -4,12 +4,16 @@
   "execution": "trusted-worker",
   "id": "adversarial-collab",
   "name": "Adversarial Collab",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Claude Code and Codex check each other's work. One leads the task and the other one tries to break it, in open chat tabs, until they agree on the exact final commit.",
   "author": { "name": "oprogramadorreal", "url": "https://github.com/oprogramadorreal" },
   "repository": "https://github.com/oprogramadorreal/adversarial-collab",
   "license": "MIT",
   "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "The panel twice: a task ready to start, with a lead and two reviewers, and the same task approved by both reviewers in the second round."
+  },
   "engines": { "orca": ">=1.4.316" },
   "pluginApi": 1,
   "main": "src/worker.mjs",

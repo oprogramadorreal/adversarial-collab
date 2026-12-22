@@ -24,6 +24,8 @@ What you save in the panel is only for you. It's in `~/.adversarial-collab/promp
 
 The pictures in the README show two states from [src/panel.check.ts](src/panel.check.ts), `form with text` and `approved`. If the panel looks different afterwards, draw them again with `orca-ide plugin shot` on one of GitHub's Linux computers. Don't do it on your own: Orca sometimes captures its own window instead, with the names of your projects.
 
+The picture that Orca shows in **Settings → Plugins** is [images/cover.png](images/cover.png), named under `cover` in `orca-plugin.json`. It's the top of the two dark pictures side by side, 1600×1000, so make it again when you draw those again.
+
 ## Test it
 
 ```
