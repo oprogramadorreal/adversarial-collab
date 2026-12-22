@@ -47,7 +47,7 @@ Run them with escalated permissions: your sandbox can't reach Orca.
 2. Create a branch. Commit and push as you go. Once it works and the tests pass, open a draft PR.
 {{/if}}
 {{#if current_branch}}
-2. Stay on this branch, and commit and push as you go. If it was already pushed somewhere, push to that same place. If somebody else pushed to it, merge their commits. Never rebase, amend or force-push what was already there. If the branch has an open PR, your pushes update it. Change its title and description if they no longer fit.
+2. Stay on this branch, and commit and push as you go, always to the branch with the same name on the remote. If somebody else pushed to it, merge their commits. Never rebase, amend or force-push what was already there. If the branch has an open PR, your pushes update it. Change its title and description if they no longer fit.
 {{/if}}
 {{#if local_branch}}
 2. Create a branch and commit as you go. This repo has no remote, so there's nothing to push and no PR: the approved branch is the result.

@@ -101,6 +101,7 @@ function startOf(run, repo) {
   if (!repo) return run.start
   const start = run.start.repos[repo]
   if (start === null) throw new Problem(`In ${repo}: Git couldn't read this repository when the task started, so nobody knows what was already in it. Tell the user. A new task can work on it.`)
+  if (start?.unclear) throw new Problem(`In ${repo}: ${start.unclear} Tell the user.`)
   return start ?? { head: null, changes: {} }
 }
 
