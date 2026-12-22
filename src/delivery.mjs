@@ -16,12 +16,16 @@ const ANSWER_WITHIN_MINUTES = 60
  */
 export async function deliver(run, items, textFor, save, orca) {
   for (const [letter, item] of Object.entries(items)) {
-    if (item.requestId || item.arrived) continue
+    if (item.requestId || item.arrived || item.isLost) continue
     const { sessionId, name } = reviewerOf(run, letter)
     if (!sessionId) throw new Problem(`${name} isn't open. ${run.problem ?? 'Try again in a moment.'}`)
-    // A date without a request: the last command died while sending. The chat knows if it got there.
-    if (item.sentAt && (await turnOf(sessionId, item, orca)).asked) {
+    // A date without a request: the last command died while sending. The chat knows if it got there,
+    // unless it has gone on for too long since.
+    const { asked } = item.sentAt ? await turnOf(sessionId, item, orca) : { asked: false }
+    if (asked) {
       item.arrived = true
+    } else if (asked === undefined) {
+      item.isLost = true
     } else {
       item.sentAt = Date.now()
       save()
@@ -38,20 +42,26 @@ function asMessage(id, mark, text) {
 }
 
 /**
- * Waits for every answer at once, until `until`. Each one is { reply }, { failed } or { waiting }.
- * A reply that `isAnswer` recognizes wins over anything said after it.
+ * Waits for every answer at once, until `until`. Each one is { reply }, { failed } or { waiting }, with
+ * the `mark` of the message it's for: by now, another command may have sent a newer one.
+ * `isSure` marks a reply from a turn that was only about this message and ended well. `isAnswer`
+ * recognizes the answer in a turn that says more than that.
  */
-export async function collect(run, items, { until, orca, isAnswer }) {
-  const answers = await Promise.all(
-    Object.entries(items).map(async ([letter, item]) => {
-      if (item.reply) return [letter, { reply: item.reply, earlier: item.earlier }]
-      const deadline = item.sentAt + ANSWER_WITHIN_MINUTES * 60_000
-      const answer = await answerTo(reviewerOf(run, letter).sessionId, item, Math.min(until, deadline), orca, isAnswer)
-      const isLate = answer.waiting && Date.now() >= deadline
-      return [letter, isLate ? { failed: `It didn't finish within ${ANSWER_WITHIN_MINUTES} minutes.` } : answer]
-    })
-  )
-  return Object.fromEntries(answers)
+export async function collect(run, items, options) {
+  const answers = Object.entries(items).map(async ([letter, item]) => {
+    const answer = await answerFrom(reviewerOf(run, letter).sessionId, item, options)
+    return [letter, { ...answer, mark: item.mark }]
+  })
+  return Object.fromEntries(await Promise.all(answers))
+}
+
+async function answerFrom(sessionId, item, { until, orca, isAnswer = () => false }) {
+  if (item.reply) return { reply: item.reply, earlier: item.earlier }
+  if (item.isLost) return { failed: "I can't tell if it got the message: the last command stopped while sending it." }
+  const deadline = item.sentAt + ANSWER_WITHIN_MINUTES * 60_000
+  const answer = await answerTo(sessionId, item, Math.min(until, deadline), orca, isAnswer)
+  const isLate = answer.waiting && Date.now() >= deadline
+  return isLate ? { failed: `It didn't finish within ${ANSWER_WITHIN_MINUTES} minutes.` } : answer
 }
 
 async function answerTo(sessionId, item, until, orca, isAnswer) {
@@ -64,12 +74,16 @@ async function answerTo(sessionId, item, until, orca, isAnswer) {
       if (turn.failed) return turn
       needsUser = turn.needsUser ?? null
       if (!turn.isRunning) {
-        const { reply, earlier, state } = await turnOf(sessionId, item, orca, isAnswer)
+        const { asked, reply, earlier, state } = await turnOf(sessionId, item, orca, isAnswer)
         quietChecks = state === 'working' ? 0 : quietChecks + 1
         // When Orca can't say that the turn ended, the chat has to say it's done or stay quiet for a while.
         const isOver = turn.hasEnded || state === 'done' || quietChecks >= 5
         if (isOver && reply) {
-          return { reply: turn.cut ? `${reply}\n\n[Its turn ended early: ${turn.cut}.]` : reply, earlier, cut: turn.cut }
+          const notes = [
+            turn.cut && `[Its turn ended early: ${turn.cut}.]`,
+            !asked && !isAnswer(reply, item) && '[Its turn was too long to read back to your message, so check that this answers it.]'
+          ].filter(Boolean)
+          return { reply: [reply, ...notes].join('\n\n'), earlier, cut: turn.cut, isSure: turn.isSure }
         }
         if (isOver && ++emptyChecks >= 3) return { failed: `Its turn ended without a reply${turn.cut ? ` (${turn.cut})` : ''}.` }
       }
@@ -91,14 +105,20 @@ const LOST = {
 /** What Orca knows about the turn that took a message. Nothing at all means it can't tell. */
 async function turnOfRequest(requestId, until, orca) {
   const seconds = Math.min(30, Math.max(1, Math.ceil((until - Date.now()) / 1000)))
-  const { status, outcome, reason, message, blockedOn } = await orca.wait(requestId, seconds)
+  const { status, turn, outcome, reason, message, blockedOn } = await orca.wait(requestId, seconds)
   if (status === 'timed_out') return { isRunning: true, needsUser: blockedOn }
-  if (status === 'done') return { hasEnded: true, cut: outcome === 'success' ? null : outcome }
+  if (status === 'done') {
+    const endedWell = outcome === 'success'
+    return { hasEnded: true, cut: endedWell ? null : outcome, isSure: endedWell && turn !== 'shared' }
+  }
   const failed = message ?? LOST[status] ?? LOST[reason]
   return failed ? { failed } : {}
 }
 
-/** What a chat said after the message with this mark. */
+/**
+ * What a chat said to the message with this mark. `asked` says if it got the message, and is
+ * undefined when that was too long ago to read.
+ */
 async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const { entries, state, limited } = await orca.read(sessionId)
   const isReply = (entry) => entry.role === 'assistant' && Boolean(entry.text?.trim())
@@ -111,9 +131,11 @@ async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const after = entries.slice(at + 1)
   const firstReply = after.findIndex(isReply)
   const next = after.findIndex((entry, index) => index > firstReply && entry.role === 'user')
+  const replies = repliesIn(next < 0 ? after : after.slice(0, next))
   return {
-    asked: at >= 0,
-    reply: repliesIn(after).findLast((text) => isAnswer(text, item)) ?? repliesIn(next < 0 ? after : after.slice(0, next)).at(-1),
+    asked: at >= 0 || undefined,
+    // From the answer to the end. Without one, it's -1 and so the last thing it said.
+    reply: replies.slice(replies.findLastIndex((text) => isAnswer(text, item))).join('\n\n'),
     earlier: at < 0 ? undefined : repliesIn(entries.slice(0, at)).at(-1),
     state
   }

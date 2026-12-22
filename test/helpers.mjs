@@ -87,7 +87,7 @@ const assistant = (text) => ({ kind: 'message', role: 'assistant', text })
 
 /**
  * `answer(text, chat)` decides what a chat says to a message: a string, or an object with some of
- * reply, outcome, working, blockedOn, or a whole `wait` result with its status.
+ * reply, outcome, turn, working, blockedOn, or a whole `wait` result with its status.
  */
 export function fakeOrca(answer = () => 'Fine.') {
   const chats = new Map()
@@ -139,7 +139,7 @@ export function fakeOrca(answer = () => 'Fine.') {
       if (result.reply) request.chat.entries.splice(request.at, 0, assistant('Looking at it.'), assistant(result.reply))
       if (result.status) return result
       if (result.working || result.blockedOn) return { status: 'timed_out', stage: 'turn_running', blockedOn: result.blockedOn }
-      request.ended = { status: 'done', turn: 'own', outcome: result.outcome ?? 'success' }
+      request.ended = { status: 'done', turn: result.turn ?? 'own', outcome: result.outcome ?? 'success' }
       return request.ended
     },
     async read(id) {
@@ -148,6 +148,21 @@ export function fakeOrca(answer = () => 'Fine.') {
     }
   }
   return orca
+}
+
+/** An Orca whose first answer to `method` arrives late: `meanwhile` happens before it, and can replace it. */
+export function lateBy(orca, method, meanwhile) {
+  let isFirst = true
+  return {
+    ...orca,
+    async [method](...args) {
+      const old = await orca[method](...args)
+      if (!isFirst) return old
+      isFirst = false
+      const other = await meanwhile()
+      return typeof other === 'object' ? other : old
+    }
+  }
 }
 
 /** The verdict line a well-behaved reviewer copies from the request it got. */

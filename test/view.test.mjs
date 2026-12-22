@@ -99,8 +99,8 @@ describe('what the panel says about the run', () => {
   })
 
   test('an approved plan', () => {
-    const view = see({ ...two, goal: 'plan', status: 'approved', rounds: [round(1, 'approved')] }, {}, { plan: '# The plan' })
-    assert.equal(view.notice.text, 'By both reviewers, on plan version 1.')
+    const view = see({ ...two, goal: 'plan', status: 'approved', rounds: [round(1, 'blocked', { plan: '# Too short' }), round(2, 'approved', { plan: '# The plan' })] })
+    assert.equal(view.notice.text, 'By both reviewers, on plan version 2.')
     assert.equal(view.plan, '# The plan')
   })
 

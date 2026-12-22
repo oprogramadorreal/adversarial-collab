@@ -27,7 +27,9 @@ export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = 
   const answers = await collect(loadRun(id), asked.to, { until, orca })
   const run = await updateRun(id, (saved) => {
     const { to: items } = find(saved)
-    for (const [letter, { reply, earlier, failed }] of Object.entries(answers)) {
+    for (const [letter, { mark, reply, earlier, failed }] of Object.entries(answers)) {
+      // Another command may have asked again meanwhile.
+      if (mark !== items[letter].mark) continue
       if (reply) Object.assign(items[letter], { reply, earlier })
       // Nothing more will come from that one, so asking again sends it again.
       if (failed) items[letter] = newItem(asked.number)

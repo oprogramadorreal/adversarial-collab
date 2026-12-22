@@ -34,7 +34,7 @@ const FIELDS_BEFORE_PATH = { 1: 8, 2: 9, u: 10, '?': 1 }
  * changes when the file does. Null when it isn't a Git repository.
  */
 export async function lookAt(folder) {
-  const status = await git(folder, 'status', '--porcelain=v2', '--branch', '-z')
+  const status = await git(folder, 'status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z')
   if (status === null) return null
   const found = { head: null, branch: null, upstream: null, changes: {} }
   const lines = status.split('\0')
@@ -64,7 +64,7 @@ function contentMark(file) {
     const { size, mtimeMs } = statSync(file)
     return size > 20_000_000 ? `${size}-${mtimeMs}` : createHash('sha1').update(readFileSync(file)).digest('hex')
   } catch {
-    // Deleted, or a whole untracked folder.
+    // Deleted, or another repository inside this one.
     return ''
   }
 }
@@ -104,21 +104,25 @@ export async function commitToReview({ workspace, goal, start }) {
   const mainBranch = await mainBranchOf(workspace, remote)
   if (branch === mainBranch && start.head) throw new Problem(`You're on ${branch}. Move your work to its own branch first.`)
   refuseLooseChanges(changes, start.changes)
+  const base = await baseOf(workspace, remote, mainBranch, start)
+  if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
 
   if (goal === 'pr') {
-    // Usually origin. A branch that follows a fork is pushed there.
-    const pushedTo = remotes.find(({ name }) => upstream?.startsWith(`${name}/`))?.name ?? remote
-    const listed = await git(workspace, 'ls-remote', '--heads', pushedTo)
+    // Usually origin, under the same name. A branch that follows a fork, or another name, is pushed there.
+    const followed = remotes.find(({ name }) => upstream?.startsWith(`${name}/`))?.name
+    const pushedTo = followed ?? remote
+    const names = [branch, followed && upstream.slice(followed.length + 1)].filter(Boolean)
+    const refs = names.map((name) => `refs/heads/${name}`)
+    const listed = await git(workspace, 'ls-remote', pushedTo, ...refs)
     if (listed === null) {
       throw new Problem(`Couldn't reach ${pushedTo} to check that your commit is pushed. Try again.`, { isTemporary: true })
     }
-    if (!listed.split('\n').some((line) => line.startsWith(head))) {
-      throw new Problem(`Your latest commit, ${head.slice(0, 12)}, isn't on ${pushedTo} yet. Push it first.`)
+    const commits = Object.fromEntries(listed.split('\n').map((line) => line.split('\t').reverse()))
+    if (refs.map((ref) => commits[ref]).find(Boolean) !== head) {
+      throw new Problem(`Your latest commit, ${head.slice(0, 12)}, isn't on ${pushedTo} yet. Push it first: git push -u ${pushedTo} ${branch}`)
     }
   }
 
-  const base = await baseOf(workspace, remote, mainBranch, start)
-  if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
   return { id: head, base, branch, changes }
 }
 
@@ -152,12 +156,13 @@ async function baseOf(workspace, remote, mainBranch, start) {
 /** The newest commit of a branch, or null when the branch is gone. */
 export const tipOf = (folder, branch) => git(folder, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)
 
-/** The pull request of a branch when the GitHub CLI knows one. Nice to have, never required. */
-export async function pullRequestOf(workspace, branch) {
+/** The branch's pull request, if the GitHub CLI finds one that ends in this commit. Nice to have, never required. */
+export async function pullRequestOf(workspace, branch, commit) {
   if (!(await remotesOf(workspace)).some(({ url }) => /github/i.test(url))) return null
-  const found = await output('gh', ['pr', 'view', branch, '--json', 'url'], workspace, 20_000)
+  const found = await output('gh', ['pr', 'view', branch, '--json', 'url,headRefOid'], workspace, 20_000)
   try {
-    return JSON.parse(found).url
+    const { url, headRefOid } = JSON.parse(found)
+    return headRefOid === commit ? url : null
   } catch {
     return null
   }

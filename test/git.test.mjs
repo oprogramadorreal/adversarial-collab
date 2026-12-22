@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject, work, write } from './helpers.mjs'
@@ -49,6 +49,20 @@ describe('the commit to review', { concurrency: 4 }, () => {
     await assert.rejects(commitToReview(run), /not on a branch/)
   })
 
+  test('only the branch itself counts as pushed, not another one with the same commit', async () => {
+    const folder = newProject()
+    const run = await begin(folder)
+    work(folder, 'one\n')
+    const id = work(folder, 'two\n', { push: false })
+    git(folder, 'push', '-q', 'origin', 'feature:backup')
+    await assert.rejects(commitToReview(run), /isn't on origin yet\. Push it first: git push -u origin feature/)
+
+    // It can have another name there, if it follows that one.
+    git(folder, 'push', '-q', 'origin', '--delete', 'feature')
+    git(folder, 'push', '-qu', 'origin', 'feature:me/feature')
+    assert.equal((await commitToReview(run)).id, id)
+  })
+
   test('needs a repository with a commit', async () => {
     const folder = newFolder()
     const run = await begin(folder, 'branch')
@@ -66,11 +80,16 @@ describe('the commit to review', { concurrency: 4 }, () => {
     const folder = newProject()
     write(folder, 'notes.txt', 'mine')
     write(folder, 'app.js', 'export const answer = 41 // my note\n')
+    mkdirSync(join(folder, 'drafts'))
+    write(folder, 'drafts/idea.txt', 'mine')
     const run = await begin(folder)
     git(folder, 'switch', '-qc', 'feature')
     commit(folder, 'other.js', 'x\n')
     git(folder, 'push', '-qu', 'origin', 'feature')
-    assert.deepEqual(Object.keys((await commitToReview(run)).changes).sort(), ['app.js', 'notes.txt'])
+    assert.deepEqual(Object.keys((await commitToReview(run)).changes).sort(), ['app.js', 'drafts/idea.txt', 'notes.txt'])
+    const extra = write(folder, 'drafts/needed.js', 'x')
+    await assert.rejects(commitToReview(run), /These files aren't committed[^]*drafts\/needed\.js/)
+    rmSync(extra)
     write(folder, 'notes.txt', 'changed')
     await assert.rejects(commitToReview(run), /had the user's own uncommitted changes[^]*notes\.txt[^]*Never discard or stash theirs/)
   })

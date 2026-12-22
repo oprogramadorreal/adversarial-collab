@@ -1,5 +1,5 @@
 // One folder per run, outside every project: ~/.adversarial-collab/runs/<run>/run.json
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -40,13 +40,21 @@ export function createRun(run) {
 
 export function loadRun(id) {
   if (!/^[a-z0-9-]+$/.test(id ?? '')) throw new Problem(`"${id}" isn't a run name.`)
+  try {
+    return JSON.parse(read(join(runFolder(id), 'run.json')))
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Problem(`There's no run called "${id}".`)
+    throw error
+  }
+}
+
+/** Windows can refuse a read in the instant another process replaces the file. */
+function read(file) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return JSON.parse(readFileSync(join(runFolder(id), 'run.json'), 'utf8'))
+      return readFileSync(file, 'utf8')
     } catch (error) {
-      if (error.code === 'ENOENT') throw new Problem(`There's no run called "${id}".`)
-      // Windows can refuse a read in the instant another process replaces the file.
-      if (attempt >= 5) throw error
+      if (error.code === 'ENOENT' || attempt >= 5) throw error
       pause(20)
     }
   }
@@ -77,14 +85,18 @@ export function listRuns() {
  */
 export async function updateRun(id, change) {
   loadRun(id)
-  const release = await lock(id)
+  const lock = await takeLock(id)
   try {
     const run = loadRun(id)
-    const result = await change(run, () => save(run))
-    save(run)
+    const saveIfMine = () => {
+      if (!lock.isMine()) throw new Problem('Another collab command took over this run. Run the same command again.')
+      save(run)
+    }
+    const result = await change(run, saveIfMine)
+    saveIfMine()
     return result
   } finally {
-    release()
+    lock.release()
   }
 }
 
@@ -105,16 +117,25 @@ function save(run) {
 
 const LOCK_IS_OLD_MS = 5 * 60_000
 
-async function lock(id) {
+/**
+ * The lock of a process that's gone is taken over. So is an old one, because its process number may
+ * belong to another program by now. If its owner was only asleep, `isMine` stops it from saving.
+ */
+async function takeLock(id) {
   const file = join(runFolder(id), 'lock')
-  const mine = JSON.stringify({ pid: process.pid, at: Date.now(), key: shortId() })
+  const mine = JSON.stringify({ pid: process.pid, key: shortId() })
+  const isMine = () => {
+    try {
+      return read(file) === mine
+    } catch {
+      return false
+    }
+  }
   const giveUpAt = Date.now() + 60_000
   for (;;) {
     try {
       writeFileSync(file, mine, { flag: 'wx' })
-      return () => {
-        if (textOf(file) === mine) rmSync(file, { force: true })
-      }
+      return { isMine, release: () => isMine() && rmSync(file, { force: true }) }
     } catch (error) {
       if (!['EEXIST', 'EPERM', 'EACCES'].includes(error.code)) throw error
     }
@@ -124,19 +145,10 @@ async function lock(id) {
   }
 }
 
-function textOf(file) {
-  try {
-    return readFileSync(file, 'utf8')
-  } catch {
-    return null
-  }
-}
-
 function isAbandoned(file) {
   try {
-    const { pid, at } = JSON.parse(readFileSync(file, 'utf8'))
-    if (Date.now() - at > LOCK_IS_OLD_MS) return true
-    process.kill(pid, 0)
+    if (Date.now() - statSync(file).mtimeMs > LOCK_IS_OLD_MS) return true
+    process.kill(JSON.parse(readFileSync(file, 'utf8')).pid, 0)
     return false
   } catch (error) {
     return error.code === 'ESRCH'

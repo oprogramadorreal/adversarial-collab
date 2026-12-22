@@ -49,11 +49,16 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
   })
   onCreated(run)
 
-  const open = async (agent, name, prompt, focus) => {
+  /** `remember` saves the chat at once, so a run that dies right after knows it's open. */
+  const open = async (agent, name, prompt, focus, remember) => {
     const sessionId = await orca.launchChat({ agent, workspace: selector, prompt, focus })
+    await updateRun(run.id, (saved) => remember(saved, sessionId))
     // A plain tab name is only cosmetic.
     await orca.rename(sessionId, `${name}: ${title}`).catch(() => {})
-    return sessionId
+  }
+  const leadIsOpen = (saved, sessionId) => {
+    saved.lead.sessionId = sessionId
+    saved.status = 'running'
   }
 
   try {
@@ -65,16 +70,12 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {} 
     })
     // Reviewers first: if one can't open, the lead never starts without it.
     for (const [index, { letter, name }] of reviewers.entries()) {
-      const sessionId = await open(reviewerAgent, name, prompts.reviewers[index], false)
-      await updateRun(run.id, (saved) => {
+      await open(reviewerAgent, name, prompts.reviewers[index], false, (saved, sessionId) => {
         saved.reviewers.find((reviewer) => reviewer.letter === letter).sessionId = sessionId
       })
     }
-    const sessionId = leadChat ?? (await open(lead, 'Lead', prompts.lead, true))
-    await updateRun(run.id, (saved) => {
-      saved.lead.sessionId = sessionId
-      saved.status = 'running'
-    })
+    if (leadChat) await updateRun(run.id, (saved) => leadIsOpen(saved, leadChat))
+    else await open(lead, 'Lead', prompts.lead, true, leadIsOpen)
     return { id: run.id, title, goal, leadPrompt: prompts.lead }
   } catch (error) {
     await updateRun(run.id, (saved) => {

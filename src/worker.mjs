@@ -1,13 +1,12 @@
 // The panel's other half, which Orca runs in Node. It starts when the panel asks for something and
 // stops when it's been idle, so everything it knows comes from the runs on disk.
-import { existsSync, mkdirSync, watch } from 'node:fs'
+import { mkdirSync, watch } from 'node:fs'
 import { relative } from 'node:path'
 import { tipOf } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { previewPrompts, startRun } from './start.mjs'
 import { listRuns, runsFolder } from './store.mjs'
-import { readText } from './text.mjs'
 import { approvedRound, viewOf } from './view.mjs'
 
 let watcher
@@ -51,9 +50,9 @@ export function deactivate() {
 }
 
 async function look(run, cli) {
-  const { branch, plan } = approvedRound(run) ?? {}
+  const { branch } = approvedRound(run) ?? {}
   const [chats, tip] = await Promise.all([cli.agents(), branch ? tipOf(run.workspace, branch) : null])
-  return viewOf(run, { chats, tip, plan: plan && existsSync(plan) ? readText(plan) : null })
+  return viewOf(run, { chats, tip })
 }
 
 /** Orca keeps a few IDs from panels because they contain a path. Then it's the workspace in front. */

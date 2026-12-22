@@ -53,6 +53,20 @@ test('the lock of a command that was killed is taken over', async () => {
   assert.equal(loadRun(id).count, 1)
 })
 
+test('a command that slept through a takeover cannot erase what came after it', async (t) => {
+  const { id } = newRun()
+  const late = updateRun(id, async (run) => {
+    // The computer sleeps here, and another command is the first to go on.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 10 * 60_000 })
+    await updateRun(id, (other) => void (other.count = 7))
+    run.count = 1
+  })
+  await assert.rejects(late, /took over this run[^]*same command again/)
+  assert.equal(loadRun(id).count, 7)
+  await updateRun(id, (run) => void run.count++)
+  assert.equal(loadRun(id).count, 8, 'the lock was released')
+})
+
 test('unknown and unsafe run names are explained', () => {
   assert.throws(() => loadRun('nope-1234'), /There's no run called "nope-1234"/)
   assert.throws(() => loadRun('../../secret'), /isn't a run name/)

@@ -4,11 +4,8 @@ import { AGENTS } from './orca.mjs'
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
 const STILL_OPENING_MS = 5 * 60_000
 
-/**
- * `chats` is Orca's list of open agents, `tip` the newest commit of the approved branch, and `plan`
- * the text of the approved plan.
- */
-export function viewOf(run, { chats = [], tip = null, plan = null, now = Date.now() } = {}) {
+/** `chats` is Orca's list of open agents, and `tip` the newest commit of the approved branch. */
+export function viewOf(run, { chats = [], tip = null, now = Date.now() } = {}) {
   const isStuck = run.status === 'starting' && now - run.createdAt > STILL_OPENING_MS
   const status = isStuck ? 'failed' : run.status
   const isOver = !['starting', 'running'].includes(status)
@@ -38,7 +35,7 @@ export function viewOf(run, { chats = [], tip = null, plan = null, now = Date.no
     ],
     rounds: run.rounds.map((round) => roundLine(run, round)),
     pullRequest: run.pullRequest ?? null,
-    plan,
+    plan: approvedRound(run)?.plan ?? null,
     // What to put back in the form when it has to be started again.
     retry: status === 'failed' ? { task: run.task, reviewers: String(run.reviewers.length), goal: run.goal === 'plan' ? 'plan' : 'pr' } : null
   }

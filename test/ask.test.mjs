@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
-import { fakeOrca, newRun } from './helpers.mjs'
+import { fakeOrca, lateBy, newRun } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 
 const working = () => ({ working: true })
@@ -41,6 +41,31 @@ describe('asking a reviewer', { concurrency: 8 }, () => {
       assert.match(await ask(id, 'Hello', { orca }), /Fine\./)
       assert.equal(orca.sent.length, 1, crash)
     }
+  })
+
+  test('a message that may have arrived is not sent again on its own', async () => {
+    const { id, orca } = await newRun()
+    orca.crash = 'after'
+    await assert.rejects(ask(id, 'Hello', { orca }), /died after sending/)
+    // The chat went on for so long that the message is no longer among its newest entries.
+    for (let i = 0; i < 150; i++) orca.chats.get('codex-1').entries.push({ kind: 'tool', name: 'shell' })
+    assert.match(await ask(id, 'Hello', { orca }), /No answer\. [^]*can't tell if it got the message[^]*run the same command to ask again/)
+    assert.equal(orca.sent.length, 1)
+    assert.match(await ask(id, 'Hello', { orca }), /Fine\./)
+    assert.equal(orca.sent.length, 2)
+  })
+
+  test('a slow command cannot erase a newer answer', async () => {
+    const { id, orca } = await newRun({ orca: fakeOrca(() => ({ outcome: 'failure' })) })
+    const slow = lateBy(orca, 'wait', async () => {
+      await ask(id, 'Hello', { orca })
+      orca.answer = () => 'Back again.'
+      await ask(id, 'Hello', { orca })
+      return { status: 'refused', message: 'This is about the first message.' }
+    })
+    await ask(id, 'Hello', { orca: slow })
+    assert.match(await ask(id, 'Hello', { orca }), /same answer[^]*Back again\.$/)
+    assert.equal(orca.sent.length, 2)
   })
 
   test('says when the reviewer waits for the user', async () => {
@@ -95,7 +120,7 @@ describe('asking a reviewer', { concurrency: 8 }, () => {
       say('assistant', 'After a long search: yes.')
       return { outcome: 'success' }
     }
-    assert.match(await ask(id, 'A long one', { orca }), /After a long search: yes\.$/)
+    assert.match(await ask(id, 'A long one', { orca }), /After a long search: yes\.\n\n\[[^\]]*check that this answers it\.\]$/)
   })
 
   test('a long message travels as a file', async () => {

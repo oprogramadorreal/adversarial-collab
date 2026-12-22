@@ -23,6 +23,19 @@ describe('starting a run', { concurrency: 4 }, () => {
     }
   })
 
+  test('a chat is remembered as soon as it opens, before anything else can go wrong', async () => {
+    const orca = fakeOrca()
+    let run
+    const known = []
+    orca.rename = async (chat) => {
+      const { status, lead, reviewers } = loadRun(run.id)
+      known.push([chat, [...reviewers, lead].some(({ sessionId }) => sessionId === chat), status])
+      throw new Error("can't rename")
+    }
+    await startRun(request(), { orca, onCreated: (created) => (run = created) })
+    assert.deepEqual(known, [['codex-1', true, 'starting'], ['claude-2', true, 'running']])
+  })
+
   test('two reviewers are two chats of the other agent', async () => {
     const orca = fakeOrca()
     const { id } = await startRun(request({ reviewers: 2 }), { orca })
