@@ -18,11 +18,11 @@ let panel: TestPanel
 afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run. Tests change it. */
-async function open(world: { run?: View | null; start?: (input: unknown) => View; persisted?: object } = {}) {
+async function open(world: { run?: View | null; start?: (input: unknown) => View | Promise<View>; persisted?: object } = {}) {
   const host = mockHost({
     requests: {
       'collab.look': ({ workspaceId }) => ({ workspace: workspaceId === elsewhere.id ? elsewhere : here, run: workspaceId === elsewhere.id ? null : (world.run ?? null) }),
-      'collab.start': (input) => (world.run = world.start ? world.start(input) : running),
+      'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
       'collab.preview': ({ lead }) => [{ name: 'Lead', text: `${lead} leads` }]
     }
   })
@@ -128,6 +128,24 @@ test('another workspace has its own run and its own draft', async () => {
   assert.equal(asked('collab.start')[0].input.workspaceId, elsewhere.id)
   await panel.emit('workspace.changed', { context: null })
   assert.equal(panel.find({ type: 'EmptyState' })?.props.title, 'Open a project first')
+})
+
+test('leaving while a task starts does not touch the other workspace', async () => {
+  let left: Promise<void> | undefined
+  await open({
+    start: async () => {
+      left = goTo(elsewhere)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return running
+    }
+  })
+  await panel.type(TEXT, 'Fix it')
+  // Pressing twice still starts it once.
+  await Promise.all([panel.submit(TEXT), panel.submit(TEXT)])
+  await left
+  assert.equal(asked('collab.start').length, 1)
+  assert.ok(sees('other, branch dev') && !sees('Add a CSV export'))
+  assert.equal(panel.valueOf(TEXT), 'Fix it', 'the form of the workspace on screen must stay as it is')
 })
 
 test('the pull request opens in the browser', async () => {

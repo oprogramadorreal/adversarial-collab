@@ -32,7 +32,9 @@ export function viewOf(run, { chats = [], tip = null, plan = null, now = Date.no
     notice: noticeFor(run, status, isStuck, tip),
     agents: [
       lineFor(run.lead, 'Lead', leadWork(run), ['Stopped. Look at its tab', 'warning']),
-      ...run.reviewers.map((reviewer) => lineFor(reviewer, reviewer.name, reviewerWork(run, reviewer), ['Waiting for the lead', 'neutral']))
+      ...run.reviewers.map((reviewer) =>
+        lineFor(reviewer, reviewer.name, reviewerWork(run, reviewer), [hasVerdictToGive(run, reviewer) ? 'Gave its verdict' : 'Waiting for the lead', 'neutral'])
+      )
     ],
     rounds: run.rounds.map((round) => roundLine(run, round)),
     pullRequest: run.pullRequest ?? null,
@@ -48,14 +50,20 @@ export const approvedRound = (run) => (run.status === 'approved' ? run.rounds.fi
 const openRound = (run) => run.rounds.find((round) => !round.result)
 const isAnswering = (run, letter) => run.asks.some(({ to }) => to[letter] && !to[letter].reply)
 
+/** It has the open round's question. */
+const hasVerdictToGive = (run, { letter }) => {
+  const { requestId, arrived } = openRound(run)?.verdicts[letter] ?? {}
+  return Boolean(requestId || arrived)
+}
+
 function leadWork(run) {
   if (openRound(run)) return 'Waiting for the review'
   return run.reviewers.some(({ letter }) => isAnswering(run, letter)) ? 'Asking for opinions' : 'Working'
 }
 
-function reviewerWork(run, { letter }) {
-  if (openRound(run)) return 'Reviewing'
-  if (isAnswering(run, letter)) return 'Answering the lead'
+function reviewerWork(run, reviewer) {
+  if (hasVerdictToGive(run, reviewer)) return 'Reviewing'
+  if (isAnswering(run, reviewer.letter)) return 'Answering the lead'
   return run.asks.length || run.rounds.length ? 'Working' : 'Writing its own take'
 }
 

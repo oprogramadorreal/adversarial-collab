@@ -34,7 +34,14 @@ describe('what the panel says about each agent', () => {
     ])
     assert.deepEqual(doing(see({ asks: [{ to: { A: {} } }] })), ['Asking for opinions', 'Answering the lead'])
     assert.deepEqual(doing(see({ asks: [{ to: { A: { reply: 'Yes' } } }] }, { lead: 'working', a: 'done' })), ['Working', 'Waiting for the lead'])
-    assert.deepEqual(doing(see({ rounds: [round(1, null)] })), ['Waiting for the review', 'Reviewing'])
+  })
+
+  test('during a round, each reviewer from its question to its verdict', () => {
+    const verdicts = { A: { requestId: 'x' }, B: {} }
+    const see2 = (a, b) => doing(see({ ...two, rounds: [round(1, null, { verdicts })] }, { lead: 'working', a, b }))
+    assert.deepEqual(see2('working', 'done'), ['Waiting for the review', 'Reviewing', 'Waiting for the lead'])
+    verdicts.B.arrived = true
+    assert.deepEqual(see2('done', 'working'), ['Waiting for the review', 'Gave its verdict', 'Reviewing'])
   })
 
   test('only the reviewer that was asked is answering', () => {

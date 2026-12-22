@@ -86,14 +86,20 @@ const choices = () => {
 async function start() {
   const { task } = read(form)
   if (!task.trim() || read(isStarting)) return
+  const request = { ...choices(), task }
+  const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
   try {
-    set(run, await plugin.request('collab.start', { ...choices(), task }))
-    set(form, EMPTY_FORM)
-    set(prompts, null)
-    set(problem, '')
+    const started = await plugin.request('collab.start', request)
+    // The form on screen may belong to another workspace by now.
+    if (isStillHere()) {
+      set(run, started)
+      set(form, EMPTY_FORM)
+      set(prompts, null)
+      set(problem, '')
+    }
   } catch (error) {
-    set(problem, message(error))
+    if (isStillHere()) set(problem, message(error))
   }
   set(isStarting, false)
 }
