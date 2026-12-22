@@ -143,7 +143,7 @@ const RULES = {
       "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote. Leave the others alone. One review covers all of them together: give `review` the folder of each one you changed, in the same command.",
     here: "You make every change: code, tests and commits. Reviewers don't touch the repo. I want this work on the branch we're on, {{branch}}. Don't create another branch or switch to one. {{#if push}}Commit as you go, and push with exactly this, so that it goes to the right place: `{{push}}`. If the branch has an open PR, keep it up to date. If it has none, don't open one.{{else}}Commit as you go. This repo has no remote, so there's nothing to push and no PR.{{/if}}",
     hereInside:
-      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, I want the work on the branch it's on now. Don't create another branch or switch to one, and if it isn't on a branch, ask me first. Commit as you go, and push with exactly this, so that it goes to the right place: `git push origin refs/heads/<branch>:refs/heads/<branch>`.{{#if others}} In these, use another remote instead of origin: {{others}}.{{/if}} Only commit if it has no remote. If the branch has an open PR, keep it up to date. If it has none, don't open one. Leave the other repositories alone.{{#if unclear}} Also {{unclear}}: it isn't clear where to push the branch there, so if the task needs it, stop and tell me.{{/if}} One review covers all of them together: give `review` the folder of each one you changed, in the same command."
+      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, I want the work on the branch it's on now. Don't create another branch or switch to one, and if it isn't on a branch, ask me first. Commit as you go, and push with exactly this, so that it goes to the right place: `git push origin refs/heads/<branch>:refs/heads/<branch>`.{{#if others}} In these, use this instead: {{others}}.{{/if}} Only commit if it has no remote. If the branch has an open PR, keep it up to date. If it has none, don't open one. Leave the other repositories alone.{{#if unclear}} Also {{unclear}}: it isn't clear where to push the branch there, so if the task needs it, stop and tell me.{{/if}} One review covers all of them together: give `review` the folder of each one you changed, in the same command."
   },
   reviewer: {
     plan: "This is planning only. Don't change anything in the project.",
@@ -194,10 +194,12 @@ function rulesFor(role, { goal, project, repos }) {
   if (goal === 'plan') return RULES[role].plan
   if (goal !== 'current-branch' || !(project || repos)) return RULES[role][repos ? 'inside' : 'work']
   if (!repos) return fill(RULES[role].here, { branch: project.branch, push: project.remote && pushCommand(project) })
-  const each = Object.entries(repos).filter(([, project]) => project)
+  const each = Object.keys(repos).sort().map((repo) => [repo, repos[repo]]).filter(([, project]) => project)
+  // All of the others, however many: one that's missing here would be pushed to the wrong place.
+  const isUsual = ({ remote, branch }) => pushCommand({ remote, branch }) === `git push origin refs/heads/${branch}:refs/heads/${branch}`
   return fill(RULES[role].hereInside, {
-    others: shortList(each.filter(([, { remote }]) => remote && remote !== 'origin').map(([repo, { remote }]) => `${repo} (${remote})`)),
-    unclear: shortList(each.filter(([, { unclear }]) => unclear).map(([repo]) => repo))
+    others: each.filter(([, project]) => project.remote && !isUsual(project)).map(([repo, project]) => `${repo}: \`${pushCommand(project)}\``).join(', '),
+    unclear: each.filter(([, { unclear }]) => unclear).map(([repo]) => repo).join(', ')
   })
 }
 

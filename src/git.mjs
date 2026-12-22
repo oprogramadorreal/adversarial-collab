@@ -163,6 +163,13 @@ function splitName(place, remotes) {
  * a branch with another name, only the user knows if that's the same one, or the one this was made from.
  */
 export async function remoteFor(folder, { branch, upstream }) {
+  const found = await findRemote(folder, { branch, upstream })
+  // Names that can't go in this command are refused now, and not after all the work.
+  if (found.remote) pushCommand({ ...found, branch })
+  return found
+}
+
+async function findRemote(folder, { branch, upstream }) {
   const remotes = await remotesOf(folder)
   if (!branch || !remotes.length) return {}
   // What the user told Git comes first. That's how people work who read from one repository and push to a fork.
@@ -174,13 +181,13 @@ export async function remoteFor(folder, { branch, upstream }) {
   if (followed && (!chosen || followed.remote === chosen)) {
     if (followed.name === branch) return { remote: followed.remote }
     if (followed.name !== (await mainBranchOf(folder, followed.remote))) {
-      throw new Problem(`It isn't clear where to push ${branch}, because it follows ${upstream}. If that's the same branch, give it that name here too: git branch -m ${followed.name}. If ${branch} was only made from it: git branch --unset-upstream. Then start again.`)
+      throw new Problem(`It isn't clear where to push ${branch}, because it follows ${upstream}. If that's the same branch, give it that name here too: git branch -m ${inAShell(followed.name)}. If ${branch} was only made from it: git branch --unset-upstream. Then start again.`)
     }
   }
   if (chosen) return { remote: chosen }
   const sameName = await git(folder, 'for-each-ref', '--format=%(refname:lstrip=2)', `refs/remotes/*/${branch}`)
   const places = (sameName ?? '').split('\n').filter((place) => splitName(place, remotes)?.name === branch)
-  if (places.length > 1) throw new Problem(`It isn't clear where to push ${branch}, because there's ${places.join(' and ')}. Choose the one to follow, like this: git branch -u ${places[0]}. Then start again.`)
+  if (places.length > 1) throw new Problem(`It isn't clear where to push ${branch}, because there's ${places.join(' and ')}. Choose the one to follow, like this: git branch -u ${inAShell(places[0])}. Then start again.`)
   return places.length ? { remote: splitName(places[0], remotes).remote } : { remote: remotes[0].name, isNew: true }
 }
 
@@ -188,10 +195,14 @@ export async function remoteFor(folder, { branch, upstream }) {
  * How to push it there. With both ends in full, none of Git's settings can send it somewhere else. What the
  * branch follows only changes when it's new there.
  */
-export function pushCommand({ remote, branch, isNew }) {
-  const both = `refs/heads/${branch}:refs/heads/${branch}`
-  // A branch from somebody else can have a name that a shell would run.
-  return `git push ${isNew ? '-u ' : ''}${remote} ${/^[\w./:-]+$/.test(both) ? both : `'${both.replaceAll("'", "'\\''")}'`}`
+export const pushCommand = ({ remote, branch, isNew }) =>
+  `git push ${isNew ? '-u ' : ''}${inAShell(remote)} ${inAShell(`refs/heads/${branch}:refs/heads/${branch}`)}`
+
+/** A name for a command line. In single quotes, PowerShell and the others all take everything as it is, but not a quote itself. */
+function inAShell(name) {
+  if (/^\w[\w./:-]*$/.test(name)) return name
+  if (/^-|["'\u2018-\u201B]/.test(name)) throw new Problem(`${name} can't go in a command safely, because of a character in that name. Give it a simpler name, then start again.`)
+  return `'${name}'`
 }
 
 async function mainBranchOf(folder, remote) {

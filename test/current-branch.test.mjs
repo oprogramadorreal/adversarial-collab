@@ -1,10 +1,12 @@
 // "Commits on this branch": the work stays on the branch that was checked out at the start.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { approve, block, commit, fakeGitHub, fakeOrca, folderWith, git, newProject, newRun, projectOnGitHub, work, write } from './helpers.mjs'
 import { pushCommand } from '../src/git.mjs'
 import { review } from '../src/review.mjs'
+import { seePrompts } from '../src/start.mjs'
 import { loadRun } from '../src/store.mjs'
 
 fakeGitHub()
@@ -222,9 +224,20 @@ describe('where the branch goes', { concurrency: 4 }, () => {
     assert.match(await check(), /^APPROVED/)
   })
 
-  test('a name that a shell would run is only a name', () => {
+  test('a name that a shell would run is only a name, in PowerShell too', async () => {
     assert.equal(pushCommand({ remote: 'origin', branch: 'fix/a_b-1.0' }), 'git push origin refs/heads/fix/a_b-1.0:refs/heads/fix/a_b-1.0')
-    assert.equal(pushCommand({ remote: 'origin', branch: '$(id);x' }), "git push origin 'refs/heads/$(id);x:refs/heads/$(id);x'")
+    assert.equal(pushCommand({ remote: 'team$docs', branch: '$(id);x' }), "git push 'team$docs' 'refs/heads/$(id);x:refs/heads/$(id);x'")
+    // Every shell has another way to write a quote inside of quotes.
+    for (const name of ["o'neil", 'o"neil', 'o\u2019neil']) {
+      for (const names of [{ remote: 'origin', branch: name }, { remote: name, branch: 'main' }]) assert.throws(() => pushCommand(names), /can't go in a command safely.*Give it a simpler name, then start again/)
+    }
+    assert.throws(() => pushCommand({ remote: '--all', branch: 'main' }), /can't go in a command safely/)
+
+    const folder = newProject()
+    git(folder, 'switch', '-qc', "team/o'neil")
+    const orca = fakeOrca()
+    await assert.rejects(newRun({ goal: 'current-branch', workspace: folder, orca }), /o'neil\S* can't go in a command safely/)
+    assert.equal(orca.launched.length, 0)
   })
 
   test('when it follows a branch with another name, the user has to say what that is, before any chat opens', async () => {
@@ -354,6 +367,24 @@ describe('in a folder with several repositories', { concurrency: 4 }, () => {
     assert.match(orca.sent[0].text, new RegExp(`/api" diff ${start.repos.api.head} [^]*/site" diff ${start.repos.site.head} `))
   })
 
+  test('the lead hears about every one that is pushed in another way, however many there are', async () => {
+    const names = Array.from({ length: 18 }, (_, index) => `repo-${String(index).padStart(2, '0')}`)
+    const folder = folderWith(Object.fromEntries(names.map((name) => [name, newProject({ remote: false })])))
+    for (const [index, name] of names.entries()) {
+      // Written directly, because starting Git this often is slow on Windows.
+      const config = readFileSync(join(folder, name, '.git', 'config'), 'utf8') + `\n[remote "${index ? 'fork' : 'team$docs'}"]\n\turl = nowhere\n`
+      write(folder, `${name}/.git/config`, index === 16 ? `${config}[remote]\n\tpushDefault = gone\n` : config)
+    }
+    write(folder, 'repo-17/.git/HEAD', "ref: refs/heads/o'neil\n")
+    const [lead] = await seePrompts({ lead: 'claude', reviewers: 1, goal: 'current-branch', workspace: folder })
+    assert.equal(lead.problem, '')
+    const [{ text }] = lead.results
+    assert.ok(text.includes("repo-00: `git push -u 'team$docs' refs/heads/main:refs/heads/main`, "))
+    for (const name of names.slice(1, 16)) assert.ok(text.includes(`${name}: \`git push -u fork refs/heads/main:refs/heads/main\``), name)
+    assert.match(text, /Also repo-16, repo-17: it isn't clear where to push/)
+    assert.doesNotMatch(text, /and \d+ more/)
+  })
+
   test('one where nobody knows where to push is left out, and the others go on', async () => {
     const site = newProject()
     git(site, 'switch', '-qc', 'redesign')
@@ -362,7 +393,7 @@ describe('in a folder with several repositories', { concurrency: 4 }, () => {
     git(docs, 'remote', 'rename', 'origin', 'mirror')
     const folder = folderWith({ api: newProject({ remote: false }), site, docs })
     const { orca, check } = await begin(folder)
-    assert.match(orca.launched[1].prompt, /`git push origin refs\/heads\/<branch>:refs\/heads\/<branch>`\. In these, use another remote instead of origin: docs \(mirror\)\. Only commit/)
+    assert.match(orca.launched[1].prompt, /`git push origin refs\/heads\/<branch>:refs\/heads\/<branch>`\. In these, use this instead: docs: `git push mirror refs\/heads\/main:refs\/heads\/main`\. Only commit/)
     assert.match(orca.launched[1].prompt, /Leave the other repositories alone\. Also site: it isn't clear where to push the branch there, so if the task needs it, stop and tell me\. One review/)
     addAndPush(join(folder, 'site'))
     await assert.rejects(check('site'), /^Problem: In site: It isn't clear where to push redesign, because it follows origin\/me\/redesign\. .*Then start again\. Tell the user\.$/)
