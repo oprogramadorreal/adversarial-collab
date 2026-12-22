@@ -66,8 +66,10 @@ If you turned on the slash command, turn it off in the panel first. Then remove 
 
 Your tasks, with their reviews and plans, stay in the `.adversarial-collab` folder in your home folder. Delete it if you don't need them any more.
 
-## Change it
+## Questions and changes
 
-Want your agents to be told something else? The prompts are two text files. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to change and test the plugin.
+Something doesn't work, or you miss something? [Open an issue](https://github.com/oprogramadorreal/adversarial-collab/issues).
+
+You can also change the plugin yourself. What the agents are told, for example, is in two text files. [CONTRIBUTING.md](CONTRIBUTING.md) shows how.
 
 [MIT license](LICENSE)
