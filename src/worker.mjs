@@ -2,7 +2,7 @@
 // stops when it's been idle, so everything it knows comes from the runs on disk.
 import { execFile } from 'node:child_process'
 import { mkdirSync, watch } from 'node:fs'
-import { relative } from 'node:path'
+import { join, relative } from 'node:path'
 import { tipOf } from './git.mjs'
 import { addCommand, hasCommand, removeCommand } from './install.mjs'
 import { chooseModel, chosenModels } from './models.mjs'
@@ -10,7 +10,7 @@ import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { changePrompt, seePrompts, settingsNow, startRun } from './start.mjs'
-import { listRuns, runsFolder } from './store.mjs'
+import { commitsOf, listRuns, runsFolder } from './store.mjs'
 import { approvedRound, viewOf } from './view.mjs'
 
 let watcher
@@ -86,9 +86,10 @@ export function deactivate() {
 }
 
 async function look(run, cli) {
-  const { branch } = approvedRound(run) ?? {}
-  const [chats, tip] = await Promise.all([cli.agents(), branch ? tipOf(run.workspace, branch) : null])
-  return viewOf(run, { chats, tip })
+  const round = approvedRound(run)
+  const approved = round ? commitsOf(run, round) : []
+  const [chats, ...tips] = await Promise.all([cli.agents(), ...approved.map(({ repo, branch }) => tipOf(join(run.workspace, repo), branch))])
+  return viewOf(run, { chats, tips })
 }
 
 /** Orca keeps a few IDs from panels because they contain a path. Then it's the workspace in front. */

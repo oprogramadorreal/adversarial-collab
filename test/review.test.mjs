@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { before, describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { approve, assistant, block, commit, fakeGitHub, fakeOrca, git, lateBy, newFolder, newProject, newRun, projectOnGitHub, tools, user, verdict, work, write } from './helpers.mjs'
+import { approve, assistant, block, commit, fakeGitHub, fakeOrca, folderWith, git, lateBy, newFolder, newProject, newRun, projectOnGitHub, tools, user, verdict, work, write } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { review, verdictIn } from '../src/review.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
@@ -442,9 +442,9 @@ describe('reviewing a commit', { concurrency: 4 }, () => {
     const { id, orca, workspace } = await newRun({ goal: 'pr', workspace: newProject({ remote: false }), orca: fakeOrca(approve) })
     work(workspace)
     // A link from an earlier round doesn't outlive a round that finds none.
-    await updateRun(id, (run) => void (run.pullRequest = 'https://example.com/pull/1'))
+    await updateRun(id, (run) => void (run.pullRequests = { '': 'https://example.com/pull/1' }))
     assert.match(await review(id, { orca }), /^APPROVED[^]*tell the user the branch is ready\. Don't merge it\.$/)
-    assert.equal(loadRun(id).pullRequest, null)
+    assert.deepEqual(loadRun(id).pullRequests, { '': null })
   })
 
   test("the user's own uncommitted files are named to the reviewer", async () => {
@@ -464,6 +464,134 @@ describe('reviewing a commit', { concurrency: 4 }, () => {
     assert.equal(run.asks.length, 3)
     assert.ok(run.asks.every((item) => Object.values(item.to).every(({ reply }) => reply === 'Noted.')))
     rmSync(plan)
+  })
+})
+
+describe('reviewing several repositories', { concurrency: 4 }, () => {
+  /** A run in a folder with these projects, and a way to review some of them. */
+  async function folderRun(projects, answer = approve) {
+    const workspace = folderWith(projects)
+    const { id, orca } = await newRun({ goal: 'pr', workspace, orca: fakeOrca(answer) })
+    return { id, orca, workspace, at: (repo) => join(workspace, repo), check: (...repos) => review(id, { orca, repos }) }
+  }
+
+  test('one approval covers the exact commits in all of them, with and without a remote', async () => {
+    const { id, orca, at, check } = await folderRun({ 'my api': newProject(), site: newProject({ remote: false }), docs: newProject() })
+    const start = git(at('site'), 'rev-parse', 'HEAD')
+    const [api, site] = [work(at('my api')), work(at('site'))]
+    const text = await check('site', './my api/', at('site'))
+    assert.match(text, new RegExp(`^APPROVED: commits ${api} in my api, ${site} in site \\(round 1 of 3\\)[^]*latest commit is still ${api} `))
+    const [{ text: asked }] = orca.sent
+    assert.match(asked, new RegExp(`Repository: ${at('site').replaceAll('\\', '/')}\nCommit: ${site}\nBranch: feature\nEverything it changes: git -C "[^"]*/site" diff ${start} ${site}\n`))
+    assert.match(asked, /^2 repositories, reviewed together\. Fingerprint of all of them: ([0-9a-f]{16})$[^]*^VERDICT: APPROVE r1-\w+ \1$/m)
+    assert.doesNotMatch(asked, /not in this review/)
+
+    assert.match(await check('my api', 'site'), /Nothing has changed since this verdict/, 'in any order')
+    work(at('site'), 'export const answer = 43\n')
+    orca.answer = block
+    assert.match(await check('my api', 'site'), /^BLOCKED: .*round 2 of 3/)
+    assert.equal(loadRun(id).status, 'running', 'the old approval is gone')
+  })
+
+  test('a commit in any of them during the review cancels the approval', async () => {
+    const { orca, at, check } = await folderRun({ api: newProject({ remote: false }), site: newProject({ remote: false }) })
+    work(at('api'))
+    work(at('site'))
+    orca.answer = (text) => {
+      work(at('site'), 'export const answer = 44\n')
+      return approve(text)
+    }
+    assert.match(await check('api', 'site'), /^OUTDATED: .*The latest commit changed during the review/)
+    orca.answer = (text) => {
+      write(at('api'), 'app.js', 'half done')
+      return approve(text)
+    }
+    assert.match(await check('api', 'site'), /^OUTDATED: .*In api: These files aren't committed/)
+  })
+
+  test('the same commit in another copy is another review', async () => {
+    const project = newProject({ remote: false })
+    const copy = newFolder()
+    cpSync(project, copy, { recursive: true })
+    const { orca, at, check } = await folderRun({ one: project, two: copy })
+    work(at('one'))
+    rmSync(at('two'), { recursive: true })
+    cpSync(at('one'), at('two'), { recursive: true })
+    assert.match(await check('one'), /^APPROVED: commit \w+ in one \(round 1 of 3\)/)
+    assert.match(await check('two'), /^APPROVED: commit \w+ in two \(round 2 of 3\)[^]*the branch is ready/)
+    assert.equal(orca.sent.length, 2)
+  })
+
+  test('the lead has to name them, and the reviewers hear about any other that changed', async () => {
+    const { orca, at, check } = await folderRun({ api: newProject({ remote: false }), site: newProject({ remote: false }), docs: newProject({ remote: false }) })
+    await assert.rejects(check(), /Name every one you changed, in one command: review \S+ <repo folder>\.\.\.\nNone of them has changed/)
+    work(at('api'))
+    write(at('docs'), 'notes.txt', 'mine')
+    await assert.rejects(check(), /Different from when the task started: api, docs$/)
+    for (const wrong of ['apu', '..', '.', '../api', 'api/src']) await assert.rejects(check('api', wrong), /There's no repository ".*There are: api, docs, site$/s)
+    await assert.rejects(check('api', 'site'), /^Problem: In site: You're on main\. Move your work to its own branch/)
+    assert.equal(orca.sent.length, 0)
+    assert.match(await check('api'), /^APPROVED/)
+    assert.match(orca.sent[0].text, /but not in this review: docs\. That can be the user's own work/)
+  })
+
+  test('a repository that the task creates can be reviewed too', async () => {
+    const { orca, at, workspace, check } = await folderRun({ api: newProject({ remote: false }) })
+    cpSync(at('api'), join(workspace, 'new'), { recursive: true })
+    assert.match(await check('new'), /^APPROVED: commit \w+ in new /)
+    assert.match(orca.sent[0].text, /diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904 /)
+  })
+
+  test('one that Git could not read at the start is not taken for a new one', async () => {
+    const workspace = folderWith({ api: newProject({ remote: false }), site: newProject({ remote: false }) })
+    const config = readFileSync(join(workspace, 'site', '.git', 'config'), 'utf8')
+    write(workspace, 'site/.git/config', '[broken')
+    const { id, orca } = await newRun({ goal: 'pr', workspace, orca: fakeOrca(approve) })
+    write(workspace, 'site/.git/config', config)
+    await assert.rejects(review(id, { orca, repos: ['site'] }), /In site: Git couldn't read this repository when the task started/)
+    work(join(workspace, 'site'))
+    await assert.rejects(review(id, { orca, repos: ['site'] }), /In site: Git couldn't read this repository when the task started/)
+    work(join(workspace, 'api'))
+    assert.match(await review(id, { orca, repos: ['api'] }), /^APPROVED/)
+    assert.match(orca.sent[0].text, /not in this review: site\./)
+  })
+
+  test('losing the network for one of them costs nothing either', async () => {
+    const { orca, at, check } = await folderRun({ api: newProject() })
+    work(at('api'))
+    const url = git(at('api'), 'remote', 'get-url', 'origin')
+    orca.answer = (text) => {
+      git(at('api'), 'remote', 'set-url', 'origin', `${url}-gone`)
+      return approve(text)
+    }
+    await assert.rejects(check('api'), /In api: Couldn't reach origin/)
+    git(at('api'), 'remote', 'set-url', 'origin', url)
+    assert.match(await check('api'), /^APPROVED: .*round 1 of 3/)
+    assert.equal(orca.sent.length, 1)
+  })
+
+  test('without its remote, a commit that had one is no longer what was approved', async () => {
+    const { orca, at, check } = await folderRun({ api: newProject() })
+    work(at('api'))
+    orca.answer = (text) => {
+      git(at('api'), 'remote', 'remove', 'origin')
+      return approve(text)
+    }
+    assert.match(await check('api'), /^OUTDATED: /)
+  })
+
+  test('a round from version 1.1 is still the same review', async () => {
+    const { id, orca, workspace } = await newRun({ goal: 'pr', workspace: newProject(), orca: fakeOrca(approve) })
+    work(workspace)
+    assert.match(await review(id, { orca }), /^APPROVED/)
+    await updateRun(id, (run) => {
+      const [{ commits: [{ branch, base }], ...round }] = run.rounds
+      run.rounds = [{ ...round, branch, base }]
+      delete run.pullRequests
+      run.pullRequest = null
+    })
+    assert.match(await review(id, { orca }), /^APPROVED: commit \w+ \(round 1 of 3\)[^]*Nothing has changed[^]*PR's latest commit is still/)
+    assert.equal(orca.sent.length, 1)
   })
 })
 
@@ -490,6 +618,24 @@ describe('reviewing a pull request', () => {
     assert.match(orca.sent[0].text, new RegExp(`git diff ${release} `))
   })
 
+  test('each repository in a folder has its own', async () => {
+    const [one, two] = [projectOnGitHub(), projectOnGitHub()]
+    one.has({})
+    two.has({ url: `${two.link}2` })
+    const workspace = folderWith({ api: one.folder, site: two.folder })
+    const { id, orca } = await newRun({ goal: 'pr', workspace, orca: fakeOrca(approve) })
+    const text = await review(id, { orca, repos: ['api', 'site'] })
+    assert.match(text, /^APPROVED: commits [^]*for each PR, confirm that its latest commit is still the one above/)
+    assert.deepEqual(loadRun(id).pullRequests, { api: one.link, site: `${two.link}2` })
+    assert.match(orca.sent[0].text, new RegExp(`/api" diff ${one.release} [^]*/site" diff ${two.release} `))
+
+    // Leaving one out for a round is no reason to forget its pull request, and what it's compared with.
+    assert.match(await review(id, { orca, repos: ['site'] }), /^APPROVED: .*round 2 of 3/)
+    assert.equal(loadRun(id).pullRequests.api, one.link)
+    write(workspace, 'api/.git/gh-fails', "GraphQL: Could not resolve to a Repository with the name 'a/b'. (repository)")
+    await assert.rejects(review(id, { orca, repos: ['api', 'site'] }), /In api: Couldn't ask GitHub about the pull request\. Try again/)
+  })
+
   test('its link is always the one that is open now', async () => {
     const { folder, link, has } = projectOnGitHub()
     has()
@@ -499,17 +645,17 @@ describe('reviewing a pull request', () => {
       return approve(text)
     }
     assert.match(await review(id, { orca }), /^APPROVED/)
-    assert.equal(loadRun(id).pullRequest, link, 'opened during the review')
+    assert.deepEqual(loadRun(id).pullRequests, { '': link }, 'opened during the review')
 
     has({ baseRefName: 'main', url: `${link}2` })
     assert.match(await review(id, { orca }), /^APPROVED: .*round 1 of 3[^]*Nothing has changed/)
-    assert.equal(loadRun(id).pullRequest, `${link}2`, 'opened again')
+    assert.deepEqual(loadRun(id).pullRequests, { '': `${link}2` }, 'opened again')
 
     orca.answer = (text) => {
       write(folder, 'app.js', 'half done')
       return approve(text)
     }
     assert.match(await review(id, { orca, note: 'Once more.' }), /^OUTDATED: .*These files aren't committed/)
-    assert.equal(loadRun(id).pullRequest, `${link}2`, "still there when the last look can't tell")
+    assert.deepEqual(loadRun(id).pullRequests, { '': `${link}2` }, "still there when the last look can't tell")
   })
 })

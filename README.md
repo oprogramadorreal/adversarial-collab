@@ -71,7 +71,7 @@ Words like `{{task}}` are filled in when a task starts. If you take out one that
 4. When all of them approve, the lead marks the pull request as ready. **It never merges. That's up to you.**
 5. If they still disagree after three rounds, they stop and you get both sides.
 
-If your project has no remote, you get a local branch. If you only want a plan, nothing in your project changes.
+If your project has no remote, you get a local branch. If it's a folder with several repositories inside, you get a branch and a pull request in each one that had to change, and one approval for all of them together. If you only want a plan, nothing in your project changes.
 
 ## Good to know
 

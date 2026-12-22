@@ -31,7 +31,7 @@ export type View = {
   notice: { tone: Tone; title: string; text: string } | null
   agents: { name: string; role: string; setup: string | null; sessionId: string | null; doing: string; tone: Tone }[]
   rounds: { title: string; detail: string; tone: Tone }[]
-  pullRequest: string | null
+  pullRequests: { url: string; label: string }[]
   plan: string | null
   retry: { task: string; reviewers: string; goal: string } | null
 }

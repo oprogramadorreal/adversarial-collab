@@ -1,7 +1,8 @@
 // What Git says about the project. The review trusts this, never what the lead says.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
@@ -78,6 +79,50 @@ export async function lookAt(folder) {
   return found
 }
 
+/**
+ * The repositories inside a folder that isn't one itself, by their path from there. It looks three
+ * levels deep, so client/project is found too, and never inside a repository or through a link.
+ */
+export async function reposIn(folder, levels = 3) {
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => [])
+  const folders = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+  const found = await Promise.all(folders.map(async ({ name }) => {
+    if (existsSync(join(folder, name, '.git'))) return [name]
+    return levels > 1 ? (await reposIn(join(folder, name), levels - 1)).map((repo) => `${name}/${repo}`) : []
+  }))
+  return found.flat().sort()
+}
+
+/** The commit and the uncommitted files of each of these repositories, or null for one that Git can't read. */
+async function lookAtEach(folder, repos) {
+  const found = {}
+  // Not all at once: there can be hundreds, and a Mac only lets a program have so many open files.
+  for (let i = 0; i < repos.length; i += 16) {
+    await Promise.all(repos.slice(i, i + 16).map(async (repo) => {
+      const project = await lookAt(join(folder, repo))
+      found[repo] = project && { head: project.head, changes: project.changes }
+    }))
+  }
+  return found
+}
+
+/** What a run remembers about each repository in a folder. Null when the folder has none, or is one itself. */
+export async function lookInside(folder) {
+  if (existsSync(join(folder, '.git'))) return null
+  const repos = await reposIn(folder)
+  if (!repos.length) return null
+  const found = await lookAtEach(folder, repos)
+  if (!Object.values(found).some(Boolean)) throw new Problem(`Git can't read any of the repositories in this folder. Run git status in ${repos[0]} to see why.`)
+  return found
+}
+
+/** The repositories that aren't as they were at the start, whoever changed them. */
+export async function changedRepos(folder, start) {
+  const now = await lookAtEach(folder, await reposIn(folder))
+  const isSame = (a, b) => (!a || !b ? a === b : a.head === b.head && Object.keys({ ...a.changes, ...b.changes }).every((path) => a.changes[path] === b.changes[path]))
+  return Object.keys(now).filter((repo) => !isSame(start[repo], now[repo])).sort()
+}
+
 function contentMark(file) {
   try {
     const { size, mtimeMs } = statSync(file)
@@ -114,7 +159,11 @@ async function mainBranchOf(folder, remote) {
  */
 export async function commitToReview({ workspace, goal, start, pullRequest: known }) {
   const project = await lookAt(workspace)
-  if (!project) throw new Problem("This folder isn't a Git repository yet, so there's no commit to review.")
+  if (!project) {
+    throw new Problem(existsSync(join(workspace, '.git'))
+      ? "Git can't read this repository. Run git status in it to see why."
+      : "This folder isn't a Git repository yet, so there's no commit to review.")
+  }
   const { head, branch, upstream, changes } = project
   if (!head) throw new Problem("There's no commit to review yet.")
   if (!branch) throw new Problem("You're not on a branch. Switch to the one with your work.")

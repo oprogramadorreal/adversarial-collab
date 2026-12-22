@@ -70,6 +70,18 @@ function read(file) {
   }
 }
 
+/**
+ * The commits that a round is about, one for each repository. `repo` is its path in the workspace, or
+ * empty when that's the repository itself. Up to version 1.1 there was only one, in the round itself.
+ */
+export function commitsOf(run, { commits, target, branch, base }) {
+  if (run.goal === 'plan') return []
+  return commits ?? [{ repo: '', id: target, branch, base, isPushed: run.goal === 'pr' }]
+}
+
+/** The link of each repository's pull request, or null when it has none. Up to version 1.1 there was only one. */
+export const pullRequestsOf = (run) => run.pullRequests ?? (run.pullRequest ? { '': run.pullRequest } : {})
+
 /** Newest first. */
 export function listRuns() {
   let ids = []

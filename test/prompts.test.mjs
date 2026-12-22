@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fakeOrca, newFolder, newProject, write } from './helpers.mjs'
+import { fakeOrca, folderWith, newFolder, newProject, write } from './helpers.mjs'
 import { fill, originalPrompt } from '../src/prompts.mjs'
 import { changePrompt, seePrompts, startRun, titleOf } from '../src/start.mjs'
 
@@ -105,6 +105,14 @@ test("a text that wouldn't work in some task is refused, and the last good one s
     assert.equal(lead.text, LEAD)
     changePrompt('lead', lead.original)
   })
+})
+
+test('a text of your own also says how to work in a folder with several repositories', async () => {
+  changePrompt('lead', LEAD)
+  const [lead] = await seePrompts({ lead: 'claude', reviewers: 1, goal: 'pr', workspace: folderWith({ api: newProject({ remote: false }) }) })
+  assert.equal(lead.isOwn, true)
+  assert.match(lead.results[0].text, /several inside\. In each one you change, create a branch[^]*review RUN-NAME <repo folder>\.\.\./)
+  changePrompt('lead', lead.original)
 })
 
 test('a file changed by hand is checked too, before any chat opens', async () => {

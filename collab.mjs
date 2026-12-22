@@ -14,7 +14,7 @@ const HELP = `Adversarial Collab
 
 For the lead of a run:
   node collab.mjs ask <run> <message file> [--to A|B]
-  node collab.mjs review <run> [<plan file>] [--note <file>] [--extra-rounds <n>]
+  node collab.mjs review <run> [<plan file> | <repo folder>...] [--note <file>] [--extra-rounds <n>]
   node collab.mjs status [<run>]
 
 To start one from an open chat (the slash command does this):
@@ -30,9 +30,9 @@ async function runAsk([id, file], { to, wait }) {
   return ask(id, readText(file), { to, waitSeconds: wait })
 }
 
-async function runReview([id, plan], { note, wait, 'extra-rounds': extra }) {
+async function runReview([id, ...named], { note, wait, 'extra-rounds': extra }) {
   if (!id) throw new Problem('Usage: review <run>')
-  return review(id, { plan, note: note && readText(note), extraRounds: extra ?? 0, waitSeconds: wait })
+  return review(id, { plan: named[0], repos: named, note: note && readText(note), extraRounds: extra ?? 0, waitSeconds: wait })
 }
 
 async function runStatus([id]) {

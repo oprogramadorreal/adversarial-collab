@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, test } from 'node:test'
-import { commit, fakeGitHub, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
-import { commitToReview, EMPTY_TREE, lookAt } from '../src/git.mjs'
+import { commit, fakeGitHub, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
+import { changedRepos, commitToReview, EMPTY_TREE, lookAt, lookInside, reposIn } from '../src/git.mjs'
 
 fakeGitHub()
 
@@ -12,6 +12,45 @@ async function begin(workspace, goal = 'pr') {
   const project = await lookAt(workspace)
   return { workspace, goal, start: { head: project?.head ?? null, changes: project?.changes ?? {} } }
 }
+
+describe('a folder with several repositories', { concurrency: 4 }, () => {
+  test('they are found a few levels deep, but not inside each other or in hidden folders', async () => {
+    const local = () => newProject({ remote: false })
+    const folder = folderWith({ 'my api': local(), 'my api/vendor/lib': local(), 'client/site': local(), 'a/b/c/too-deep': local(), 'node_modules/package': local(), '.cache/copy': local() })
+    write(folder, 'notes.txt', 'not a folder')
+    assert.deepEqual(await reposIn(folder), ['client/site', 'my api'])
+    assert.deepEqual(await reposIn(join(folder, 'gone')), [])
+    assert.equal(await lookInside(newFolder()), null)
+    assert.equal(await lookInside(join(folder, 'my api')), null, 'a repository is not a folder of repositories')
+  })
+
+  test('what was there at the start is remembered for each one, and any change shows', async () => {
+    const folder = folderWith({ api: newProject({ remote: false }), site: newProject({ remote: false }), docs: newProject({ remote: false }) })
+    write(join(folder, 'site'), 'notes.txt', 'mine')
+    const start = await lookInside(folder)
+    assert.deepEqual(Object.entries(start).map(([repo, { head, changes }]) => [repo, head.length, Object.keys(changes)]).sort(), [['api', 40, []], ['docs', 40, []], ['site', 40, ['notes.txt']]])
+    assert.deepEqual(await changedRepos(folder, start), [])
+    write(join(folder, 'site'), 'notes.txt', 'changed')
+    work(join(folder, 'api'))
+    git(folder, 'init', '-q', 'new')
+    assert.deepEqual(await changedRepos(folder, start), ['api', 'new', 'site'])
+  })
+
+  test('one that Git cannot read is not taken for a folder without repositories', async () => {
+    const folder = newFolder()
+    mkdirSync(join(folder, 'api', '.git'), { recursive: true })
+    const some = folderWith({ api: newProject({ remote: false }), site: newProject({ remote: false }) })
+    const config = readFileSync(join(some, 'site', '.git', 'config'), 'utf8')
+    write(some, 'site/.git/config', '[broken')
+    const start = await lookInside(some)
+    assert.deepEqual([start.api.head.length, start.site], [40, null])
+    assert.deepEqual(await changedRepos(some, start), [])
+    write(some, 'site/.git/config', config)
+    assert.deepEqual(await changedRepos(some, start), ['site'])
+    await assert.rejects(lookInside(folder), /Git can't read any of the repositories in this folder\. Run git status in api/)
+    await assert.rejects(commitToReview({ workspace: join(folder, 'api'), goal: 'pr', start: { head: null, changes: {} } }), /Git can't read this repository/)
+  })
+})
 
 describe('the commit to review', { concurrency: 4 }, () => {
   test('is the pushed head of the branch, compared with where it left main', async () => {
