@@ -6,6 +6,27 @@ A plugin for [Orca](https://orca.dev) that makes Claude Code and Codex check eac
 
 You write a task. One agent leads and does the work, and the other one looks for what's wrong with it. They go back and forth in open chat tabs until the reviewer approves the exact final commit. You can watch all of it and step in at any time.
 
+<table>
+  <tr>
+    <th>You write the task</th>
+    <th>The agents work until they agree</th>
+  </tr>
+  <tr>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/form-dark.png">
+        <img src="images/form-light.png" width="360" alt="The form in Orca's sidebar: what you want done, who leads, how many reviewers, and what to finish with.">
+      </picture>
+    </td>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/approved-dark.png">
+        <img src="images/approved-light.png" width="360" alt="A finished task: one reviewer blocked the first round, both approved the second, and a button opens the pull request.">
+      </picture>
+    </td>
+  </tr>
+</table>
+
 ## Install
 
 You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and [Node.js](https://nodejs.org) 22 or newer. For pull requests on GitHub, also the [GitHub CLI](https://cli.github.com), signed in. Your project has to be on the same computer, not on a server or in WSL.

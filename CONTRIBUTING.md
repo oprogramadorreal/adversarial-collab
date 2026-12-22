@@ -20,6 +20,8 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 
 In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs`. **See the prompts** in the panel shows the result.
 
+The pictures in the README show two states from [src/panel.check.ts](src/panel.check.ts), `form with text` and `approved`. If the panel looks different afterwards, draw them again with `orca-ide plugin shot` on one of GitHub's Linux computers. Don't do it on your own: Orca sometimes captures its own window instead, with the names of your projects.
+
 ## Test it
 
 ```
