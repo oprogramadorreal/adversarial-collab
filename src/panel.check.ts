@@ -6,7 +6,7 @@ const context = { workspaceId: 'identity:my-app', branch: 'main', displayName: '
 const workspace = { id: context.workspaceId, name: 'my-app', branch: 'main', isOnThisComputer: true }
 
 const levels = (...values: string[]) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
-const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'max')): Model => ({ id, label, isDefault, efforts })
+const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'extra high', 'max')): Model => ({ id, label, isDefault, efforts })
 const models = {
   claude: { models: [model('opus', 'Opus 5.6', true), model('fable', 'Fable 5.2'), model('haiku', 'Haiku 4.5', false, [])], problem: '' },
   codex: { models: [model('astra', 'GPT-6.3-Astra', true), model('luna', 'GPT-6-Luna')], problem: '' }
@@ -67,7 +67,7 @@ export default defineCheck({
     ...seeing(null, {
       'collab.look': {
         workspace, run: null, hasCommand: false,
-        chosen: { lead: { claude: { model: 'fable', effort: 'high' } }, A: { codex: { model: 'astra', effort: 'max' } }, B: { codex: { model: 'gone', effort: 'low' } } }
+        chosen: { lead: { claude: { model: 'fable', effort: 'extra high' } }, A: { codex: { model: 'astra', effort: 'max' } }, B: { codex: { model: 'gone', effort: 'low' } } }
       }
     }),
     persisted: { workspace: twoReviewers }

@@ -246,8 +246,8 @@ const choices = () => asked('collab.choose').map(({ input }) => input as ModelCh
 
 test('every agent has its own model and effort', async () => {
   await open()
-  assert.deepEqual(optionsOf(model('the lead')), ['Opus 5.6 (default)', 'Opus 5.6', 'Haiku 4.5'])
-  assert.deepEqual(optionsOf(model('the reviewer')), ['GPT-6.3-Astra (default)', 'GPT-6.3-Astra', 'GPT-6-Luna'])
+  assert.deepEqual(optionsOf(model('the lead')), ['Opus 5.6, default', 'Opus 5.6', 'Haiku 4.5'])
+  assert.deepEqual(optionsOf(model('the reviewer')), ['GPT-6.3-Astra, default', 'GPT-6.3-Astra', 'GPT-6-Luna'])
   await panel.select({ label: 'Reviewers' }, '2')
   await panel.select(model('reviewer B'), 'luna')
   await panel.select(effort('reviewer B'), 'high')
@@ -255,7 +255,7 @@ test('every agent has its own model and effort', async () => {
   assert.deepEqual(['reviewer A', 'reviewer B', 'the lead'].map((who) => panel.valueOf(model(who))), ['default', 'luna', 'default'])
   // The other agent leads now, so these are other choices.
   await panel.select({ label: 'Who leads' }, 'codex')
-  assert.deepEqual(optionsOf(model('reviewer B')), ['Opus 5.6 (default)', 'Opus 5.6', 'Haiku 4.5'])
+  assert.deepEqual(optionsOf(model('reviewer B')), ['Opus 5.6, default', 'Opus 5.6', 'Haiku 4.5'])
   assert.equal(panel.valueOf(model('reviewer B')), 'default')
   await panel.select({ label: 'Who leads' }, 'claude')
   assert.equal(panel.valueOf(effort('reviewer B')), 'high')
@@ -293,19 +293,19 @@ test('without a list, it says why and the default still works', async () => {
 
 test('the last lists are there at once, and stay when a new one fails', async () => {
   await open({ noCodex: 'Codex is signed out.', persisted: { plugin: { models: { of: here.id, ...MODELS } } } })
-  assert.deepEqual(optionsOf(model('the reviewer')), ['GPT-6.3-Astra (default)', 'GPT-6.3-Astra', 'GPT-6-Luna'])
+  assert.deepEqual(optionsOf(model('the reviewer')), ['GPT-6.3-Astra, default', 'GPT-6.3-Astra', 'GPT-6-Luna'])
   assert.ok(sees(/can't list the models of Codex/))
 })
 
 test('the default of one project is never shown in another one', async () => {
   const world = { noCodex: '' }
   await open(world)
-  assert.equal(optionsOf(model('the reviewer'))[0], 'GPT-6.3-Astra (default)')
+  assert.equal(optionsOf(model('the reviewer'))[0], 'GPT-6.3-Astra, default')
   world.noCodex = 'Codex is signed out.'
   await goTo(elsewhere)
   assert.deepEqual(optionsOf(model('the reviewer')), ['Default model', 'GPT-6.3-Astra', 'GPT-6-Luna'])
   assert.equal(panel.find(effort('the reviewer'))?.props.disabled, true, 'an effort alone would choose the wrong model')
-  assert.equal(optionsOf(model('the lead'))[0], 'Opus 5.6 (default)')
+  assert.equal(optionsOf(model('the lead'))[0], 'Opus 5.6, default')
   assert.ok(sees(/can't list the models of Codex: Codex is signed out/))
 })
 

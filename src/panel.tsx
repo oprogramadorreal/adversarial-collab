@@ -247,7 +247,7 @@ function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: strin
           labelHidden
           value={model || DEFAULT}
           options={withChosen([
-            { value: DEFAULT, label: usual ? `${usual.label} (default)` : 'Default model' },
+            { value: DEFAULT, label: usual ? `${usual.label}, default` : 'Default model' },
             ...offered.map(({ id, label }) => ({ value: id, label }))
           ], model)}
           onChange={(value) => {
