@@ -130,13 +130,19 @@ describe('the commit to review', { concurrency: 4 }, () => {
   }
 
   test('is compared with the base of its open pull request', async () => {
-    const { folder, main, release, link, found } = await onGitHub()
+    const { folder, main, release, link, run, has, found } = await onGitHub()
     assert.deepEqual(await found({}), [release, link])
     assert.deepEqual(await found(), [main, null])
     // Somebody else's branch can have the same name. This commit is what counts.
     const other = { url: 'another one', headRefOid: release }
     assert.deepEqual(await found(other), [main, null])
     assert.deepEqual(await found(other, {}), [release, link])
+
+    // Right after a push, GitHub can still show the commit before.
+    has({ headRefOid: main })
+    await assert.rejects(commitToReview({ ...run, pullRequest: link }), { message: /pull\/1 doesn't have your latest commit, [0-9a-f]{12}, yet.*Try again/, isTemporary: true })
+    has({ headRefOid: main }, { url: `${link}2` })
+    assert.equal((await commitToReview({ ...run, pullRequest: link })).pullRequest, `${link}2`)
 
     // The branch can have another name there.
     git(folder, 'push', '-qu', 'origin', 'feature:me/feature')

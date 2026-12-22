@@ -170,8 +170,12 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
  */
 async function openPullRequest(workspace, branch, commit, known) {
   const found = await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName')
-  const pullRequest = JSON.parse(found ?? '[]').find(({ headRefOid }) => headRefOid === commit)
-  if (!pullRequest) return null
+  const open = JSON.parse(found ?? '[]')
+  const pullRequest = open.find(({ headRefOid }) => headRefOid === commit)
+  if (!pullRequest) {
+    if (!open.some(({ url }) => url === known)) return null
+    throw new Problem(`${known} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
+  }
   const { hostname, pathname } = new URL(pullRequest.url)
   const [, owner, repo] = pathname.split('/')
   const compare = `repos/${owner}/${repo}/compare/${encodeURIComponent(pullRequest.baseRefName)}...${commit}`
