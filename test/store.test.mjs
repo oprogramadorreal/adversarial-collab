@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import './helpers.mjs'
-import { createRun, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
+import { newFolder } from './helpers.mjs'
+import { createRun, listRuns, loadRun, replaceFile, runFolder, updateRun } from '../src/store.mjs'
 
 const newRun = (more) => createRun({ title: 'Test', createdAt: Date.now(), count: 0, ...more })
 
@@ -91,6 +91,14 @@ test('a command without its lock cannot save', async () => {
   })
   await assert.rejects(change, /took over this run[^]*same command again/)
   assert.equal(loadRun(id).count, 0)
+})
+
+test('a file that cannot be replaced leaves nothing behind', () => {
+  const folder = newFolder()
+  // A folder that isn't empty is in the way.
+  mkdirSync(join(folder, 'notes.md', 'inside'), { recursive: true })
+  assert.throws(() => replaceFile(join(folder, 'notes.md'), 'new'))
+  assert.deepEqual(readdirSync(folder), ['notes.md'])
 })
 
 test('unknown and unsafe run names are explained', () => {

@@ -120,8 +120,11 @@ export function replaceFile(file, text) {
     try {
       return renameSync(next, file)
     } catch (error) {
-      if (attempt >= 20) throw error
-      pause(25)
+      if (attempt < 20) pause(25)
+      else {
+        rmSync(next, { force: true })
+        throw error
+      }
     }
   }
 }

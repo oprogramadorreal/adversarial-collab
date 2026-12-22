@@ -20,7 +20,7 @@ You lead the task from this chat. Your reviewers are the other agent, each in a 
 3. **Open the reviewers:**
 
    ```
-   node "{{helper}}" start --brief "<brief file>"
+   node {{helper}} start --brief "<brief file>"
    ```
 
    - Add `--reviewers 2` if the user wants two reviewers.
@@ -28,5 +28,3 @@ You lead the task from this chat. Your reviewers are the other agent, each in a 
    - In Codex, run it with escalated permissions: the sandbox can't reach Orca.
 
 4. **Follow what it prints.** Those are your instructions for the rest of the task.
-
-<!-- Added by the Adversarial Collab plugin for Orca, which keeps this file up to date. -->

@@ -28,12 +28,12 @@ You lead this task. Your assigned reviewer is a {{reviewer_agent}} agent, open i
 
 **How to talk to {{#if two}}them{{else}}it{{/if}}**
 - Ask anything: write your message to a file outside the repo (the temp folder works), then run
-  `node "{{helper}}" ask {{run}} <file>`
+  `node {{helper}} ask {{run}} <file>`
 {{#if two}}
   Both answer. Add `--to A` or `--to B` to ask only one.
 {{/if}}
 - Ask for a verdict:
-  `node "{{helper}}" review {{run}}{{#if plan}} <plan file>{{/if}}`
+  `node {{helper}} review {{run}}{{#if plan}} <plan file>{{/if}}`
   To answer a blocking point with evidence, add `--note <file>`.
 
 Each command prints the {{#if two}}replies{{else}}reply{{/if}} and can take up to 10 minutes, so give it that long or run it in the background. If it says "still working", run the same command again.

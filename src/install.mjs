@@ -18,7 +18,9 @@ export const pluginKey = isInstalled ? basename(dirname(here)) : 'local.adversar
  * What the agents run. Orca deletes the folder of an old version, and people allow this command by its
  * path. So for an installed plugin it's a small file that never moves and finds the current version.
  */
-export const helperPath = () => join(isInstalled ? dataFolder() : here, 'collab.mjs').replaceAll('\\', '/')
+export const helperPath = () => join(isInstalled ? join(dataFolder(), pluginKey) : here, 'collab.mjs').replaceAll('\\', '/')
+/** For a command line. Shells take a $ in double quotes for the start of a variable. */
+export const quotedHelper = () => (helperPath().includes('$') ? `'${helperPath()}'` : `"${helperPath()}"`)
 
 const finder = `// Adversarial Collab, a plugin for Orca: the agents run this file. Orca keeps each version of the plugin
 // in its own folder and says in a file called "current" which one it uses.
@@ -39,15 +41,23 @@ else {
 }
 `
 
-/** Where Codex and Claude Code look for it. */
+/** Where Codex and Claude Code look for the slash command. */
 const commandFiles = () =>
   ['.agents', '.claude'].map((folder) => join(homedir(), folder, 'skills', 'adversarial-collab', 'SKILL.md'))
-const commandText = () => `${fillPrompt('command', { helper: helperPath() })}\n`
+const MARK = '<!-- Added by the Adversarial Collab plugin for Orca, which keeps this file up to date. -->'
+const commandText = () => `${fillPrompt('command', { helper: quotedHelper() })}\n\n${MARK}\n`
 
-const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '')
-const isOurs = (file) => read(file).includes('Added by the Adversarial Collab plugin for Orca')
+/** Nothing if it isn't there or can't be read: the panel asks this all the time and has to keep working. */
+function read(file) {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
+}
+const isOurs = (file) => read(file).trimEnd().endsWith(MARK)
 /** There can be two copies of the plugin, and the command runs one of them. */
-const runsThisCopy = (file) => isOurs(file) && read(file).includes(`"${helperPath()}"`)
+const runsThisCopy = (file) => isOurs(file) && read(file).includes(quotedHelper())
 
 function write(file, text) {
   if (read(file) === text) return
@@ -55,26 +65,41 @@ function write(file, text) {
   replaceFile(file, text)
 }
 
-/** Whether both agents have the slash command. */
-export const hasCommand = () => commandFiles().every(runsThisCopy)
+function remove(file) {
+  rmSync(file, { force: true })
+  try {
+    rmdirSync(dirname(file))
+  } catch {
+    // Somebody keeps other files in there.
+  }
+}
+
+/** Changes every file, or none: with a problem halfway, the ones before it go back to what they were. */
+function changeAll(files, change) {
+  const undo = []
+  try {
+    for (const file of files) {
+      const before = read(file)
+      change(file)
+      undo.unshift(() => (before ? write(file, before) : remove(file)))
+    }
+  } catch (error) {
+    for (const step of undo) step()
+    throw error
+  }
+}
+
+/** Whether there's a slash command that runs this copy. */
+export const hasCommand = () => commandFiles().some(runsThisCopy)
 
 export function addCommand() {
   const taken = commandFiles().find((file) => existsSync(file) && !isOurs(file))
   if (taken) throw new Problem(`There's already another skill at ${dirname(taken)}. Move it away first.`)
-  for (const file of commandFiles()) write(file, commandText())
   updateFiles()
+  changeAll(commandFiles(), (file) => write(file, commandText()))
 }
 
-export function removeCommand() {
-  for (const file of commandFiles().filter(isOurs)) {
-    rmSync(file)
-    try {
-      rmdirSync(dirname(file))
-    } catch {
-      // Somebody keeps other files in there.
-    }
-  }
-}
+export const removeCommand = () => changeAll(commandFiles().filter(runsThisCopy), remove)
 
 /** Every run starts with this, so these files follow the plugin when it's updated. */
 export function updateFiles() {

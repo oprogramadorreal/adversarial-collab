@@ -1,10 +1,11 @@
 // The copies that Orca installs from GitHub, and the slash command.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { test } from 'node:test'
+import { beforeEach, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { fakeOrca, newFolder } from './helpers.mjs'
 import { addCommand, hasCommand, helperPath, pluginKey, removeCommand } from '../src/install.mjs'
@@ -12,6 +13,8 @@ import { startRun } from '../src/start.mjs'
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)))
 const commandFiles = (home) => ['.agents', '.claude'].map((folder) => join(home, folder, 'skills', 'adversarial-collab', 'SKILL.md'))
+/** What the agents of an installed plugin run. */
+const commandOf = (home, owner = 'someone') => join(home, '.adversarial-collab', `${owner}.adversarial-collab`, 'collab.mjs')
 
 /** Runs a command on a computer whose home folder is `home`. */
 const run = (home, file, ...args) =>
@@ -23,8 +26,8 @@ const run = (home, file, ...args) =>
   })
 
 /** Orca's folder for this plugin. Each version is in a folder named after its content. */
-function orcaPlugins() {
-  const plugin = join(newFolder('plugins'), 'someone.adversarial-collab')
+function orcaPlugins(owner = 'someone') {
+  const plugin = join(newFolder('plugins'), `${owner}.adversarial-collab`)
   const folderOf = (letter) => join(plugin, letter.repeat(64))
   return {
     folderOf,
@@ -42,7 +45,7 @@ test('agents of an installed plugin always run the version that is installed now
   const orca = orcaPlugins()
   const first = orca.install('a')
   assert.match((await run(home, first, 'setup')).text, /New Claude Code chats now have \/adversarial-collab/)
-  const command = join(home, '.adversarial-collab', 'collab.mjs')
+  const command = commandOf(home)
   for (const file of commandFiles(home)) assert.ok(readFileSync(file, 'utf8').includes(`node "${command.replaceAll('\\', '/')}" start --brief`))
   assert.deepEqual(await run(home, command, 'status'), { code: 0, text: 'There are no runs yet.' })
 
@@ -59,7 +62,7 @@ test('without Orca\'s note about the current version, the last one that was used
   const home = newFolder('home')
   const orca = orcaPlugins()
   await run(home, orca.install('a'), 'setup')
-  const command = join(home, '.adversarial-collab', 'collab.mjs')
+  const command = commandOf(home)
   orca.forgetCurrent()
   assert.equal((await run(home, command, 'status')).text, 'There are no runs yet.')
   rmSync(orca.folderOf('a'), { recursive: true })
@@ -75,56 +78,142 @@ test('an installed plugin knows the name Orca gave it', async () => {
   assert.equal((await run(newFolder('home'), '--input-type=module', '--eval', code)).text, 'someone.adversarial-collab')
 })
 
+test('the plugin and a fork of it can be installed side by side', async () => {
+  const home = newFolder('home')
+  for (const [owner, letter] of [['someone', 'a'], ['other', 'b']]) {
+    const command = orcaPlugins(owner).install(letter)
+    await run(home, command, 'setup')
+    writeFileSync(command, `console.log("the one from ${owner}")`)
+  }
+  assert.equal((await run(home, commandOf(home, 'someone'), 'status')).text, 'the one from someone')
+  assert.equal((await run(home, commandOf(home, 'other'), 'status')).text, 'the one from other')
+})
+
+test('a home folder with a $ in its name works in every shell', async () => {
+  const home = newFolder('home of $User')
+  await run(home, orcaPlugins().install('a'), 'setup')
+  const line = `node '${commandOf(home).replaceAll('\\', '/')}' start --brief`
+  for (const file of commandFiles(home)) assert.ok(readFileSync(file, 'utf8').includes(line))
+})
+
 test('a copy that runs from its own folder is used directly', () => {
   assert.equal(helperPath(), join(repository, 'collab.mjs').replaceAll('\\', '/'))
   assert.equal(pluginKey, 'local.adversarial-collab')
 })
 
+// ---- The slash command ---------------------------------------------------------------------------
+
+const [codex, claude] = commandFiles(homedir())
+const areThere = (...files) => files.map((file) => existsSync(file))
+const startAnyRun = () =>
+  startRun({ task: 'x', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder() }, { orca: fakeOrca() })
+const skillsOf = (file) => dirname(dirname(file))
+beforeEach(() => {
+  for (const file of [codex, claude]) {
+    mkdirSync(dirname(skillsOf(file)), { recursive: true })
+    rmSync(skillsOf(file), { recursive: true, force: true })
+  }
+})
+
 test('the slash command can be added, kept up to date and removed', async () => {
-  const [codex, claude] = commandFiles(homedir())
   assert.equal(hasCommand(), false)
   addCommand()
   assert.equal(hasCommand(), true)
   const text = readFileSync(claude, 'utf8')
   assert.equal(readFileSync(codex, 'utf8'), text)
-  rmSync(codex)
-  assert.equal(hasCommand(), false, 'only one of the agents has it')
-  addCommand()
   assert.match(text, /^---\nname: adversarial-collab\ndescription: .+\n/)
   assert.doesNotMatch(text, /\{\{|\}\}/)
 
   // Left by an older version.
-  writeFileSync(claude, `${text}\nold`)
-  await startRun({ task: 'x', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder() }, { orca: fakeOrca() })
+  writeFileSync(claude, text.replace('# Adversarial collaboration', '# Something older'))
+  await startAnyRun()
   assert.equal(readFileSync(claude, 'utf8'), text)
 
   writeFileSync(join(dirname(codex), 'notes.txt'), 'mine')
   removeCommand()
   assert.equal(hasCommand(), false)
-  assert.deepEqual([existsSync(dirname(claude)), existsSync(codex), existsSync(join(dirname(codex), 'notes.txt'))], [false, false, true])
+  assert.deepEqual(areThere(dirname(claude), codex, join(dirname(codex), 'notes.txt')), [false, false, true])
 })
 
-test("somebody else's command with the same name is left alone", async () => {
-  const [codex, claude] = commandFiles(homedir())
-  mkdirSync(dirname(claude), { recursive: true })
-  writeFileSync(claude, 'mine')
-  assert.throws(addCommand, /already another skill at .*adversarial-collab/)
-  removeCommand()
-  await startRun({ task: 'x', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder() }, { orca: fakeOrca() })
-  assert.equal(readFileSync(claude, 'utf8'), 'mine')
-  assert.equal(existsSync(codex), false, 'nothing is added halfway')
-  rmSync(claude)
-})
-
-test('two copies of the plugin do not fight over the slash command', async () => {
+test('if somebody deletes one of the two, the other can still be switched off', () => {
   addCommand()
-  const [codex] = commandFiles(homedir())
-  const other = readFileSync(codex, 'utf8').replaceAll(helperPath(), '/another/copy/collab.mjs')
-  for (const file of commandFiles(homedir())) writeFileSync(file, other)
-  assert.equal(hasCommand(), false)
-  await startRun({ task: 'x', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder() }, { orca: fakeOrca() })
-  assert.equal(readFileSync(codex, 'utf8'), other)
+  rmSync(claude)
+  assert.equal(hasCommand(), true)
+  removeCommand()
+  assert.deepEqual(areThere(codex, claude), [false, false])
+})
+
+test('it is added for both agents or for neither', () => {
+  addCommand()
+  const fromAnotherCopy = readFileSync(codex, 'utf8').replaceAll(helperPath(), '/another/copy/collab.mjs')
+  removeCommand()
+  rmSync(skillsOf(claude), { recursive: true })
+  writeFileSync(skillsOf(claude), 'a file where the folder should be')
+  assert.throws(addCommand)
+  assert.equal(existsSync(codex), false)
+
+  mkdirSync(dirname(codex), { recursive: true })
+  writeFileSync(codex, fromAnotherCopy)
+  assert.throws(addCommand)
+  assert.equal(readFileSync(codex, 'utf8'), fromAnotherCopy)
+})
+
+test('it is removed for both agents or for neither', (t) => {
+  addCommand()
+  const text = readFileSync(codex, 'utf8')
+  const { rmSync: original } = fs
+  t.mock.method(fs, 'rmSync', (file, options) => {
+    if (file === claude) throw new Error('It is locked.')
+    original(file, options)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(removeCommand, /It is locked/)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual([readFileSync(codex, 'utf8'), readFileSync(claude, 'utf8')], [text, text])
+})
+
+test('both agents can share one folder of skills', () => {
+  const shared = newFolder('shared')
+  for (const file of [codex, claude]) symlinkSync(shared, skillsOf(file), 'junction')
   addCommand()
   assert.equal(hasCommand(), true)
   removeCommand()
+  assert.deepEqual(readdirSync(shared), [])
+})
+
+test("somebody else's command with the same name is left alone", async () => {
+  // The last one has our name in it, and still isn't ours.
+  for (const theirs of ['mine', `${readFileSync(join(repository, 'prompts', 'command.md'), 'utf8')}\nI changed this one.`]) {
+    mkdirSync(dirname(claude), { recursive: true })
+    writeFileSync(claude, theirs)
+    assert.throws(addCommand, /already another skill at .*adversarial-collab/)
+    removeCommand()
+    await startAnyRun()
+    assert.equal(readFileSync(claude, 'utf8'), theirs)
+    assert.equal(existsSync(codex), false)
+  }
+})
+
+test('one that cannot be read is left alone too, and the panel keeps working', () => {
+  mkdirSync(claude, { recursive: true })
+  assert.equal(hasCommand(), false)
+  assert.throws(addCommand, /already another skill/)
+  removeCommand()
+  assert.equal(existsSync(claude), true)
+})
+
+test('two copies of the plugin do not fight over it', async () => {
+  addCommand()
+  const other = readFileSync(codex, 'utf8').replaceAll(helperPath(), '/another/copy/collab.mjs')
+  for (const file of [codex, claude]) writeFileSync(file, other)
+  assert.equal(hasCommand(), false)
+  removeCommand()
+  await startAnyRun()
+  assert.equal(readFileSync(codex, 'utf8'), other)
+  addCommand()
+  assert.equal(hasCommand(), true)
 })

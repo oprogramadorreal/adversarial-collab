@@ -2,7 +2,7 @@
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
 import { lookAt, remotesOf } from './git.mjs'
-import { helperPath, updateFiles } from './install.mjs'
+import { quotedHelper, updateFiles } from './install.mjs'
 import { Problem } from './problem.mjs'
 import { fillPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
@@ -112,7 +112,7 @@ function promptsFor({ lead, reviewerAgent, reviewers, goal, project, run, task, 
   const values = {
     task,
     run,
-    helper: helperPath(),
+    helper: quotedHelper(),
     lead_agent: AGENTS[lead],
     reviewer_agent: AGENTS[reviewerAgent],
     new_chat: isNewChat,
