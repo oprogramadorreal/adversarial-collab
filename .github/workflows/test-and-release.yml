@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Pushes to main take turns. So a new version is always the first commit that has it and passes the tests.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
+
 jobs:
   test:
     strategy:

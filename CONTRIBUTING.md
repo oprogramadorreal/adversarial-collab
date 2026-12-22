@@ -7,7 +7,7 @@ There's no build step and nothing to install. Orca runs these files as they are.
 1. Clone this repository.
 2. In Orca, open **Settings → Plugins → ⋯ → Development folders…**, add the folder, then review and enable the plugin.
 
-From now on Orca runs your folder, and what you save is live. If you also installed the plugin from GitHub, disable that copy so you don't have two.
+From now on Orca runs your folder, and what you save is live. If you also installed the plugin from GitHub, turn off its slash command and disable it, so you don't have two.
 
 ## Make a change
 
@@ -34,7 +34,9 @@ The first runs all the tests. They use a stand-in for Orca and temporary Git rep
 1. Raise `version` in [orca-plugin.json](orca-plugin.json).
 2. Commit and push to `main`.
 
-GitHub tests it on Windows, macOS and Linux. If everything passes, it publishes the version, with your commit messages as the release notes. Until you raise the version, what's on `main` reaches nobody.
+GitHub tests it on Windows, macOS and Linux. If everything passes, it publishes that commit as the new version, with your commit messages as the release notes. If something fails, push a fix. You don't have to raise the version again.
+
+Anything else you push to `main` stays unpublished until you raise the version.
 
 An update that needs new access has to be approved again by everyone who uses the plugin. New access means a new panel, command, shortcut or capability in `orca-plugin.json`, so only add one when it's worth that.
 

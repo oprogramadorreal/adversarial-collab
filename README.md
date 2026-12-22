@@ -23,11 +23,11 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 
 The lead's chat opens in front, and each reviewer gets its own tab. The panel shows who is doing what and what each review said, and tells you when an agent needs you.
 
-The first time, the agents may ask if they can run `collab.mjs`. That's how they talk to each other. Choose to always allow it, and they won't ask again.
+The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow it.
 
 ### Start from a chat
 
-This is the way to include images. In the panel, open **Start from a chat instead** and turn on **Slash command**. Then open a new chat and type:
+This is the way to include images. In the panel, open **Start from a chat instead** and turn on **Slash command**. If the panel shows a task, press **New task** to get there. Then open a new chat and type:
 
 ```
 /adversarial-collab Make the settings page look like this screenshot
@@ -49,11 +49,12 @@ If your project has no remote, you get a local branch. If you only want a plan, 
 
 - **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks.
 - **An approval isn't a guarantee.** It means the other agent tried to break the work and couldn't. Take a look before you merge.
-- **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository. There's no tracking. What it saves about your tasks stays in the `.adversarial-collab` folder in your home folder.
+- **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository.
+- **Where your data goes:** Claude and Codex get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.
 
 ## Update
 
-Install it again the same way, or run this in a terminal:
+Install it again the same way, or run this in a terminal. On Linux, the command is `orca-ide`.
 
 ```
 orca plugin update oprogramadorreal.adversarial-collab
@@ -61,7 +62,7 @@ orca plugin update oprogramadorreal.adversarial-collab
 
 ## Remove
 
-If you turned on the slash command, turn it off in the panel first. Then remove the plugin in **Settings → Plugins**. You can also delete the `.adversarial-collab` folder in your home folder.
+If you turned on the slash command, turn it off in the panel first. Then remove the plugin in **Settings → Plugins**, and delete the `.adversarial-collab` folder in your home folder.
 
 ## Change it
 
