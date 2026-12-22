@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { fakeOrca, newFolder } from './helpers.mjs'
 import { addCommand, hasCommand, helperPath, pluginKey, removeCommand } from '../src/install.mjs'
 import { startRun } from '../src/start.mjs'
@@ -68,6 +68,13 @@ test('without Orca\'s note about the current version, the last one that was used
   assert.match(text, /isn't installed in Orca any more/)
 })
 
+test('an installed plugin knows the name Orca gave it', async () => {
+  const orca = orcaPlugins()
+  orca.install('a')
+  const code = `import { pluginKey } from '${pathToFileURL(join(orca.folderOf('a'), 'src', 'install.mjs'))}'; console.log(pluginKey)`
+  assert.equal((await run(newFolder('home'), '--input-type=module', '--eval', code)).text, 'someone.adversarial-collab')
+})
+
 test('a copy that runs from its own folder is used directly', () => {
   assert.equal(helperPath(), join(repository, 'collab.mjs').replaceAll('\\', '/'))
   assert.equal(pluginKey, 'local.adversarial-collab')
@@ -80,6 +87,9 @@ test('the slash command can be added, kept up to date and removed', async () => 
   assert.equal(hasCommand(), true)
   const text = readFileSync(claude, 'utf8')
   assert.equal(readFileSync(codex, 'utf8'), text)
+  rmSync(codex)
+  assert.equal(hasCommand(), false, 'only one of the agents has it')
+  addCommand()
   assert.match(text, /^---\nname: adversarial-collab\ndescription: .+\n/)
   assert.doesNotMatch(text, /\{\{|\}\}/)
 
