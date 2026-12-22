@@ -1,80 +1,70 @@
+<img src="images/icon.png" width="80" alt="">
+
 # Adversarial Collab
 
-One agent leads a task. One or two reviewers, always the other agent, try to break its work. They go
-back and forth in open Orca chat tabs until every reviewer approves the exact final commit.
+A plugin for [Orca](https://orca.dev) that makes Claude Code and Codex check each other's work.
 
-## Use it
+You write a task. One agent leads and does the work, and the other one looks for what's wrong with it. They go back and forth in open chat tabs until the reviewer approves the exact final commit. You can watch all of it and step in at any time.
 
-**From the panel.** Press Ctrl+Alt+D, or pick Adversarial Collab in the right sidebar. Write what you
-want done, choose who leads, and press Ctrl+Enter. The lead opens in front and the reviewers open in
-their own tabs. The panel then shows who is doing what, each review, and when one of them needs you.
+## Install
 
-**From an open chat**, which is the way to include images:
+You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and [Node.js](https://nodejs.org) 22 or newer. For pull requests on GitHub, also the [GitHub CLI](https://cli.github.com), signed in.
+
+1. In Orca, open **Settings → Plugins** and choose **Add plugin → From a Git URL…**
+2. Paste `https://github.com/oprogramadorreal/adversarial-collab`, then press **Continue** and **Install**.
+3. Look at what the plugin can access and press **Enable plugin**.
+
+## Use
+
+1. Open your project in Orca and press **Ctrl+Alt+J**, or **Cmd+Option+J** on a Mac. It's also in the right sidebar.
+2. Write what you want done, as you would to a single agent.
+3. Choose who leads, one or two reviewers, and if you want a pull request or only a plan. The reviewers are always the other agent.
+4. Press **Start**.
+
+The lead's chat opens in front, and each reviewer gets its own tab. The panel shows who is doing what and what each review said, and tells you when an agent needs you.
+
+The first time, the agents may ask if they can run `collab.mjs`. That's how they talk to each other. Choose to always allow it, and they won't ask again.
+
+### Start from a chat
+
+This is the way to include images. In the panel, open **Start from a chat instead** and turn on **Slash command**. Then open a new chat and type:
 
 ```
-/adversarial-collab Add a CSV export to the reports page
+/adversarial-collab Make the settings page look like this screenshot
 ```
 
-In a Codex chat it's `$adversarial-collab`. The chat you type it in becomes the lead. You can say things
-like "with two reviewers" or "just the plan".
+In Codex it's `$adversarial-collab`. The chat you type it in leads. You can add things like "with two reviewers" or "just the plan".
 
 ## What happens
 
-1. The reviewers write their own take on your request before they see the lead's plan.
-2. The lead makes all the changes and asks them whatever it wants.
-3. With a remote, it pushes a branch and opens a draft PR.
-4. Every reviewer gives a verdict on the exact commit: approve or block, with reasons. A new commit
-   needs a new verdict.
-5. When all of them approve, the lead marks the PR ready. It never merges.
-6. After three rounds without agreement they stop, and you get both sides.
+1. Each reviewer writes its own take on the task before it sees the lead's plan.
+2. The lead makes all the changes on a new branch and opens a draft pull request.
+3. Each reviewer approves or blocks the exact commit, and says why. A new commit needs a new review.
+4. When all of them approve, the lead marks the pull request as ready. **It never merges. That's up to you.**
+5. If they still disagree after three rounds, they stop and you get both sides.
 
-The verdict is read from the reviewer's own chat and tied to a one-time code and the commit, so the lead
-can't approve its own work by mistake. It's evidence, not a lock: these are agents with access to your
-computer.
+If your project has no remote, you get a local branch. If you only want a plan, nothing in your project changes.
+
+## Good to know
+
+- **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks.
+- **An approval isn't a guarantee.** It means the other agent tried to break the work and couldn't. Take a look before you merge.
+- **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository. There's no tracking. What it saves about your tasks stays in the `.adversarial-collab` folder in your home folder.
+
+## Update
+
+Install it again the same way, or run this in a terminal:
+
+```
+orca plugin update oprogramadorreal.adversarial-collab
+```
+
+## Remove
+
+If you turned on the slash command, turn it off in the panel first. Then remove the plugin in **Settings → Plugins**. You can also delete the `.adversarial-collab` folder in your home folder.
 
 ## Change it
 
-**What the agents are told:** edit [prompts/lead.md](prompts/lead.md) and
-[prompts/reviewer.md](prompts/reviewer.md). The next run uses them. `{{name}}` puts in a value, and
-`{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs`.
+Want your agents to be told something else? The prompts are two text files. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to change and test the plugin.
 
-**The panel:** edit [src/panel.tsx](src/panel.tsx). Orca reloads it when you save.
-
-Then run the tests. They use a stand-in for Orca and real Git repositories in a temporary folder, so they
-open no chats:
-
-```
-orca plugin test .
-```
-
-`orca plugin check .` draws every state of the panel and reports anything Orca would refuse. `node --test`
-runs everything except the panel's own tests, and needs no Orca.
-
-## Install it on another computer
-
-You need Orca, Claude Code, Codex, Git and Node 22 or newer. With GitHub's command line (`gh`) too, the
-panel links to the pull request, and the reviewers see the same changes it does even when it isn't based
-on the main branch. Clone this repository, then in its folder:
-
-1. `node collab.mjs setup` links the slash command to this folder for both agents, so later changes here
-   apply at once.
-2. In Orca, open Settings → Plugins → Development folders and add this folder. Then review what the
-   plugin can access and enable it.
-
-To remove it, take the folder out of that list and run `node collab.mjs setup --remove`.
-
-## How it's built
-
-| File | What it does |
-| --- | --- |
-| `orca-plugin.json` | Tells Orca about the panel, the shortcut and the access it needs |
-| `src/panel.tsx`, `src/worker.mjs` | The panel, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
-| `src/view.mjs` | The words the panel uses for a run |
-| `SKILL.md` | The slash command, for both agents |
-| `collab.mjs` | The commands the agents run: `start`, `ask`, `review`, `status` |
-| `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts |
-| `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
-| `src/delivery.mjs` | Sends messages once and waits for the answers |
-| `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed |
-| `src/orca.mjs` | Every call to Orca's command line. If an Orca update breaks something, look here first |
-| `src/store.mjs` | One folder per run in `~/.adversarial-collab/runs`. You can delete old ones |
+[MIT license](LICENSE)

@@ -1,0 +1,62 @@
+name: Test and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test
+
+  # The panel's own tests need files that come with Orca, and so do Orca's checks.
+  test-in-orca:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the newest Orca
+        run: |
+          gh release download --repo stablyai/orca --pattern 'orca-ide_*_amd64.deb' --output /tmp/orca.deb
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet /tmp/orca.deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: orca-ide plugin validate .
+      - run: orca-ide plugin check .
+      - run: orca-ide plugin test .
+
+  release:
+    needs: [test, test-in-orca]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Publish the version in orca-plugin.json if it's new
+        run: |
+          version="v$(jq --raw-output .version orca-plugin.json)"
+          if git rev-parse --quiet --verify "refs/tags/$version"; then
+            echo "$version is already published. Raise the version in orca-plugin.json to publish this."
+            exit 0
+          fi
+          last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          notes=${last:+$(git log --no-merges --format='- %s' "$last..")}
+          gh release create "$version" --target "$GITHUB_SHA" --title "$version" --notes "${notes:-The first version.}"
+        env:
+          GH_TOKEN: ${{ github.token }}

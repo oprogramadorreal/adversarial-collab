@@ -1,0 +1,55 @@
+# Change this plugin
+
+There's no build step and nothing to install. Orca runs these files as they are.
+
+## Set it up
+
+1. Clone this repository.
+2. In Orca, open **Settings → Plugins → ⋯ → Development folders…**, add the folder, then review and enable the plugin.
+
+From now on Orca runs your folder, and what you save is live. If you also installed the plugin from GitHub, disable that copy so you don't have two.
+
+## Make a change
+
+| To change | Edit |
+| --- | --- |
+| What the agents are told | [prompts/lead.md](prompts/lead.md) and [prompts/reviewer.md](prompts/reviewer.md) |
+| The slash command | [prompts/command.md](prompts/command.md) |
+| The panel | [src/panel.tsx](src/panel.tsx), and [src/view.mjs](src/view.mjs) for what it says about a run |
+| How many rounds they get | `MAX_ROUNDS` in [src/start.mjs](src/start.mjs) |
+
+In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs`. **See the prompts** in the panel shows the result.
+
+## Test it
+
+```
+orca plugin test .
+orca plugin check .
+```
+
+The first runs all the tests. They use a stand-in for Orca and temporary Git repositories, so they open no chats. The second draws every state of the panel and reports anything that Orca would refuse. On Linux the command is `orca-ide`.
+
+## Release it
+
+1. Raise `version` in [orca-plugin.json](orca-plugin.json).
+2. Commit and push to `main`.
+
+GitHub tests it on Windows, macOS and Linux. If everything passes, it publishes the version, with your commit messages as the release notes. Until you raise the version, what's on `main` reaches nobody.
+
+An update that needs new access has to be approved again by everyone who uses the plugin. New access means a new panel, command, shortcut or capability in `orca-plugin.json`, so only add one when it's worth that.
+
+## How it's built
+
+| File | What it does |
+| --- | --- |
+| `orca-plugin.json` | Tells Orca about the panel, the shortcut and the access it needs |
+| `src/panel.tsx`, `src/worker.mjs` | The panel, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
+| `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
+| `collab.mjs` | The commands that the agents run: `start`, `ask`, `review`, `status` |
+| `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts |
+| `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
+| `src/delivery.mjs` | Sends each message once and waits for the answers |
+| `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed |
+| `src/orca.mjs` | Every call to Orca's command line. If an Orca update breaks something, look here first |
+| `src/install.mjs` | What it keeps outside its own folder: the file that the agents run, and the slash command |
+| `src/store.mjs` | One folder for each run, in `~/.adversarial-collab/runs` |
