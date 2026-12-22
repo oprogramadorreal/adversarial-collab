@@ -20,7 +20,8 @@ export class OrcaError extends Error {
 
 /**
  * Chats get the exact path in ORCA_CLI_COMMAND. A plugin's worker doesn't, but the program that runs it is
- * Orca's own, and the command line is in the same app. The last two places are for a plain terminal.
+ * Orca's own, and the command line is in the same app. On a Mac that program is a helper deep inside the app.
+ * The last two places are for a plain terminal.
  */
 export function orcaExecutable({ env = process.env, platform = process.platform, program = process.execPath } = {}) {
   if (env.ORCA_CLI_COMMAND) return env.ORCA_CLI_COMMAND
@@ -29,7 +30,7 @@ export function orcaExecutable({ env = process.env, platform = process.platform,
   const resources = [
     env.ORCA_APP_RESOURCES_PATH,
     join(dirname(program), 'resources'),
-    join(dirname(program), '..', 'Resources'),
+    join(program.split(/[\\/]Contents[\\/]/)[0], 'Contents', 'Resources'),
     env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', 'orca', 'resources'),
     '/Applications/Orca.app/Contents/Resources'
   ]

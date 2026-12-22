@@ -104,7 +104,7 @@ test("the worker finds the command line in the app it's running in", () => {
   const apps = {
     win32: ['Orca.exe', 'resources/bin/orca.exe'],
     linux: ['orca-ide', 'resources/bin/orca-ide'],
-    darwin: ['Contents/MacOS/Orca', 'Contents/Resources/bin/orca']
+    darwin: ['Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper', 'Contents/Resources/bin/orca']
   }
   for (const [platform, [program, commandLine]] of Object.entries(apps)) {
     const app = newFolder('app')
