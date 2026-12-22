@@ -1,0 +1,98 @@
+// The real command line, with Node standing in for orca.exe: a preloaded script answers for it.
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { beforeEach, test } from 'node:test'
+import { newFolder } from './helpers.mjs'
+import * as orca from '../src/orca.mjs'
+
+const folder = newFolder()
+const answers = join(folder, 'answers.json')
+const calls = join(folder, 'calls.jsonl')
+const stub = join(folder, 'stub.cjs')
+writeFileSync(
+  stub,
+  `const fs = require('fs')
+if (process.env.STUB_ANSWERS && process.argv.includes('--json')) {
+  const args = process.argv.slice(2)
+  fs.appendFileSync(process.env.STUB_CALLS, JSON.stringify(args) + '\\n')
+  const answers = JSON.parse(fs.readFileSync(process.env.STUB_ANSWERS, 'utf8'))
+  const answer = answers.shift()
+  fs.writeFileSync(process.env.STUB_ANSWERS, JSON.stringify(answers))
+  fs.writeSync(1, typeof answer === 'string' ? answer : JSON.stringify(answer))
+  process.exit(answer.ok ? 0 : 1)
+}`
+)
+Object.assign(process.env, {
+  ORCA_CLI_COMMAND: process.execPath,
+  NODE_OPTIONS: `--require=${JSON.stringify(stub.replaceAll('\\', '/'))}`,
+  STUB_ANSWERS: answers,
+  STUB_CALLS: calls
+})
+
+const ok = (result) => ({ ok: true, result })
+const failed = (code, message, data) => ({ ok: false, error: { code, message, data } })
+const reply = (...list) => writeFileSync(answers, JSON.stringify(list))
+const called = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [])
+const chat = (prompt = { outcome: 'journaled' }) => ok({ outcome: { kind: 'structured', sessionId: 'chat-1' }, receipt: { detail: '' }, prompt })
+const accepted = (requestId) => ok({ status: 'accepted', receipt: { requestId } })
+
+beforeEach(() => writeFileSync(calls, ''))
+
+const AWKWARD = 'Say "hi" to %PATH% & $HOME\\\n\n--focus `x` \'y\' <tag> | ^ ! çãé 日本 🙂 "C:\\dir\\" \\\\srv\\'
+
+test('any text arrives as it was written', async () => {
+  reply(chat())
+  assert.equal(await orca.launchChat({ agent: 'codex', workspace: 'path:C:\\my dir\\', prompt: AWKWARD, focus: true }), 'chat-1')
+  const [args] = called()
+  assert.ok(args.includes(`--prompt=${AWKWARD}`))
+  assert.ok(args.includes('--worktree=path:C:\\my dir\\'))
+  assert.ok(args.includes('--surface=chat') && args.includes('--focus'))
+
+  reply(accepted('request-1'))
+  assert.equal(await orca.send('chat-1', AWKWARD), 'request-1')
+  assert.ok(called()[1].includes(`--text=${AWKWARD}`))
+})
+
+test('a lost answer is looked up, never sent again', async () => {
+  reply(failed('agent_session_operation_unknown', 'lost', { operationId: 'op-1' }), chat())
+  assert.equal(await orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: 'Hi' }), 'chat-1')
+  const [first, second] = called()
+  assert.deepEqual(second, [...first.slice(0, -1), '--retry-launch=op-1', '--json'])
+
+  reply(failed('runtime_timeout', 'lost', { orchestrationRequestId: 'request-7' }), accepted('request-7'))
+  assert.equal(await orca.send('chat-1', 'Hi'), 'request-7')
+  assert.ok(called()[3].includes('--retry-request=request-7'))
+})
+
+test('a clear refusal is not retried', async () => {
+  reply(failed('agent_unknown', 'No such agent.'))
+  await assert.rejects(orca.send('gone', 'Hi'), { code: 'agent_unknown', message: 'No such agent.' })
+  assert.equal(called().length, 1)
+})
+
+test('a first message that did not arrive is sent on its own', async () => {
+  reply(chat({ outcome: 'not-delivered' }), accepted('request-1'))
+  await orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: 'Hi' })
+  assert.ok(called()[1].includes('send') && called()[1].includes('--text=Hi'))
+  reply(chat({ outcome: 'unconfirmed' }))
+  await assert.rejects(orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: 'Hi' }), /Look at the new tab/)
+})
+
+test('problems are put in words', async () => {
+  reply(ok({ outcome: { kind: 'terminal', handle: 't' }, receipt: { detail: 'Chats are off.' } }))
+  await assert.rejects(orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: 'Hi' }), /terminal instead of a chat: Chats are off/)
+  reply(failed('runtime_access_denied', 'EPERM'))
+  await assert.rejects(orca.agents(), /Run the same command again with escalated permissions/)
+  reply('not json')
+  await assert.rejects(orca.agents(), /an answer I can't read\. not json/)
+  process.env.ORCA_CLI_COMMAND = join(folder, 'missing.exe')
+  await assert.rejects(orca.agents(), /Can't find Orca's command line/)
+  process.env.ORCA_CLI_COMMAND = process.execPath
+})
+
+test('an outage is temporary, a refusal is not', () => {
+  assert.ok(orca.isTemporary(new orca.OrcaError('runtime_unavailable', '')))
+  assert.ok(!orca.isTemporary(new orca.OrcaError('agent_unknown', '')))
+  assert.ok(!orca.isTemporary(new Error('x')))
+})

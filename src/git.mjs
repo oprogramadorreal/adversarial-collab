@@ -1,0 +1,161 @@
+// What Git says about the project. The review trusts this, never what the lead says.
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { Problem } from './problem.mjs'
+import { shortList } from './text.mjs'
+
+/** The output of a command, or null when it fails. */
+function output(command, args, cwd, timeoutMs) {
+  return new Promise((resolve) => {
+    const options = {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: timeoutMs,
+      windowsHide: true
+    }
+    execFile(command, args, options, (error, stdout) => resolve(error ? null : stdout.replace(/\r?\n$/, '')))
+  })
+}
+
+const git = (cwd, ...args) => output('git', args, cwd, 60_000)
+
+/** The base of a repository that had no commits when the run started. */
+export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+/** How many space-separated fields `git status` puts before the path of each kind of line. */
+const FIELDS_BEFORE_PATH = { 1: 8, 2: 9, u: 10, '?': 1 }
+
+/**
+ * One look at the project: its commit, its branch, and the uncommitted files, each with a mark that
+ * changes when the file does. Null when it isn't a Git repository.
+ */
+export async function lookAt(folder) {
+  const status = await git(folder, 'status', '--porcelain=v2', '--branch', '-z')
+  if (status === null) return null
+  const found = { head: null, branch: null, upstream: null, changes: {} }
+  const lines = status.split('\0')
+  const files = []
+  for (let i = 0; i < lines.length; i++) {
+    const [kind, second, ...rest] = lines[i].split(' ')
+    if (kind === '#') {
+      const value = rest.join(' ')
+      if (second === 'branch.oid' && value !== '(initial)') found.head = value
+      if (second === 'branch.head' && value !== '(detached)') found.branch = value
+      if (second === 'branch.upstream') found.upstream = value
+    } else if (kind in FIELDS_BEFORE_PATH) {
+      files.push({ path: lines[i].split(' ').slice(FIELDS_BEFORE_PATH[kind]).join(' '), state: kind === '?' ? '?' : second })
+      // A rename has its old name in the next one.
+      if (kind === '2') i++
+    }
+  }
+  if (files.length) {
+    const root = await git(folder, 'rev-parse', '--show-toplevel')
+    for (const { path, state } of files) found.changes[path] = `${state} ${contentMark(join(root ?? folder, path))}`
+  }
+  return found
+}
+
+function contentMark(file) {
+  try {
+    const { size, mtimeMs } = statSync(file)
+    return size > 20_000_000 ? `${size}-${mtimeMs}` : createHash('sha1').update(readFileSync(file)).digest('hex')
+  } catch {
+    // Deleted, or a whole untracked folder.
+    return ''
+  }
+}
+
+/** The names and addresses of the remotes, `origin` first. */
+export async function remotesOf(folder) {
+  const lines = await git(folder, 'config', '--get-regexp', '^remote\\..*\\.url$')
+  return [...(lines ?? '').matchAll(/^remote\.(.*)\.url (.*)$/gm)]
+    .map(([, name, url]) => ({ name, url }))
+    .sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'))
+}
+
+async function mainBranchOf(folder, remote) {
+  if (remote) {
+    const known = await git(folder, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`)
+    if (known) return known.slice(remote.length + 1)
+    const asked = await git(folder, 'ls-remote', '--symref', remote, 'HEAD')
+    const name = asked?.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1]
+    if (name) return name
+  }
+  const names = await git(folder, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/main', 'refs/heads/master')
+  return names?.split('\n')[0] || null
+}
+
+/**
+ * The exact commit to review, and what to compare it with. Refuses anything a reviewer couldn't
+ * see or that could still change: uncommitted files, and commits missing from the remote.
+ */
+export async function commitToReview({ workspace, goal, start }) {
+  const project = await lookAt(workspace)
+  if (!project) throw new Problem("This folder isn't a Git repository yet, so there's no commit to review.")
+  const { head, branch, upstream, changes } = project
+  if (!head) throw new Problem("There's no commit to review yet.")
+  if (!branch) throw new Problem("You're not on a branch. Switch to the one with your work.")
+  const remotes = await remotesOf(workspace)
+  const remote = remotes[0]?.name
+  const mainBranch = await mainBranchOf(workspace, remote)
+  if (branch === mainBranch && start.head) throw new Problem(`You're on ${branch}. Move your work to its own branch first.`)
+  refuseLooseChanges(changes, start.changes)
+
+  if (goal === 'pr') {
+    // Usually origin. A branch that follows a fork is pushed there.
+    const pushedTo = remotes.find(({ name }) => upstream?.startsWith(`${name}/`))?.name ?? remote
+    const listed = await git(workspace, 'ls-remote', '--heads', pushedTo)
+    if (listed === null) {
+      throw new Problem(`Couldn't reach ${pushedTo} to check that your commit is pushed. Try again.`, { isTemporary: true })
+    }
+    if (!listed.split('\n').some((line) => line.startsWith(head))) {
+      throw new Problem(`Your latest commit, ${head.slice(0, 12)}, isn't on ${pushedTo} yet. Push it first.`)
+    }
+  }
+
+  const base = await baseOf(workspace, remote, mainBranch, start)
+  if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
+  return { id: head, base, branch, changes }
+}
+
+/**
+ * Files that were already uncommitted when the run started belong to the user, so they don't block
+ * the review as long as nobody touches them.
+ */
+function refuseLooseChanges(now, before) {
+  const loose = Object.keys(now).filter((path) => now[path] !== before[path])
+  if (!loose.length) return
+  const theirs = loose.filter((path) => path in before)
+  const ours = loose.filter((path) => !(path in before))
+  const list = (paths) => shortList(paths, '\n  ')
+  const parts = []
+  if (ours.length) {
+    parts.push(`These files aren't committed, and the reviewer only sees commits:\n  ${list(ours)}\nCommit the ones that belong to the task. Ask the user about any you didn't create.`)
+  }
+  if (theirs.length) {
+    parts.push(`These files had the user's own uncommitted changes before this run, and have changed since:\n  ${list(theirs)}\nCommit only your part. Never discard or stash theirs: ask the user if you can't separate them.`)
+  }
+  throw new Problem(parts.join('\n\n'))
+}
+
+/** Where the branch left the main one, or the commit this run started from. */
+async function baseOf(workspace, remote, mainBranch, start) {
+  if (!start.head) return EMPTY_TREE
+  const main = remote ? `refs/remotes/${remote}/${mainBranch}` : `refs/heads/${mainBranch}`
+  return (mainBranch && (await git(workspace, 'merge-base', main, 'HEAD'))) || start.head
+}
+
+/** The pull request of a branch when the GitHub CLI knows one. Nice to have, never required. */
+export async function pullRequestOf(workspace, branch) {
+  if (!(await remotesOf(workspace)).some(({ url }) => /github/i.test(url))) return null
+  const found = await output('gh', ['pr', 'view', branch, '--json', 'url'], workspace, 20_000)
+  try {
+    return JSON.parse(found).url
+  } catch {
+    return null
+  }
+}
