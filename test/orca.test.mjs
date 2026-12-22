@@ -66,9 +66,18 @@ test('a lost answer is looked up, never sent again', async () => {
 })
 
 test('a clear refusal is not retried', async () => {
-  reply(failed('agent_unknown', 'No such agent.'))
-  await assert.rejects(orca.send('gone', 'Hi'), { code: 'agent_unknown', message: 'No such agent.' })
+  reply(failed('agent_session_unsupported', 'Not here.'))
+  await assert.rejects(orca.send('chat-1', 'Hi'), { code: 'agent_session_unsupported', message: 'Not here.' })
   assert.equal(called().length, 1)
+})
+
+test('a chat is only gone when Orca says it three times', async () => {
+  const unknown = failed('agent_unknown', 'No such agent.')
+  reply(unknown, unknown, accepted('request-1'))
+  assert.equal(await orca.send('chat-1', 'Hi'), 'request-1')
+  reply(unknown, unknown, unknown)
+  await assert.rejects(orca.read('chat-1'), { code: 'agent_unknown' })
+  assert.equal(called().length, 6)
 })
 
 test('a first message that did not arrive is sent on its own', async () => {

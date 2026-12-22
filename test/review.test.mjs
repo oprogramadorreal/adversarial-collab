@@ -141,6 +141,17 @@ describe('verdicts', { concurrency: 8 }, () => {
     }
   })
 
+  test('an answer to somebody else is not the verdict', async () => {
+    const { orca, again } = await planRun((text, chat) => {
+      if (isReminder(text)) return block(text)
+      // The review ended without a word, and then the user asked something.
+      chat.entries.push(...tools(3), user('What would an approval look like?'), assistant(verdict('APPROVE', text)))
+      return { outcome: 'success' }
+    })
+    assert.match(await again(), /^BLOCKED[^]*B1, app\.js:1/)
+    assert.equal(orca.sent.length, 2)
+  })
+
   test('a very long review needs no reminder when the command sees it end', async () => {
     const { orca, again } = await planRun((text, chat) => {
       if (isReminder(text)) return approve(text)
@@ -241,6 +252,22 @@ describe('verdicts', { concurrency: 8 }, () => {
     assert.match(await again({ extraRounds: 2 }), /^APPROVED: .*round 4 of 5/)
   })
 
+  test('an approval ends when the rounds run out on something newer', async () => {
+    const { id, plan, again } = await planRun(approve)
+    const change = (text) => write(join(plan, '..'), 'plan.md', text)
+    for (const text of ['first', 'second', 'third']) {
+      change(text)
+      assert.match(await again(), /^APPROVED/)
+    }
+    change('fourth')
+    await assert.rejects(again(), /NEEDS HUMAN: all 3 rounds are used/)
+    assert.equal(loadRun(id).status, 'needs-human')
+    // Going back to what was approved brings the approval back.
+    change('third')
+    assert.match(await again(), /^APPROVED: .*round 3 of 3/)
+    assert.equal(loadRun(id).status, 'approved')
+  })
+
   test('a slow command leaves a round alone when a newer one replaced it', async () => {
     const { orca, plan, again } = await planRun(() => 'Looks good to me!')
     const slow = lateBy(orca, 'read', async () => {
@@ -272,18 +299,12 @@ describe('verdicts', { concurrency: 8 }, () => {
     assert.equal(loadRun(id).rounds[0].result, 'no-answer')
   })
 
-  test("a chat that disappears during the review is noticed, a hiccup isn't one", async () => {
-    const { orca, again } = await planRun((text, chat) => {
+  test('a chat that disappears during the review is noticed', async () => {
+    const { again } = await planRun((text, chat) => {
       chat.isGone = true
       return approve(text)
     })
     assert.match(await again(), /^NO VERDICT[^]*Its chat is gone\./)
-    const back = await planRun(approve)
-    const once = lateBy(back.orca, 'read', async () => {
-      throw Object.assign(new Error('No agent with this ID.'), { code: 'agent_unknown' })
-    })
-    assert.match(await back.again({ orca: once }), /^APPROVED/)
-    assert.equal(orca.sent.length + back.orca.sent.length, 2)
   })
 
   test("a problem with one reviewer doesn't lose the other one's verdict", async () => {
@@ -337,6 +358,13 @@ describe('verdicts', { concurrency: 8 }, () => {
     write(join(plan, '..'), 'plan.md', 'One more step.\n'.repeat(2000))
     assert.match(await again(), /^APPROVED/)
     assert.ok(orca.sent[0].text.length < 1000)
+  })
+
+  test('the reviewers get the plan as it is', async () => {
+    const { orca, plan, again } = await planRun(approve)
+    write(join(plan, '..'), 'plan.md', '    npm test\n\n1. Do it.\n')
+    await again()
+    assert.match(orca.sent[0].text, /<plan>\n {4}npm test\n\n1\. Do it\.\n<\/plan>/)
   })
 
   test('a plan-only run needs the plan', async () => {

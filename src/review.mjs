@@ -27,10 +27,13 @@ export async function review(id, { plan, note = '', extraRounds = 0, waitSeconds
       run.maxRounds = run.rounds.length + extraRounds
       if (run.status === 'needs-human') run.status = 'running'
     }
-    if (isSame && ['approved', 'blocked'].includes(current.result)) return current
+    if (isSame && ['approved', 'blocked'].includes(current.result)) {
+      if (current.result === 'approved') run.status = 'approved'
+      return current
+    }
     if (!current || current.result) {
       if (run.rounds.length >= run.maxRounds) {
-        if (current.result !== 'approved') run.status = 'needs-human'
+        run.status = 'needs-human'
         save()
         throw new Problem(`NEEDS HUMAN: all ${run.maxRounds} rounds are used.\n${whenOver(run)}`)
       }
@@ -121,7 +124,7 @@ function newRound(run, target, note) {
 function requestText(run, round, { mark }, target) {
   const lines = [`Review request, round ${round.number} of ${run.maxRounds}`, '']
   if (target.text) {
-    lines.push(`Fingerprint of this plan: ${target.id}`, '', '<plan>', target.text.trim(), '</plan>')
+    lines.push(`Fingerprint of this plan: ${target.id}`, '', '<plan>', target.text.trimEnd(), '</plan>')
   } else {
     lines.push(`Commit: ${target.id}`, `Branch: ${target.branch}`, `Everything it changes: git diff ${target.base} ${target.id}`)
     const theirs = Object.keys(target.changes)

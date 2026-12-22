@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 /** The two agents this works with, by the ID Orca uses. */
 export const AGENTS = { claude: 'Claude Code', codex: 'Codex' }
@@ -76,6 +77,18 @@ export const isTemporary = (error) => TEMPORARY.includes(error?.code)
 /** The chat no longer exists. One with a closed tab still does. */
 export const isGone = (error) => error?.code === 'agent_unknown'
 
+/** Orca also says that about a chat that's fine, when it can't open its records. So it has to say it three times. */
+async function callChat(args, timeoutMs) {
+  for (let triesLeft = 2; ; triesLeft--) {
+    try {
+      return await call(args, timeoutMs)
+    } catch (error) {
+      if (!isGone(error) || !triesLeft) throw error
+      await sleep(1000)
+    }
+  }
+}
+
 /** Opens an agent as a chat tab and gives it its first message. */
 export async function launchChat({ agent, workspace, prompt, focus = false }) {
   const args = ['agent', 'launch', `--agent=${agent}`, '--surface=chat', `--worktree=${workspace}`, `--prompt=${prompt}`]
@@ -104,7 +117,7 @@ export async function launchChat({ agent, workspace, prompt, focus = false }) {
 export async function send(sessionId, text) {
   const args = ['agent', 'send', `--id=orca_session_id:${sessionId}`, `--text=${text}`]
   try {
-    return (await call(args, 60_000)).receipt.requestId
+    return (await callChat(args, 60_000)).receipt.requestId
   } catch (error) {
     // Same idea: this ID replays the first send and can't send twice.
     const requestId = error.data?.orchestrationRequestId
@@ -122,7 +135,7 @@ export const wait = (requestId, seconds) =>
 
 /** The newest entries of a chat, oldest first. */
 export const read = (sessionId, limit = 100) =>
-  call(['agent', 'read', `--id=orca_session_id:${sessionId}`, `--limit=${limit}`])
+  callChat(['agent', 'read', `--id=orca_session_id:${sessionId}`, `--limit=${limit}`])
 
 export const rename = (sessionId, name) => call(['chat', 'rename', `--session=${sessionId}`, `--name=${name}`])
 

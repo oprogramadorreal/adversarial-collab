@@ -142,7 +142,7 @@ describe('asking a reviewer', { concurrency: 8 }, () => {
       entries.push(...tools(150), assistant('After a long search: yes.'))
       return { outcome: 'success' }
     }
-    assert.match(await ask(id, 'A long one', { orca }), /After a long search: yes\.\n\n\[[^\]]*check that this answers it\.\]$/)
+    assert.match(await ask(id, 'A long one', { orca }), /After a long search: yes\.\n\n\[[^\]]*check that it answers you\.\]$/)
     // It's certain when the command sees that turn end.
     const slow = lateBy(orca, 'wait', async () => ({ status: 'timed_out', stage: 'turn_running' }))
     assert.match(await ask(id, 'Another long one', { orca: slow }), /After a long search: yes\.$/)

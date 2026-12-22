@@ -1,19 +1,25 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject, work, write } from './helpers.mjs'
 import { commitToReview, EMPTY_TREE, lookAt } from '../src/git.mjs'
 
-// Node stands in for GitHub's command line: a preloaded script answers for it.
+// Node stands in for GitHub's command line: a preloaded script gives the answers a project has in .git.
 const stub = write(
   newFolder(),
   'gh.cjs',
-  `if (process.argv.some((arg) => arg.includes('baseRefName'))) {
-  const fs = require('fs')
-  fs.writeSync(1, fs.readFileSync('.git/pull-request', 'utf8'))
+  `const { argv } = process
+const { readFileSync, writeSync } = require('fs')
+const answer = (name, pick) => {
+  writeSync(1, pick(JSON.parse(readFileSync('.git/' + name, 'utf8'))))
   process.exit(0)
-}`
+}
+if (argv.includes('--head')) {
+  const branch = argv[argv.indexOf('--head') + 1]
+  answer('pull-requests', (all) => JSON.stringify(all.filter(({ headRefName }) => headRefName === branch)))
+}
+if (argv.includes('--hostname')) answer('compared', (all) => all[argv.find((arg) => arg.startsWith('repos/'))])`
 )
 Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(stub.replaceAll('\\', '/'))}` })
 
@@ -132,22 +138,35 @@ describe('the commit to review', { concurrency: 4 }, () => {
     renameSync(url, `${url}-github`)
     git(folder, 'remote', 'set-url', 'origin', `${url}-github`)
     const main = git(folder, 'rev-parse', 'HEAD')
-    git(folder, 'switch', '-qc', 'release')
+    git(folder, 'switch', '-qc', 'release/1.0')
     const release = commit(folder, 'release.js', 'x\n')
-    git(folder, 'push', '-qu', 'origin', 'release')
     const run = await begin(folder)
     git(folder, 'switch', '-qc', 'feature')
     const id = work(folder)
-    const found = async (pullRequest) => {
-      writeFileSync(join(folder, '.git', 'pull-request'), JSON.stringify({ url: 'https://github.com/a/b/pull/1', state: 'OPEN', headRefOid: id, baseRefName: 'release', ...pullRequest }))
-      const { base, pullRequest: link } = await commitToReview(run)
-      return [base, link]
+    write(folder, '.git/compared', JSON.stringify({ [`repos/a/b/compare/release%2F1.0...${id}`]: release }))
+
+    const link = 'https://github.com/a/b/pull/1'
+    const found = async (...pullRequests) => {
+      const all = pullRequests.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', ...more }))
+      write(folder, '.git/pull-requests', JSON.stringify(all))
+      const { base, pullRequest } = await commitToReview(run)
+      return [base, pullRequest]
     }
-    assert.deepEqual(await found(), [release, 'https://github.com/a/b/pull/1'])
-    assert.deepEqual(await found({ headRefOid: release }), [release, null], 'the link is only for this commit')
-    assert.deepEqual(await found({ state: 'MERGED' }), [main, null], 'an old one says nothing about this work')
-    writeFileSync(join(folder, '.git', 'pull-request'), '')
-    assert.equal((await commitToReview(run)).base, main)
+    assert.deepEqual(await found({}), [release, link])
+    assert.deepEqual(await found({ baseRefName: 'main' }), [main, link])
+    assert.deepEqual(await found(), [main, null])
+    // Somebody else's branch can have the same name. This commit is what counts.
+    const other = { url: 'another one', headRefOid: release }
+    assert.deepEqual(await found(other), [main, null])
+    assert.deepEqual(await found(other, {}), [release, link])
+
+    // The branch can have another name there.
+    git(folder, 'push', '-qu', 'origin', 'feature:me/feature')
+    assert.deepEqual(await found({ headRefName: 'me/feature' }), [release, link])
+
+    // Without GitHub's answer, nobody here can tell what the pull request changes.
+    rmSync(join(folder, '.git', 'compared'))
+    await assert.rejects(found({ headRefName: 'me/feature' }), { message: /goes into release\/1\.0[^]*Try again/, isTemporary: true })
   })
 
   test('works without a remote', async () => {

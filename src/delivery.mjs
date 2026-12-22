@@ -88,7 +88,6 @@ async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }
   let sawItRunning = false
   let quietChecks = 0
   let emptyChecks = 0
-  let goneChecks = 0
   do {
     try {
       const turn = item.requestId ? await turnOfRequest(item.requestId, end, orca) : {}
@@ -97,27 +96,25 @@ async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }
       if (turn.isRunning) {
         sawItRunning = true
       } else {
-        const { asked, reply, earlier, state } = await turnOf(sessionId, item, orca, isAnswer)
+        const { isDirect, reply, earlier, state } = await turnOf(sessionId, item, orca, isAnswer)
         quietChecks = state === 'working' ? 0 : quietChecks + 1
         // When Orca can't say that the turn ended, the chat has to say it's done or stay quiet for a while.
         const isOver = turn.hasEnded || state === 'done' || quietChecks >= 5
         if (isOver && reply) {
-          // The question of a very long turn is out of sight. Then the reply is only certain to be
-          // from that turn when this command just saw it end.
-          const isFromThatTurn = asked || sawItRunning
+          // When the chat can't show that it's the answer, it's only certain if this command just saw
+          // that turn end.
+          const isFromThatTurn = isDirect || sawItRunning
           const notes = [
             turn.cut && `[Its turn ended early: ${turn.cut}.]`,
-            !isFromThatTurn && "[Your message is too far back in its chat to read, so check that this answers it.]"
+            !isFromThatTurn && '[This can be about something else in its chat, so check that it answers you.]'
           ].filter(Boolean)
           return { reply: [reply, ...notes].join('\n\n'), earlier, cut: turn.cut, isSure: isFromThatTurn && turn.isSure }
         }
         if (isOver && ++emptyChecks >= 3) return { failed: `Its turn ended without a reply${turn.cut ? ` (${turn.cut})` : ''}.` }
       }
     } catch (error) {
-      // Orca can also say this about a chat that's fine, when it can't open its own records.
-      if (orca.isGone(error)) {
-        if (++goneChecks >= 3) return { failed: LOST.session_gone }
-      } else if (!orca.isTemporary(error)) throw error
+      if (orca.isGone(error)) return { failed: LOST.session_gone }
+      if (!orca.isTemporary(error)) throw error
       // Anything can have happened in the meantime.
       sawItRunning = false
     }
@@ -151,23 +148,25 @@ async function turnOfRequest(requestId, until, orca) {
 
 /**
  * What a chat said to the message with this mark. `asked` says if it got the message, and is
- * undefined when that's too far back to read.
+ * undefined when that's too far back to read: a long turn pushes its own question off the page.
+ * `isDirect` says that nobody else wrote to it between the message and the reply.
  */
 async function turnOf(sessionId, item, orca, isAnswer = () => false) {
   const { entries, state, limited } = await orca.read(sessionId)
   const isReply = (entry) => entry.role === 'assistant' && Boolean(entry.text?.trim())
   const repliesIn = (some) => some.filter(isReply).map((entry) => entry.text.trim())
   const at = entries.findIndex((entry) => entry.role === 'user' && entry.text?.trimStart().startsWith(headingOf(item.mark)))
-  // A long turn pushes its own question off the page, and then the page starts inside that turn.
-  // But if this is the whole chat, the message never got here.
+  // If this is the whole chat, the message never got here.
   if (at < 0 && !limited) return { asked: false, state }
 
   const after = entries.slice(at + 1)
   const firstReply = after.findIndex(isReply)
-  const next = after.findIndex((entry, index) => index > firstReply && entry.role === 'user')
+  const firstUser = after.findIndex(({ role }) => role === 'user')
+  const next = after.findIndex(({ role }, index) => index > firstReply && role === 'user')
   const replies = repliesIn(next < 0 ? after : after.slice(0, next))
   return {
     asked: at >= 0 || undefined,
+    isDirect: at >= 0 && (firstUser < 0 || firstUser > firstReply),
     // From the first answer to the end. Without one, it's -1 and so the last thing it said.
     reply: replies.slice(replies.findIndex((text) => isAnswer(text, item))).join('\n\n'),
     earlier: at < 0 ? undefined : repliesIn(entries.slice(0, at)).at(-1),
