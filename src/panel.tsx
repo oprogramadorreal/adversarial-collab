@@ -112,6 +112,7 @@ async function listModels(workspaceId: string) {
 }
 
 let nextFollow: ReturnType<typeof setTimeout> | undefined
+let failedFollows = 0
 
 function stopFollowing() {
   clearTimeout(nextFollow)
@@ -127,9 +128,16 @@ async function followRefiner() {
   const chat = read(refining)
   if (!chat) return
   const { sessionId, mark, model } = chat
-  const seen = await plugin.request('collab.refined', { sessionId, mark }).catch(() => null)
+  let trouble = ''
+  const seen = await plugin.request('collab.refined', { sessionId, mark }).catch((error) => {
+    trouble = message(error)
+    return null
+  })
   // Asked again since then, or nobody waits for it any more, or another workspace is in front.
   if (mine !== refinerAsked || read(refining)?.sessionId !== sessionId) return
+  failedFollows = seen ? 0 : failedFollows + 1
+  // Once or twice is nothing. It goes on asking either way.
+  if (failedFollows && failedFollows % 5 === 0) set(problem, `Orca can't say how far the refiner is. ${trouble}`)
   if (seen?.state === 'failed') {
     set(refining, null)
     set(problem, seen.text)

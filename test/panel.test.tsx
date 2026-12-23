@@ -625,6 +625,22 @@ test('it asks again on its own until the refiner is done, also after trouble', a
   }
 })
 
+test('trouble that stays is not kept quiet, and it goes on asking', async () => {
+  const world: { refined?: Refined; before?: (name: string) => void } = { before: (name) => { if (name === 'refined') throw new Error('Orca is busy.') } }
+  await open(world)
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  // Each look asks again too, and takes the message away.
+  for (let i = 0; i < 3; i++) await lookAgain()
+  assert.ok(!sees(/Orca can't say/))
+  await lookAgain()
+  assert.ok(sees("Orca can't say how far the refiner is. Orca is busy.") && panel.find({ label: 'Claude Code is refining it…' }))
+  Object.assign(world, { before: undefined, refined: done })
+  await press('OK')
+  assert.equal(panel.valueOf(TEXT), REFINED)
+  assert.ok(!sees(/Orca can't say/))
+})
+
 test('nobody has to wait for the refiner', async () => {
   const world: { refined?: Refined } = {}
   await open(world)

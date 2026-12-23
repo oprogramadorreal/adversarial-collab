@@ -44,9 +44,16 @@ export async function refined({ sessionId, mark }, orca = realOrca) {
     return { entries: [], state: undefined }
   })
   if (chat && state === 'working') return { state: 'working', text: '' }
-  const inTags = new RegExp(`<${mark}>(.*)</${mark}>`, 's')
-  const text = entries.flatMap(({ role, text }) => (role === 'assistant' && text?.match(inTags)?.[1].trim()) || []).at(-1)
+  // What it said before the user's last message no longer counts, and neither does what it said on the way.
+  const reply = entries.slice(entries.findLastIndex(({ role }) => role === 'user') + 1).findLast(({ role, text }) => role === 'assistant' && text?.trim())
+  const text = textIn(reply?.text ?? '', mark)
   if (!text) return chat ? { state: 'stopped', text: '' } : { state: 'failed', text: "The refiner's tab was closed before it finished." }
   if (text.length > LONGEST_TEXT) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
   return { state: 'done', text }
+}
+
+/** The tags start and end a line, so talking about them isn't an answer. With more of them inside, nobody can tell which part is. */
+function textIn(reply, mark) {
+  const text = reply.match(new RegExp(`^[ \\t]*<${mark}>(.*)</${mark}>[ \\t]*$`, 'ms'))?.[1].trim() ?? ''
+  return [`<${mark}>`, `</${mark}>`].some((tag) => text.includes(tag)) ? '' : text
 }

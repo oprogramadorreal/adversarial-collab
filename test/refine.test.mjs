@@ -73,10 +73,34 @@ test('only what is between the tags comes back', async () => {
   const done = (text) => ({ state: 'done', text })
   assert.deepEqual(await after((mark) => ['Let me look.', ...tools(3), `Here it is:\n${inTags(mark, 'Fix `answer`.\n\nIt says 41.')}\n\nI read the guide.`]), done('Fix `answer`.\n\nIt says 41.'))
   assert.deepEqual(await after((mark) => [inTags(mark, 'First.'), user('Shorter'), inTags(mark, 'Second.')]), done('Second.'), 'the newest one')
-  const aboutTags = 'Parse <improved_prompt>x</improved_prompt> and keep every test.'
-  assert.deepEqual(await after((mark) => [inTags(mark, aboutTags)]), done(aboutTags), 'nothing is cut off')
+  assert.deepEqual(await after((mark) => [`<${mark}>Fix it.</${mark}>`]), done('Fix it.'))
   // The question has the tags too.
   assert.equal((await after((mark) => [user(`Reply between ${inTags(mark, 'and')}`), 'Which answer?'])).state, 'stopped')
+})
+
+test('a text about these tags comes back whole', async () => {
+  const orca = newOrca()
+  const task = 'Parse\n<improved_prompt>x</improved_prompt>\nand keep every test.'
+  const refiner = await ask(orca, { task })
+  orca.chats.get(refiner.sessionId).entries.push(assistant(inTags(refiner.mark, task)))
+  assert.deepEqual(await refined(refiner, orca), { state: 'done', text: task })
+})
+
+test('what is not clearly the answer never replaces the task', async () => {
+  const stopped = { state: 'stopped', text: '' }
+  const limit = "You've hit your limit."
+  const plan = (mark) => `I will reply between <${mark}> and </${mark}>.`
+  for (const [why, says] of [
+    ['talking about the tags, and then a limit', (mark) => [plan(mark), limit]],
+    ['only talking about the tags', (mark) => [plan(mark)]],
+    ['a question about the tags', (mark) => [`Does it go between <${mark}> and </${mark}>\nor in a file?`]],
+    ['tags that start a sentence', (mark) => [`<${mark}> and </${mark}> are missing.`]],
+    ['a draft on the way, and then a limit', (mark) => [inTags(mark, 'A draft.'), ...tools(1), limit]],
+    ['an answer that the user corrected', (mark) => [inTags(mark, 'Old.'), user('Change that, do not commit'), limit]],
+    ['a correction without a reply', (mark) => [inTags(mark, 'Old.'), user('Change that')]],
+    ['two versions to choose from', (mark) => [`${inTags(mark, 'One.')}\n\nOr:\n\n${inTags(mark, 'Two.')}`]],
+    ['an answer that was cut off', (mark) => [`<${mark}>\nFix the`]]
+  ]) assert.deepEqual(await after(says), stopped, why)
 })
 
 test('it says when the refiner works, needs the user, or is gone', async () => {
