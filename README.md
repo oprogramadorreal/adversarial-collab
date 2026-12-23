@@ -38,7 +38,7 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 ## Use
 
 1. Open your project in Orca and press **Ctrl+Alt+J**, or **Cmd+Option+J** on a Mac. It's also in the right sidebar.
-2. Write what you want done, as you would to a single agent.
+2. Write what you want done, as you would to a single agent. If you like, [let an agent refine it](#refine-the-prompt) first.
 3. Choose who leads, one or two reviewers, and what to finish with: a pull request, commits on the branch you're on, or only a plan. The reviewers are always the other agent.
 4. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
 5. Press **Start**.
@@ -46,6 +46,12 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows who is doing what and what each review said, and tells you when an agent needs you.
 
 The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow that command.
+
+### Refine the prompt
+
+Press **Refine prompt** below your text. An agent looks at your project and at the official prompting guide for the model that leads, and rewrites your text for it. It's told to keep everything you asked for and not to change any files. It works in a chat tab of its own, and no task starts yet.
+
+The new text then takes the place of yours, so read it before you start. **Undo** brings yours back. With the gear next to the button you choose which agent does this, with which model and effort.
 
 ### Start from a chat
 

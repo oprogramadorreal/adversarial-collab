@@ -52,6 +52,11 @@ const seeing = (run: View | null, more = {}) => ({
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 
+const refining = (more = {}) => ({
+  ...seeing(null, { 'collab.refined': { state: 'working', text: '' }, ...more }),
+  persisted: { workspace: { ...twoReviewers, refining: { sessionId: 'refiner', mark: 'tag', model: 'Opus 5.6', agent: 'codex', task: twoReviewers.form.task, state: 'working' } } }
+})
+
 const twoReviewers = { form: { task: 'Add a CSV export to the reports page. Keep the current filters.', reviewers: '2', goal: 'pr' } }
 
 export default defineCheck({
@@ -72,6 +77,11 @@ export default defineCheck({
     }),
     persisted: { workspace: twoReviewers }
   },
+  'refining the task': refining(),
+  'the refiner needs you': refining({ 'collab.refined': { state: 'needs-user', text: '' } }),
+  'the refiner stopped': refining({ 'collab.refined': { state: 'stopped', text: '' } }),
+  'the refiner is gone': refining({ 'collab.refined': { state: 'failed', text: "The refiner's tab was closed before it finished." } }),
+  'refined task': refining({ 'collab.refined': { state: 'done', text: 'Add a CSV export to the reports page.\n\nIt has every row that matches the current filters, not only the visible page.' } }),
   'form for this branch': { ...seeing(null), persisted: { workspace: { form: { ...twoReviewers.form, reviewers: '1', goal: 'current-branch' } } } },
   'form without lists': seeing(null, {
     'collab.models': { claude: models.claude, codex: { models: [], problem: 'Codex is signed out. Sign in, then try again.' } }

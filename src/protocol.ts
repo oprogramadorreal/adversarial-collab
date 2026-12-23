@@ -6,11 +6,16 @@ export type Choices = { lead: Agent; reviewers: string; goal: string }
 export type Workspace = { id: string; name: string; branch: string | null; isOnThisComputer: boolean }
 
 /** Who can have a model of their own. One reviewer alone is A. */
-export type Seat = 'lead' | 'A' | 'B'
+export type Seat = 'lead' | 'A' | 'B' | 'refiner'
 export type Model = { id: string; label: string; isDefault: boolean; efforts: { value: string; label: string }[] }
 /** Empty means that it's up to Orca. */
 export type ModelChoice = { model: string; effort: string }
 export type ChosenModels = Partial<Record<Seat, Partial<Record<Agent, ModelChoice>>>>
+
+/** The chat that refines a task, the tag around its answer, and what to call the model that the prompt is for. */
+export type Refiner = { sessionId: string; mark: string; model: string }
+/** `text` is the refined prompt when it's done, and what went wrong when it failed. */
+export type Refined = { state: 'working' | 'needs-user' | 'stopped' | 'done' | 'failed'; text: string }
 
 export type Role = 'lead' | 'reviewer'
 /** `text` is what a person can edit, and `results` what each agent would get with the choices in the form. */
@@ -45,6 +50,10 @@ declare module 'orca' {
     }
     /** Answers as soon as the run exists. The chats open after that. */
     'collab.start': { input: Choices & { workspaceId: string; task: string }; output: View }
+    /** Opens a chat that rewrites the task for the lead. Answers when the chat is open. */
+    'collab.refine': { input: { workspaceId: string; task: string; lead: Agent; agent: Agent }; output: Refiner }
+    /** How far that chat is, right now. */
+    'collab.refined': { input: { sessionId: string; mark: string }; output: Refined }
     /** Takes a second or two, because Orca asks both agents. */
     'collab.models': { input: { workspaceId: string }; output: Record<Agent, { models: Model[]; problem: string }> }
     /** Remembers a model for every new task. */

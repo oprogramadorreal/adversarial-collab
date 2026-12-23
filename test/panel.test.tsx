@@ -1,7 +1,7 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { ChosenModels, ModelChoice, Prompt, View } from '../src/protocol'
+import type { ChosenModels, ModelChoice, Prompt, Refined, View } from '../src/protocol'
 import { MODELS } from './helpers.mjs'
 
 const TEXT = { label: 'What do you want done?' }
@@ -20,7 +20,7 @@ afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown } = {}) {
+  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
     ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
   const host = mockHost({
@@ -42,6 +42,15 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
         if (world.refuse) throw new Error(world.refuse)
         world.chosen = { ...world.chosen, [seat]: { ...world.chosen?.[seat], [agent]: { model, effort } } }
         return null
+      },
+      'collab.refine': async (input) => {
+        await world.before?.('refine', input)
+        if (world.refuse) throw new Error(world.refuse)
+        return { sessionId: 'refiner-id', mark: 'tag', model: 'Opus 5.6' }
+      },
+      'collab.refined': async (input) => {
+        await world.before?.('refined', input)
+        return world.refined ?? { state: 'working', text: '' }
       },
       'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
       'collab.prompts': async ({ lead, reviewers }) => {
@@ -513,4 +522,183 @@ test('the pull request opens in the browser', async () => {
   await panel.press({ role: 'button', text: 'Open the pull request' })
   assert.deepEqual(panel.host.callsOf('shell.openExternal'), [{ url: 'https://github.com/example/my-app/pull/12' }])
   isClean()
+})
+
+const REFINED = 'Fix the answer in app.js. It says 41, and it should say 42.'
+const done: Refined = { state: 'done', text: REFINED }
+const lookAgain = () => panel.post('collab.changed', null)
+const isOff = (text: string) => panel.find({ role: 'button', text })?.props.disabled
+
+test('a refined prompt takes the place of the task, and both can come back', async () => {
+  const world: { refined?: Refined } = {}
+  await open(world)
+  assert.equal(isOff('Refine prompt'), true, 'nothing to refine yet')
+  await panel.type(TEXT, 'fix teh answer')
+  await press('Refine prompt')
+  assert.deepEqual(asked('collab.refine').map(({ input }) => input), [{ workspaceId: here.id, task: 'fix teh answer', lead: 'claude', agent: 'claude' }])
+  assert.ok(panel.find({ label: 'Claude Code is refining it in its own tab' }) && !panel.find({ role: 'button', text: 'Refine prompt' }))
+  assert.equal(isOff('Start'), true)
+  await panel.submit(TEXT)
+  assert.equal(asked('collab.start').length, 0, 'the old text must not start by accident')
+  world.refined = done
+  await lookAgain()
+  assert.deepEqual(asked('collab.refined').at(-1)?.input, { sessionId: 'refiner-id', mark: 'tag' })
+  assert.equal(panel.valueOf(TEXT), REFINED)
+  assert.ok(sees('Refined for Opus 5.6.'))
+
+  await panel.type(TEXT, ' Mine.')
+  await press('Undo')
+  assert.equal(panel.valueOf(TEXT), 'fix teh answer')
+  assert.ok(sees('The refined prompt is ready.'))
+  await press('Use it')
+  assert.equal(panel.valueOf(TEXT), `${REFINED} Mine.`, 'with what was changed in it')
+  await press('Start')
+  assert.equal(asked('collab.start')[0].input.task, `${REFINED} Mine.`)
+  await press('New task')
+  assert.ok(!panel.find({ role: 'button', text: 'Undo' }), 'the next task has nothing to undo')
+  isClean()
+})
+
+test('a refined prompt never replaces what was written in the meantime', async () => {
+  const world: { refined?: Refined } = {}
+  await open(world)
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  await panel.type(TEXT, ', please')
+  world.refined = done
+  await lookAgain()
+  assert.equal(panel.valueOf(TEXT), 'Fix it, please')
+  await press('Use it')
+  assert.equal(panel.valueOf(TEXT), REFINED)
+  await press('Undo')
+  assert.equal(panel.valueOf(TEXT), 'Fix it, please')
+  await panel.type(TEXT, '', { replace: true })
+  await panel.type(TEXT, 'Something else')
+  assert.ok(!sees('The refined prompt is ready.'), 'that was about another task')
+})
+
+test('an answer that comes before the chat is known is not missed', async () => {
+  await open({ refined: done })
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  assert.equal(panel.valueOf(TEXT), REFINED)
+})
+
+test('it asks again on its own until the refiner is done, also after trouble', async () => {
+  let isBroken = true
+  const world: { refined?: Refined; before: (name: string) => void } = { before: (name) => { if (name === 'refined' && isBroken) throw new Error('Orca is busy.') } }
+  const { setTimeout: later, clearTimeout: forget } = globalThis
+  const waits = new Map<unknown, () => void>()
+  const next = async () => {
+    const [[id, action]] = waits
+    waits.delete(id)
+    action()
+    await panel.settled()
+  }
+  globalThis.setTimeout = ((action: () => void, ms: number) => {
+    if (ms !== 3000) return later(action, ms)
+    const id = {}
+    waits.set(id, action)
+    return id
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((id: any) => { waits.delete(id) || forget(id) }) as typeof clearTimeout
+  try {
+    await open(world)
+    await panel.type(TEXT, 'Fix it')
+    await press('Refine prompt')
+    assert.ok(panel.find({ label: 'Claude Code is refining it in its own tab' }) && !sees('Orca is busy.'))
+    isBroken = false
+    world.refined = { state: 'needs-user', text: '' }
+    assert.equal(waits.size, 1)
+    await next()
+    assert.ok(sees('Claude Code needs you in its tab'))
+    world.refined = { state: 'stopped', text: '' }
+    await next()
+    assert.ok(sees('Claude Code stopped without a refined prompt. Look at its tab.') && isOff('Start'))
+    world.refined = done
+    assert.equal(waits.size, 1)
+    await next()
+    assert.equal(panel.valueOf(TEXT), REFINED)
+    assert.equal(waits.size, 0, 'and then it stops')
+  } finally {
+    Object.assign(globalThis, { setTimeout: later, clearTimeout: forget })
+  }
+})
+
+test('nobody has to wait for the refiner', async () => {
+  const world: { refined?: Refined } = {}
+  await open(world)
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  await press('Stop waiting')
+  world.refined = done
+  await lookAgain()
+  assert.equal(panel.valueOf(TEXT), 'Fix it')
+  await press('Start')
+  assert.equal(asked('collab.start').length, 1)
+})
+
+test('a refiner that fails says why and changes nothing', async () => {
+  const world: { refined?: Refined; refuse?: string } = { refuse: "Orca can't find Codex on this computer." }
+  await open(world)
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  assert.ok(sees("Orca can't find Codex on this computer.") && panel.find({ role: 'button', text: 'Refine prompt' }))
+  world.refuse = ''
+  world.refined = { state: 'failed', text: "The refiner's tab was closed before it finished." }
+  await press('Refine prompt')
+  assert.ok(sees("The refiner's tab was closed before it finished."))
+  assert.deepEqual([panel.valueOf(TEXT), isOff('Refine prompt'), isOff('Start')], ['Fix it', false, false])
+})
+
+test('the refiner has its own agent, model and effort, out of the way', async () => {
+  await open()
+  assert.equal(panel.find(model('the refiner')), null)
+  await panel.press({ label: 'Choose who refines it' })
+  await panel.select({ label: 'Who refines it' }, 'codex')
+  await panel.select(model('the refiner'), 'luna')
+  await panel.select(effort('the refiner'), 'high')
+  assert.deepEqual(choices().at(-1), { seat: 'refiner', agent: 'codex', model: 'luna', effort: 'high' })
+  assert.deepEqual([panel.valueOf({ label: 'Who leads' }), panel.valueOf(model('the lead'))], ['claude', 'default'])
+  await panel.press({ label: 'Choose who refines it' })
+  assert.equal(panel.find(model('the refiner')), null)
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  assert.equal(asked('collab.refine')[0].input.agent, 'codex')
+  assert.equal(panel.persisted.plugin.refiner, 'codex')
+  isClean()
+})
+
+test('refining goes on in its own workspace, also after the sidebar was closed', async () => {
+  const world: { refined?: Refined; persisted: object } = { persisted: { workspace: {
+    form: { task: 'Fix it', reviewers: '1', goal: 'pr' }, refining: { sessionId: 'refiner-id', mark: 'tag', model: 'Opus 5.6', agent: 'codex', task: 'Fix it', state: 'working' }
+  } } }
+  await open(world)
+  assert.ok(panel.find({ label: 'Codex is refining it in its own tab' }))
+  world.refined = done
+  await lookAgain()
+  assert.equal(panel.valueOf(TEXT), REFINED)
+})
+
+test('leaving while the refiner opens does not touch the other workspace', async () => {
+  let left: Promise<void> | undefined
+  await open({ refined: done, before: async (name) => { if (name === 'refine') { left = goTo(elsewhere); await soon() } } })
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  await left
+  assert.ok(sees('other, branch dev'))
+  assert.deepEqual([panel.valueOf(TEXT), asked('collab.refined').length, isOff('Start')], ['Fix it', 0, false])
+})
+
+test('the first tab in a plain folder does not lose the refiner', async () => {
+  const goToFolder = (...ids: string[]) =>
+    panel.emit('workspace.changed', { context: { displayName: 'app', branch: '', terminals: ids.map((id) => ({ id })) } })
+  let opened: Promise<void> | undefined
+  await open({ refined: done, before: (name) => { if (name === 'refine') opened = goToFolder('its tab') } })
+  await goToFolder()
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  await opened
+  await panel.settled()
+  assert.equal(panel.valueOf(TEXT), REFINED)
 })

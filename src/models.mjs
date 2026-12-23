@@ -8,7 +8,7 @@ import { dataFolder, replaceFile } from './store.mjs'
 
 const file = () => join(dataFolder(), 'models.json')
 /** Who has a choice of their own. One reviewer alone is A. */
-const SEATS = ['lead', 'A', 'B']
+const SEATS = ['lead', 'A', 'B', 'refiner']
 
 /** { lead: { claude: { model, effort } }, A: { codex: … } }. What isn't there is up to Orca. */
 export function chosenModels() {
@@ -27,6 +27,13 @@ export function chooseModel(seat, agent, { model, effort }) {
   chosen[seat] = { ...chosen[seat], [agent]: model ? { model, effort } : undefined }
   mkdirSync(dataFolder(), { recursive: true })
   replaceFile(file(), JSON.stringify(chosen, null, 2))
+}
+
+/** What the model is called that an agent starts with in this seat. Nothing when Orca can't tell. */
+export async function nameOfModel(seat, agent, workspace, orca) {
+  const { model } = chosenModels()[seat]?.[agent] ?? {}
+  const list = await orca.models(agent, workspace).catch(() => [])
+  return list.find(({ id, isDefault }) => (model ? id === model : isDefault))?.label ?? model ?? ''
 }
 
 /**

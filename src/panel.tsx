@@ -1,19 +1,25 @@
 // The panel in Orca's right sidebar: a form, and then how the run is going. Orca draws it with its
 // own controls. The work happens in worker.mjs and the words about a run come from view.mjs.
 import {
-  atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, List, ListItem, Markdown, on, plugin,
-  RadioGroup, read, Row, Select, set, shell, Skeleton, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
+  atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, IconButton, List, ListItem, Markdown, on, plugin,
+  RadioGroup, read, Row, Select, set, shell, Skeleton, Spinner, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
-import type { Agent, ChosenModels, Model, ModelChoice, Prompt, Role, Seat, View, Workspace } from './protocol'
+import type { Agent, ChosenModels, Model, ModelChoice, Prompt, Refined, Refiner, Role, Seat, View, Workspace } from './protocol'
 
 const NAMES = { claude: 'Claude Code', codex: 'Codex' }
 /** The choice in a list that takes the choice back. */
 const DEFAULT = 'default'
 const EMPTY_FORM = { task: '', reviewers: '1', goal: 'pr' }
+const AGENT_OPTIONS = [{ value: 'claude', label: NAMES.claude }, { value: 'codex', label: NAMES.codex }]
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
 const form = atom('form', EMPTY_FORM, { persist: 'workspace' })
 const lead = atom<Agent>('lead', 'claude', { persist: 'plugin' })
+const refiner = atom<Agent>('refiner', 'claude', { persist: 'plugin' })
+/** The chat that's refining a task now, and the task as it got it. */
+const refining = atom<(Refiner & { agent: Agent; task: string; state: Refined['state'] }) | null>('refining', null, { persist: 'workspace' })
+/** The version of the task that isn't in the form: the one from before it was refined, or the refined one. */
+const otherTask = atom<{ text: string; isRefined: boolean; model: string } | null>('otherTask', null, { persist: 'workspace' })
 /** The run the person is done with, so the form shows instead. */
 const dismissed = atom('dismissed', '', { persist: 'workspace' })
 
@@ -31,6 +37,8 @@ const noModels = atom<Partial<Record<Agent, string>>>({})
 const chosen = atom<ChosenModels>({})
 const hasCommand = atom(false)
 const isStarting = atom(false)
+const isOpeningRefiner = atom(false)
+const isChoosingRefiner = atom(false)
 const problem = atom('')
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -45,6 +53,7 @@ let isNewPlace = true
 /** Only the answer to the newest question counts. */
 let promptsAsked = 0
 let modelsAsked = 0
+let refinerAsked = 0
 
 /** Asks the worker how things are. Calls that come in the meantime become one more look at the end. */
 function look() {
@@ -66,6 +75,7 @@ async function lookUntilDone() {
       set(problem, '')
       if (!seen.workspace?.isOnThisComputer) continue
       void listModels(seen.workspace.id)
+      void followRefiner()
       // Back to where somebody stopped editing.
       if (isNewPlace && Object.keys(read(drafts)).length) void showPrompts(true)
       isNewPlace = false
@@ -101,11 +111,46 @@ async function listModels(workspaceId: string) {
   if (claude.problem || codex.problem) listAgainAt = Date.now() + 30_000
 }
 
+let nextFollow: ReturnType<typeof setTimeout> | undefined
+
+function stopFollowing() {
+  clearTimeout(nextFollow)
+  return ++refinerAsked
+}
+
+/**
+ * Asks how far the refiner is, and again every few seconds until it's done. Orca also says when a chat stops,
+ * but that can be before the panel knows which chat it is, or before its answer can be read.
+ */
+async function followRefiner() {
+  const mine = stopFollowing()
+  const chat = read(refining)
+  if (!chat) return
+  const { sessionId, mark, model } = chat
+  const seen = await plugin.request('collab.refined', { sessionId, mark }).catch(() => null)
+  // Asked again since then, or nobody waits for it any more, or another workspace is in front.
+  if (mine !== refinerAsked || read(refining)?.sessionId !== sessionId) return
+  if (seen?.state === 'failed') {
+    set(refining, null)
+    set(problem, seen.text)
+  } else if (seen?.state === 'done') {
+    set(refining, null)
+    // What was written in the meantime stays, and the refined one is a press away.
+    const isUntouched = read(form).task === chat.task
+    set(otherTask, { text: isUntouched ? chat.task : seen.text, isRefined: !isUntouched, model })
+    if (isUntouched) update(form, (now) => ({ ...now, task: seen.text }))
+  } else {
+    if (seen) set(refining, { ...chat, state: seen.state })
+    nextFollow = setTimeout(followRefiner, 3000)
+  }
+}
+
 export function setup({ subscriptions }: PanelContext) {
   let place = ''
   let terminals: string[] = []
   const states = new Map<string, string>()
   subscriptions.push(
+    { dispose: stopFollowing },
     // Also comes once right away, and whenever a tab opens or closes.
     on('workspace.changed', ({ context }) => {
       front = context?.workspaceId
@@ -144,9 +189,47 @@ const choices = () => {
   return { lead: read(lead), reviewers, goal, workspaceId: read(workspace)?.id ?? '' }
 }
 
+/** Nothing starts while the task is being refined: whoever asked for that wants to start the refined one. */
+const isBusy = () => read(isStarting) || read(isOpeningRefiner) || read(refining) !== null
+
+async function refine() {
+  const { task } = read(form)
+  if (!task.trim() || isBusy()) return
+  const agent = read(refiner)
+  const workspaceId = read(workspace)?.id ?? ''
+  set(isOpeningRefiner, true)
+  try {
+    const chat = await plugin.request('collab.refine', { workspaceId, task, lead: read(lead), agent }, { timeoutMs: 120_000 })
+    // The first tab in a plain folder makes it look like another place, until the next look.
+    await look()
+    if (read(workspace)?.id === workspaceId) {
+      set(refining, { ...chat, agent, task, state: 'working' })
+      void followRefiner()
+    }
+  } catch (error) {
+    if (read(workspace)?.id === workspaceId) set(problem, message(error))
+  }
+  set(isOpeningRefiner, false)
+}
+
+/** Neither of the two is lost, also when it was changed since. */
+function swapTasks() {
+  const other = read(otherTask)
+  if (!other) return
+  const { task } = read(form)
+  update(form, (now) => ({ ...now, task: other.text }))
+  set(otherTask, task.trim() ? { ...other, text: task, isRefined: !other.isRefined } : null)
+}
+
+function write(task: string) {
+  // From an empty field on, it's another task.
+  if (!read(form).task.trim()) set(otherTask, null)
+  update(form, (now) => ({ ...now, task }))
+}
+
 async function start() {
   const { task } = read(form)
-  if (!task.trim() || read(isStarting)) return
+  if (!task.trim() || isBusy()) return
   const request = { ...choices(), task }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
@@ -158,6 +241,7 @@ async function start() {
       set(run, started)
       // What was written since then is for the next task.
       if (read(form).task === task) set(form, EMPTY_FORM)
+      set(otherTask, null)
       set(prompts, null)
       set(problem, '')
     }
@@ -285,6 +369,48 @@ function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: strin
   )
 }
 
+/** Below the task, and only one row until somebody wants more. */
+function RefineRow() {
+  const chat = read(refining)
+  const agent = read(refiner)
+  const other = read(otherTask)
+  if (chat || read(isOpeningRefiner)) {
+    const name = NAMES[chat?.agent ?? agent]
+    return (
+      <Row gap="sm" wrap>
+        {chat?.state === 'needs-user' ? <Text tone="danger" size="sm">{`${name} needs you in its tab`}</Text>
+          : chat?.state === 'stopped' ? <Text tone="warning" size="sm">{`${name} stopped without a refined prompt. Look at its tab.`}</Text>
+          : <Spinner label={`${name} is refining it in its own tab`} />}
+        {chat ? <Button size="sm" tooltip="It goes on in its tab" onPress={() => set(refining, null)}>Stop waiting</Button> : null}
+      </Row>
+    )
+  }
+  return (
+    <Stack gap="xs">
+      <Row gap="xs" wrap>
+        <Button
+          size="sm"
+          icon="lightbulb"
+          tooltip={`${NAMES[agent]} rewrites it for the model that leads. You can undo it.`}
+          disabled={!read(form).task.trim() || read(isStarting)}
+          onPress={refine}
+        >
+          Refine prompt
+        </Button>
+        <IconButton size="sm" variant="ghost" icon="settings" label="Choose who refines it" onPress={() => update(isChoosingRefiner, (isOpen) => !isOpen)} />
+        {other ? <Text muted size="xs">{other.isRefined ? 'The refined prompt is ready.' : `Refined for ${other.model}.`}</Text> : null}
+        {other ? <Button size="sm" variant="ghost" onPress={swapTasks}>{other.isRefined ? 'Use it' : 'Undo'}</Button> : null}
+      </Row>
+      {read(isChoosingRefiner) ? (
+        <Stack gap="xs">
+          <RadioGroup label="Who refines it" orientation="horizontal" value={agent} options={AGENT_OPTIONS} onChange={(value) => set(refiner, value as Agent)} />
+          <ModelLists seat="refiner" agent={agent} who="the refiner" />
+        </Stack>
+      ) : null}
+    </Stack>
+  )
+}
+
 function PromptEditor({ role, original }: { role: Role; original: string }) {
   const draft = read(drafts)[role] ?? ''
   const refusal = read(refused)[role]
@@ -350,20 +476,23 @@ function Form({ last }: { last: View | null }) {
           <Row><Button onPress={() => set(dismissed, '')}>Show it</Button></Row>
         </Callout>
       ) : null}
-      <Textarea
-        label="What do you want done?"
-        placeholder="Add a CSV export to the reports page. Keep the current filters."
-        rows={7}
-        value={task}
-        onChange={(value) => update(form, (now) => ({ ...now, task: value }))}
-        onSubmit={start}
-      />
+      <Stack gap="xs">
+        <Textarea
+          label="What do you want done?"
+          placeholder="Add a CSV export to the reports page. Keep the current filters."
+          rows={7}
+          value={task}
+          onChange={write}
+          onSubmit={start}
+        />
+        <RefineRow />
+      </Stack>
       <Stack gap="xs">
         <RadioGroup
           label="Who leads"
           orientation="horizontal"
           value={leader}
-          options={[{ value: 'claude', label: NAMES.claude }, { value: 'codex', label: NAMES.codex }]}
+          options={AGENT_OPTIONS}
           onChange={(value) => choose(() => set(lead, value as Agent))}
         />
         <ModelLists seat="lead" agent={leader} who="the lead" />
@@ -403,7 +532,7 @@ function Form({ last }: { last: View | null }) {
         ) : null}
       </Stack>
       <Row gap="sm">
-        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || read(isStarting)} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
+        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || isBusy()} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
       <Text muted size="xs">

@@ -1,0 +1,52 @@
+// Has an agent rewrite a task before it starts, in a chat of its own. The panel remembers which chat that
+// is, and asks here what came of it.
+import { chosenModels, nameOfModel, setupsFor } from './models.mjs'
+import * as realOrca from './orca.mjs'
+import { AGENTS } from './orca.mjs'
+import { Problem } from './problem.mjs'
+import { fillPrompt } from './prompts.mjs'
+import { titleOf } from './start.mjs'
+import { fitsInACommand, LONGEST_TEXT } from './text.mjs'
+
+/** Opens the chat behind the others. `mark` is the tag around its answer, and `model` is who the prompt is for. */
+export async function refine({ task, lead, agent, workspace }, orca = realOrca) {
+  if (!task.trim()) throw new Problem('Write what you want done first.')
+  if (![lead, agent].every((name) => Object.hasOwn(AGENTS, name))) throw new Problem("There's no such agent.")
+  if (!(await orca.installedAgents()).includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
+  const [[{ model, effort }], leadModel] = await Promise.all([
+    setupsFor([{ seat: 'refiner', agent, who: 'the refiner' }], chosenModels(), workspace, orca),
+    nameOfModel('lead', lead, workspace, orca)
+  ])
+  // A task can be about a tag like this one. Otherwise it's a plain one, because small models get others wrong.
+  let mark = 'improved_prompt'
+  for (let number = 2; task.includes(mark); number++) mark = `improved_prompt_${number}`
+  const prompt = fillPrompt('refiner', { task: task.trim(), lead_agent: AGENTS[lead], lead_model: leadModel, mark })
+  if (task.length > LONGEST_TEXT || !fitsInACommand(prompt)) throw new Problem('This is too long to refine. Make it shorter, or start it as it is.')
+  const sessionId = await orca.launchChat({ agent, workspace, prompt, model, effort })
+  // A plain tab name is only cosmetic.
+  await orca.rename(sessionId, `Refiner: ${titleOf(task)}`).catch(() => {})
+  return { sessionId, mark, model: leadModel || AGENTS[lead] }
+}
+
+/**
+ * What came of it so far, as { state, text }. The text is the refined prompt when it's `done`, and what went
+ * wrong when it `failed`. Without the tags it's something else, like a question or a message about a limit. Then
+ * it `stopped`, and what the user writes in its tab can still bring the prompt.
+ */
+export async function refined({ sessionId, mark }, orca = realOrca) {
+  const chat = (await orca.agents()).find(({ orcaSessionId }) => orcaSessionId === sessionId)
+  if (chat?.state === 'working') return { state: 'working', text: '' }
+  if (chat && chat.state !== 'done') return { state: 'needs-user', text: '' }
+
+  // A chat with a closed tab can still be read.
+  const { entries, state } = await orca.read(sessionId).catch((error) => {
+    if (!orca.isGone(error)) throw error
+    return { entries: [], state: undefined }
+  })
+  if (chat && state === 'working') return { state: 'working', text: '' }
+  const inTags = new RegExp(`<${mark}>(.*)</${mark}>`, 's')
+  const text = entries.flatMap(({ role, text }) => (role === 'assistant' && text?.match(inTags)?.[1].trim()) || []).at(-1)
+  if (!text) return chat ? { state: 'stopped', text: '' } : { state: 'failed', text: "The refiner's tab was closed before it finished." }
+  if (text.length > LONGEST_TEXT) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
+  return { state: 'done', text }
+}
