@@ -113,6 +113,7 @@ async function listModels(workspaceId: string) {
 
 let nextFollow: ReturnType<typeof setTimeout> | undefined
 let failedFollows = 0
+let followProblem = ''
 
 function stopFollowing() {
   clearTimeout(nextFollow)
@@ -135,9 +136,15 @@ async function followRefiner() {
   })
   // Asked again since then, or nobody waits for it any more, or another workspace is in front.
   if (mine !== refinerAsked || read(refining)?.sessionId !== sessionId) return
-  failedFollows = seen ? 0 : failedFollows + 1
-  // Once or twice is nothing. It goes on asking either way.
-  if (failedFollows && failedFollows % 5 === 0) set(problem, `Orca can't say how far the refiner is. ${trouble}`)
+  if (seen) {
+    failedFollows = 0
+    // Only its own message goes away. There can be another one by now.
+    if (read(problem) === followProblem) set(problem, '')
+  } else if (++failedFollows % 5 === 0) {
+    // Once or twice is nothing. It goes on asking either way.
+    followProblem = `Orca can't say how far the refiner is. ${trouble}`
+    set(problem, followProblem)
+  }
   if (seen?.state === 'failed') {
     set(refining, null)
     set(problem, seen.text)

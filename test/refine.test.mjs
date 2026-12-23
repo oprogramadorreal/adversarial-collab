@@ -44,7 +44,7 @@ test('the refiner opens in the background, with its own model, and knows who the
 
 test("a task about the tag gets another one, so its own text can't end the answer", async () => {
   const orca = newOrca()
-  const tags = await Promise.all(['Fix it', 'Parse <improved_prompt>', 'Not improved_prompt_2 or improved_prompt'].map((task) => ask(orca, { task })))
+  const tags = await Promise.all(['Fix it', 'Parse <Improved_Prompt>', 'Not improved_prompt_2 or improved_prompt'].map((task) => ask(orca, { task })))
   assert.deepEqual(tags.map(({ mark }) => mark), ['improved_prompt', 'improved_prompt_2', 'improved_prompt_3'])
 })
 
@@ -74,6 +74,7 @@ test('only what is between the tags comes back', async () => {
   assert.deepEqual(await after((mark) => ['Let me look.', ...tools(3), `Here it is:\n${inTags(mark, 'Fix `answer`.\n\nIt says 41.')}\n\nI read the guide.`]), done('Fix `answer`.\n\nIt says 41.'))
   assert.deepEqual(await after((mark) => [inTags(mark, 'First.'), user('Shorter'), inTags(mark, 'Second.')]), done('Second.'), 'the newest one')
   assert.deepEqual(await after((mark) => [`<${mark}>Fix it.</${mark}>`]), done('Fix it.'))
+  assert.deepEqual(await after((mark) => [{ kind: 'tool', name: 'shell', shortened: true }, inTags(mark, 'Fix it.'), { kind: 'tool', name: 'shell', shortened: true }]), done('Fix it.'), 'long tool calls are not messages')
   // The question has the tags too.
   assert.equal((await after((mark) => [user(`Reply between ${inTags(mark, 'and')}`), 'Which answer?'])).state, 'stopped')
 })
@@ -99,7 +100,16 @@ test('what is not clearly the answer never replaces the task', async () => {
     ['an answer that the user corrected', (mark) => [inTags(mark, 'Old.'), user('Change that, do not commit'), limit]],
     ['a correction without a reply', (mark) => [inTags(mark, 'Old.'), user('Change that')]],
     ['two versions to choose from', (mark) => [`${inTags(mark, 'One.')}\n\nOr:\n\n${inTags(mark, 'Two.')}`]],
-    ['an answer that was cut off', (mark) => [`<${mark}>\nFix the`]]
+    ['a second version with something after it', (mark) => [`<${mark}>Deploy to production.</${mark}>\n\nOr:\n\n<${mark}>Leave production alone.</${mark}> (recommended)`]],
+    ['a second version that ends with a full stop', (mark) => [`${inTags(mark, 'One.')}\n${inTags(mark, 'Two.')}.`]],
+    ['a second version that was cut off', (mark) => [`${inTags(mark, 'One.')}\n\nOr:\n<${mark}>\nTwo`]],
+    ['a second version with a name', (mark) => [`${inTags(mark, 'One.')}\n<${mark} option="2">Two.</${mark}>`]],
+    ['a second version with a number', (mark) => [`${inTags(mark, 'One.')}\n${inTags(`${mark}_2`, 'Two.')}`]],
+    ['a second version in capitals', (mark) => [`${inTags(mark, 'One.')}\n${inTags(mark.toUpperCase(), 'Two.')}`]],
+    ['the end before the start', (mark) => [`</${mark}>\nFix it.\n<${mark}>`]],
+    ['an answer that was cut off', (mark) => [`<${mark}>\nFix the`]],
+    ['an answer that Orca shortened', (mark) => [{ ...assistant(inTags(mark, 'Fix the…')), shortened: true }]],
+    ['a draft, and then a message too big for Orca', (mark) => [inTags(mark, 'A draft.'), { kind: 'message', role: 'system', text: 'Too large.', shortened: true }]]
   ]) assert.deepEqual(await after(says), stopped, why)
 })
 

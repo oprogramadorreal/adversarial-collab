@@ -19,7 +19,7 @@ export async function refine({ task, lead, agent, workspace }, orca = realOrca) 
   ])
   // A task can be about a tag like this one. Otherwise it's a plain one, because small models get others wrong.
   let mark = 'improved_prompt'
-  for (let number = 2; task.includes(mark); number++) mark = `improved_prompt_${number}`
+  for (let number = 2; task.toLowerCase().includes(mark); number++) mark = `improved_prompt_${number}`
   const prompt = fillPrompt('refiner', { task: task.trim(), lead_agent: AGENTS[lead], lead_model: leadModel, mark })
   if (task.length > LONGEST_TEXT || !fitsInACommand(prompt)) throw new Problem('This is too long to refine. Make it shorter, or start it as it is.')
   const sessionId = await orca.launchChat({ agent, workspace, prompt, model, effort })
@@ -45,15 +45,20 @@ export async function refined({ sessionId, mark }, orca = realOrca) {
   })
   if (chat && state === 'working') return { state: 'working', text: '' }
   // What it said before the user's last message no longer counts, and neither does what it said on the way.
-  const reply = entries.slice(entries.findLastIndex(({ role }) => role === 'user') + 1).findLast(({ role, text }) => role === 'assistant' && text?.trim())
-  const text = textIn(reply?.text ?? '', mark)
+  // Orca shortens a message that is too big, and can say that in its own name instead of the agent's.
+  const reply = entries.slice(entries.findLastIndex(({ role }) => role === 'user') + 1)
+    .findLast(({ role, text, shortened }) => role && (shortened || (role === 'assistant' && text?.trim())))
+  const text = reply && !reply.shortened ? textIn(reply.text, mark) : ''
   if (!text) return chat ? { state: 'stopped', text: '' } : { state: 'failed', text: "The refiner's tab was closed before it finished." }
   if (text.length > LONGEST_TEXT) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
   return { state: 'done', text }
 }
 
-/** The tags start and end a line, so talking about them isn't an answer. With more of them inside, nobody can tell which part is. */
+/**
+ * The tags start and end a line, so talking about them isn't an answer. The task has nothing like them, so one
+ * more anywhere, also like <tag_2> or <tag option="2">, can be a second version. Then nobody can tell which one is meant.
+ */
 function textIn(reply, mark) {
-  const text = reply.match(new RegExp(`^[ \\t]*<${mark}>(.*)</${mark}>[ \\t]*$`, 'ms'))?.[1].trim() ?? ''
-  return [`<${mark}>`, `</${mark}>`].some((tag) => text.includes(tag)) ? '' : text
+  if (reply.match(new RegExp(`</?${mark}`, 'gi'))?.length !== 2) return ''
+  return reply.match(new RegExp(`^[ \\t]*<${mark}>(.*)</${mark}>[ \\t]*$`, 'ms'))?.[1].trim() ?? ''
 }

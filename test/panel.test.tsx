@@ -641,6 +641,33 @@ test('trouble that stays is not kept quiet, and it goes on asking', async () => 
   assert.ok(!sees(/Orca can't say/))
 })
 
+test('that message goes away on its own when Orca answers again, and no other one does', async () => {
+  const world: { refined?: Refined; before?: (name: string) => void; refuse?: string } = {}
+  const { setTimeout: later } = globalThis
+  let next = () => {}
+  globalThis.setTimeout = ((action: () => void, ms: number) => (ms === 3000 ? void (next = action) : later(action, ms))) as typeof setTimeout
+  const again = async (times: number) => { for (let i = 0; i < times; i++) { next(); await panel.settled() } }
+  const fails = (name: string) => { if (name === 'refined') throw new Error('Orca is busy.') }
+  try {
+    await open(world)
+    await panel.type(TEXT, 'Fix it')
+    await press('Refine prompt')
+    world.before = fails
+    await again(5)
+    assert.ok(sees(/Orca can't say how far the refiner is/))
+    world.before = undefined
+    await again(1)
+    assert.ok(!sees(/Orca can't say/) && panel.find({ label: 'Claude Code is refining it…' }))
+    world.refuse = 'The disk is full.'
+    await panel.select(model('the lead'), 'haiku')
+    world.refined = done
+    await again(1)
+    assert.ok(sees('The disk is full.') && panel.valueOf(TEXT) === REFINED)
+  } finally {
+    globalThis.setTimeout = later
+  }
+})
+
 test('nobody has to wait for the refiner', async () => {
   const world: { refined?: Refined } = {}
   await open(world)
