@@ -385,6 +385,8 @@ function newTask({ id, retry }: View) {
 
 function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: string }) {
   const { model = '', effort = '' } = read(chosen)[seat]?.[agent] ?? {}
+  // Reviewer B is right below A, and always the same agent.
+  const trouble = seat === 'B' ? '' : read(noModels)[agent]
   const offered = read(models)[agent]
   const usual = offered.find(({ isDefault }) => isDefault)
   // An effort needs a model, so choosing only an effort also chooses the model that's the default now.
@@ -394,37 +396,55 @@ function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: strin
   const withChosen = (options: { value: string; label: string }[], value: string) =>
     value && !options.some((option) => option.value === value) ? [...options, { value, label: value }] : options
   return (
-    <Box direction="row" gap="xs">
-      <Box width="60%" minWidth={0}>
-        <Select
-          label={`Model for ${who}`}
-          labelHidden
-          value={model || DEFAULT}
-          options={withChosen([
-            { value: DEFAULT, label: usual ? `${usual.label}, default` : 'Default model' },
-            ...offered.map(({ id, label }) => ({ value: id, label }))
-          ], model)}
-          onChange={(value) => {
-            const next = offered.find(({ id }) => id === value)
-            const isLevel = next?.efforts.some((level) => level.value === effort)
-            void chooseModel(seat, agent, { model: next?.id ?? '', effort: isLevel ? effort : '' })
-          }}
-        />
+    <Stack gap="xs">
+      <Box direction="row" gap="xs">
+        <Box width="62%" minWidth={0}>
+          <Select
+            label={`Model for ${who}`}
+            labelHidden
+            value={model || DEFAULT}
+            options={withChosen([
+              { value: DEFAULT, label: usual ? `${usual.label}, default` : 'Default model' },
+              ...offered.map(({ id, label }) => ({ value: id, label }))
+            ], model)}
+            onChange={(value) => {
+              const next = offered.find(({ id }) => id === value)
+              const isLevel = next?.efforts.some((level) => level.value === effort)
+              void chooseModel(seat, agent, { model: next?.id ?? '', effort: isLevel ? effort : '' })
+            }}
+          />
+        </Box>
+        <Box width="38%" minWidth={0}>
+          <Select
+            label={`Effort for ${who}`}
+            labelHidden
+            // "Default effort" would be cut off here at the width that Orca's sidebar normally has.
+            placeholder="Effort"
+            value={effort}
+            disabled={!efforts.length}
+            options={withChosen([{ value: DEFAULT, label: 'Default effort' }, ...efforts], effort)}
+            onChange={(value) => void chooseModel(seat, agent, { model: current?.id ?? '', effort: value === DEFAULT ? '' : value })}
+          />
+        </Box>
       </Box>
-      <Box width="40%" minWidth={0}>
-        <Select
-          label={`Effort for ${who}`}
-          labelHidden
-          placeholder="Effort"
-          value={effort}
-          disabled={!efforts.length}
-          options={withChosen([{ value: DEFAULT, label: 'Default' }, ...efforts], effort)}
-          onChange={(value) => void chooseModel(seat, agent, { model: current?.id ?? '', effort: value === DEFAULT ? '' : value })}
-        />
-      </Box>
-    </Box>
+      {trouble ? <Text tone="warning" size="xs">{`Orca can't list the models of ${NAMES[agent]} now, so you can only start with its default one. ${trouble}`}</Text> : null}
+    </Stack>
   )
 }
+
+/** Who sits there, and what it starts with. */
+function SeatRow({ seat, agent, name, who, note = '' }: { seat: Seat; agent: Agent; name: string; who: string; note?: string }) {
+  return (
+    <Stack gap="xs">
+      <Text size="sm">{name} <Text muted size="xs">{`${NAMES[agent]}${note}`}</Text></Text>
+      <ModelLists seat={seat} agent={agent} who={who} />
+    </Stack>
+  )
+}
+
+/** A long task gets more room, up to a point. About 45 characters fit in a line at the sidebar's normal width. */
+const rowsFor = (task: string) =>
+  Math.min(15, Math.max(7, task.split('\n').reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / 45)), 0)))
 
 /** Below the task, and only one row until somebody wants more. */
 function RefineRow() {
@@ -524,7 +544,8 @@ function Form({ last }: { last: View | null }) {
   const leader = read(lead)
   const opposite = leader === 'claude' ? 'codex' : 'claude'
   const isPair = reviewers === '2'
-  const missing = ([leader, opposite] as const).filter((agent) => read(noModels)[agent])
+  // Orca never breaks a word in what a choice means. With these invisible spaces, a long name still fits.
+  const branch = read(workspace)?.branch?.replace(/\W|_/g, '$&\u200b') || 'the branch you have open'
   return (
     <Stack gap="md">
       {last && !last.isOver ? (
@@ -537,14 +558,28 @@ function Form({ last }: { last: View | null }) {
         <Textarea
           label="What do you want done?"
           placeholder="Add a CSV export to the reports page. Keep the current filters."
-          rows={7}
+          rows={rowsFor(task)}
           value={task}
           onChange={write}
           onSubmit={start}
         />
         <RefineRow />
       </Stack>
-      <Stack gap="xs">
+      <RadioGroup
+        label="Finish with"
+        value={goal}
+        options={[
+          { value: 'pr', label: 'A pull request', description: "Or a local branch, if there's no remote." },
+          {
+            value: 'current-branch',
+            label: 'Commits on this branch',
+            description: `The lead pushes to ${branch} as it works, before the review is over. An open pull request is updated too.`
+          },
+          { value: 'plan', label: 'A plan only', description: 'Nothing in your project changes.' }
+        ]}
+        onChange={(value) => choose(() => update(form, (now) => ({ ...now, goal: value })))}
+      />
+      <Row gap="lg" align="start" wrap>
         <RadioGroup
           label="Who leads"
           orientation="horizontal"
@@ -552,9 +587,6 @@ function Form({ last }: { last: View | null }) {
           options={AGENT_OPTIONS}
           onChange={(value) => choose(() => set(lead, value as Agent))}
         />
-        <ModelLists seat="lead" agent={leader} who="the lead" />
-      </Stack>
-      <Stack gap="xs">
         <RadioGroup
           label="Reviewers"
           orientation="horizontal"
@@ -562,32 +594,10 @@ function Form({ last }: { last: View | null }) {
           options={[{ value: '1', label: '1' }, { value: '2', label: '2' }]}
           onChange={(value) => choose(() => update(form, (now) => ({ ...now, reviewers: value })))}
         />
-        <Text muted size="xs">{`Always ${NAMES[opposite]}, the opposite of the lead.${isPair ? ' Each has its own focus.' : ''}`}</Text>
-        {isPair ? <Text size="sm">Reviewer A</Text> : null}
-        <ModelLists seat="A" agent={opposite} who={isPair ? 'reviewer A' : 'the reviewer'} />
-        {isPair ? <Text size="sm">Reviewer B</Text> : null}
-        {isPair ? <ModelLists seat="B" agent={opposite} who="reviewer B" /> : null}
-      </Stack>
-      {missing.map((agent) => (
-        <Text key={agent} muted size="xs">{`Orca can't list the models of ${NAMES[agent]}: ${read(noModels)[agent]}`}</Text>
-      ))}
-      <Stack gap="xs">
-        <Select
-          label="Finish with"
-          value={goal}
-          options={[
-            { value: 'pr', label: 'A pull request' },
-            { value: 'current-branch', label: 'Commits on this branch' },
-            { value: 'plan', label: 'A plan only, no changes' }
-          ]}
-          onChange={(value) => choose(() => update(form, (now) => ({ ...now, goal: value })))}
-        />
-        {goal === 'current-branch' ? (
-          <Text muted size="xs">
-            {`The lead commits and pushes to ${read(workspace)?.branch || 'the branch you have open'} as it works, before the review is over. If it has an open pull request, that one is updated.`}
-          </Text>
-        ) : null}
-      </Stack>
+      </Row>
+      <SeatRow seat="lead" agent={leader} name="Lead" who="the lead" />
+      <SeatRow seat="A" agent={opposite} name={isPair ? 'Reviewer A' : 'Reviewer'} who={isPair ? 'reviewer A' : 'the reviewer'} note=", always the opposite of the lead" />
+      {isPair ? <SeatRow seat="B" agent={opposite} name="Reviewer B" who="reviewer B" note=", with a different focus than A" /> : null}
       <Row gap="sm">
         <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || isBusy()} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
