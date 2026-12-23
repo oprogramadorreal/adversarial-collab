@@ -15,7 +15,7 @@ You write a task. One agent leads and does the work, and the other one looks for
     <td valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="images/form-dark.png">
-        <img src="images/form-light.png" width="360" alt="The form in Orca's sidebar: what you want done, a button to refine it, who leads, how many reviewers, the model and effort of each agent, and what to finish with.">
+        <img src="images/form-light.png" width="360" alt="The form in Orca's sidebar: what you want done, a button to refine it, what to finish with, who leads, how many reviewers, and the model and effort of each agent.">
       </picture>
     </td>
     <td valign="top">
@@ -39,9 +39,10 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 
 1. Open your project in Orca and press **Ctrl+Alt+J**, or **Cmd+Option+J** on a Mac. It's also in the right sidebar.
 2. Write what you want done, as you would to a single agent. If you like, [let an agent refine it](#refine-the-prompt) first.
-3. Choose who leads, one or two reviewers, and what to finish with: a pull request, commits on the branch you're on, or only a plan. The reviewers are always the other agent.
-4. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
-5. Press **Start**.
+3. Choose what to finish with: a pull request, commits on the branch you're on, or only a plan.
+4. Choose who leads, and one or two reviewers. The reviewers are always the other agent.
+5. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
+6. Press **Start**.
 
 Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows how the task is going and who is doing what. When an agent needs you, that comes first. Open a round under **Reviews** to read what each reviewer wrote.
 

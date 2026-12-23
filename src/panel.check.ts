@@ -81,6 +81,10 @@ export default defineCheck({
       workspace: twoReviewers
     }
   },
+  'form with a long task': {
+    ...seeing(null),
+    persisted: { workspace: { form: { ...twoReviewers.form, reviewers: '1', task: ['Add a CSV export to the reports page.', ...['Every row that matches the current filters, not only the visible page.', 'The same columns, in the same order.', 'Names with commas and quotes stay in one cell.', 'The file opens in Excel with the right accents.', 'A report without rows still has a header.'].map((line, index) => `${index + 1}. ${line}`)].join('\n\n') } } }
+  },
   'form with models': {
     ...seeing(null, {
       'collab.look': {
