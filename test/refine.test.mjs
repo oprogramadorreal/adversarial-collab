@@ -11,10 +11,10 @@ beforeEach(() => rmSync(join(homedir(), '.adversarial-collab', 'models.json'), {
 
 function newOrca(more) {
   const orca = fakeOrca()
-  return Object.assign(orca, { agents: async () => [...orca.chats.values()].filter(({ isClosed }) => !isClosed).map(({ id, state }) => ({ orcaSessionId: id, state })), ...more })
+  return Object.assign(orca, { agents: async () => [...orca.chats.values()].filter(({ isClosed }) => !isClosed).map(({ id, state, listed = state }) => ({ orcaSessionId: id, state: listed })), ...more })
 }
 const ask = (orca, more) => refine({ task: 'Fix the answer', lead: 'claude', agent: 'codex', workspace: 'id:x', ...more }, orca)
-/** A refiner that said this. `chat` changes the chat itself. */
+/** A refiner that said this. `chat` changes the chat itself: `state` is what reading it says, and `listed` what the list of agents says. */
 async function after(says, chat = {}) {
   const orca = newOrca()
   const refiner = await ask(orca)
@@ -36,7 +36,7 @@ test('the refiner opens in the background, with its own model, and knows who the
   assert.ok(prompt.includes('<my_prompt>\nFix the {{answer}}\nIt says 41.\n</my_prompt>'), 'what was typed stays as it is')
   assert.match(prompt, /Claude Code, with the model Opus 5\.6, will get it/)
   assert.match(prompt, /official guide for prompting Opus 5\.6 online/)
-  assert.ok(prompt.includes(`between <${mark}> and </${mark}>`))
+  assert.ok(prompt.includes(`\n\n${inTags(mark, 'the improved prompt')}\n\n`))
 
   assert.equal((await ask(orca, { lead: 'codex', agent: 'claude' })).model, 'GPT-6.3-Astra')
   assert.deepEqual([orca.launched[1].agent, orca.launched[1].model], ['claude', undefined])
@@ -99,6 +99,9 @@ test('what is not clearly the answer never replaces the task', async () => {
     ['a draft on the way, and then a limit', (mark) => [inTags(mark, 'A draft.'), ...tools(1), limit]],
     ['an answer that the user corrected', (mark) => [inTags(mark, 'Old.'), user('Change that, do not commit'), limit]],
     ['a correction without a reply', (mark) => [inTags(mark, 'Old.'), user('Change that')]],
+    ['a draft on the way, and then another one', (mark) => [inTags(mark, 'One.'), ...tools(1), inTags(mark, 'Two.')]],
+    ['two versions, each in its own message', (mark) => [`Alternative A (recommended):\n<${mark}>Write a plan only.</${mark}>`, `Alternative B:\n<${mark}>Deploy it now.</${mark}>`]],
+    ['an answer, and then a second version after the user wrote', (mark) => [inTags(mark, 'Old.'), user('Shorter'), inTags(mark, 'One.'), inTags(mark, 'Two.')]],
     ['two versions to choose from', (mark) => [`${inTags(mark, 'One.')}\n\nOr:\n\n${inTags(mark, 'Two.')}`]],
     ['a second version with something after it', (mark) => [`<${mark}>Deploy to production.</${mark}>\n\nOr:\n\n<${mark}>Leave production alone.</${mark}> (recommended)`]],
     ['a second version that ends with a full stop', (mark) => [`${inTags(mark, 'One.')}\n${inTags(mark, 'Two.')}.`]],
@@ -109,7 +112,8 @@ test('what is not clearly the answer never replaces the task', async () => {
     ['the end before the start', (mark) => [`</${mark}>\nFix it.\n<${mark}>`]],
     ['an answer that was cut off', (mark) => [`<${mark}>\nFix the`]],
     ['an answer that Orca shortened', (mark) => [{ ...assistant(inTags(mark, 'Fix the…')), shortened: true }]],
-    ['a draft, and then a message too big for Orca', (mark) => [inTags(mark, 'A draft.'), { kind: 'message', role: 'system', text: 'Too large.', shortened: true }]]
+    ['a draft, and then a message too big for Orca', (mark) => [inTags(mark, 'A draft.'), { kind: 'message', role: 'system', text: 'Too large.', shortened: true }]],
+    ['a message too big for Orca, and then an answer', (mark) => [{ kind: 'message', role: 'system', text: 'Too large.', shortened: true }, inTags(mark, 'Two.')]]
   ]) assert.deepEqual(await after(says), stopped, why)
 })
 
@@ -124,6 +128,15 @@ test('it says when the refiner works, needs the user, or is gone', async () => {
   assert.deepEqual(await after(() => ['Let me look.'], { isClosed: true }), { state: 'failed', text: "The refiner's tab was closed before it finished." })
   assert.equal(await stateOf(answer, { isClosed: true, isGone: true }), 'failed')
   assert.match((await after((mark) => [inTags(mark, 'x'.repeat(16_001))])).text, /too long for this form\. It's in the refiner's tab/)
+})
+
+test('a refiner that never finished has only a draft', async () => {
+  const draft = (mark) => [inTags(mark, 'A draft.'), ...tools(1)]
+  const closed = { state: 'failed', text: "The refiner's tab was closed before it finished." }
+  assert.deepEqual(await after(draft, { isClosed: true, state: 'working' }), closed)
+  assert.deepEqual(await after(draft, { isClosed: true, state: undefined }), closed)
+  assert.equal((await after(draft, { listed: 'done', state: undefined })).state, 'stopped', 'the user interrupted it')
+  assert.equal((await after(draft, { listed: 'done', state: 'working' })).state, 'working')
 })
 
 test('trouble with Orca is not an answer', async () => {

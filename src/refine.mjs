@@ -44,21 +44,22 @@ export async function refined({ sessionId, mark }, orca = realOrca) {
     return { entries: [], state: undefined }
   })
   if (chat && state === 'working') return { state: 'working', text: '' }
-  // What it said before the user's last message no longer counts, and neither does what it said on the way.
-  // Orca shortens a message that is too big, and can say that in its own name instead of the agent's.
-  const reply = entries.slice(entries.findLastIndex(({ role }) => role === 'user') + 1)
-    .findLast(({ role, text, shortened }) => role && (shortened || (role === 'assistant' && text?.trim())))
-  const text = reply && !reply.shortened ? textIn(reply.text, mark) : ''
+  // What it said before the user's last message no longer counts.
+  const said = entries.slice(entries.findLastIndex(({ role }) => role === 'user') + 1).filter(({ kind }) => kind === 'message')
+  // Without `done` it stopped halfway, so what it has said can be a draft.
+  const text = state === 'done' ? answerIn(said, mark) : ''
   if (!text) return chat ? { state: 'stopped', text: '' } : { state: 'failed', text: "The refiner's tab was closed before it finished." }
   if (text.length > LONGEST_TEXT) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
   return { state: 'done', text }
 }
 
 /**
- * The tags start and end a line, so talking about them isn't an answer. The task has nothing like them, so one
- * more anywhere, also like <tag_2> or <tag option="2">, can be a second version. Then nobody can tell which one is meant.
+ * The answer is in the last message, and its tags start and end a line, so talking about them isn't one. The task
+ * has nothing like them. So one more in any of the messages, also like <tag_2> or <tag option="2">, can be another
+ * version, and then nobody can tell which one is meant. The same goes for a message that Orca shortened.
  */
-function textIn(reply, mark) {
-  if (reply.match(new RegExp(`</?${mark}`, 'gi'))?.length !== 2) return ''
-  return reply.match(new RegExp(`^[ \\t]*<${mark}>(.*)</${mark}>[ \\t]*$`, 'ms'))?.[1].trim() ?? ''
+function answerIn(messages, mark) {
+  const texts = messages.map(({ text }) => text)
+  if (messages.some(({ shortened }) => shortened) || texts.join('\n').match(new RegExp(`</?${mark}`, 'gi'))?.length !== 2) return ''
+  return texts.at(-1).match(new RegExp(`^[ \\t]*<${mark}>(.*)</${mark}>[ \\t]*$`, 'ms'))?.[1].trim() ?? ''
 }

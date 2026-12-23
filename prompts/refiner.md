@@ -10,4 +10,10 @@ Help me improve the prompt below. {{lead_agent}}{{#if lead_model}}, with the mod
 - Make it as clear and well organized as you can, but don't ask for more than I did, and don't settle what I left open.
 - Rules about branches, commits, pull requests and reviews are added to it later. Leave them out, unless I brought them up.
 
-Don't ask me anything: if something is unclear, leave it as open as I did. Reply with the whole improved prompt between <{{mark}}> and </{{mark}}>, because it replaces mine word for word.
+Don't ask me anything: if something is unclear, leave it as open as I did. In your last message, write the whole improved prompt once, because it replaces mine word for word. Put these tags around it, each on its own line, and don't write them anywhere else:
+
+<{{mark}}>
+the improved prompt
+</{{mark}}>
+
+If you have notes for me, put them below it, in the same message.
