@@ -1,31 +1,39 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { ChosenModels, ModelChoice, Prompt, Refined, View } from '../src/protocol'
+import type { ChosenModels, ModelChoice, Prompt, Refined, Review, View } from '../src/protocol'
 import { MODELS } from './helpers.mjs'
 
 const TEXT = { label: 'What do you want done?' }
 const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThisComputer: true }
 const running: View = {
-  id: 'csv-1a2b', title: 'Add a CSV export', isOver: false, notice: null, rounds: [], pullRequests: [], plan: null, retry: null,
+  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, notices: [],
+  now: { title: 'No review yet', text: "The lead asks for one when it's ready.", since: null },
+  chats: ['lead-id', 'reviewer-id'],
   agents: [
-    { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', sessionId: 'lead-id', doing: 'Working', tone: 'accent' },
-    { name: 'Codex', role: 'Reviewer', setup: null, sessionId: 'reviewer-id', doing: 'Writing its own take', tone: 'accent' }
-  ]
+    { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', doing: 'Working', tone: 'accent' },
+    { name: 'Codex', role: 'Reviewer', setup: null, doing: 'Writing its own take', tone: 'accent' }
+  ],
+  finished: '', rounds: [], pullRequests: [], plan: null, retry: null
 }
+const roundOf = (number: number, more = {}): View['rounds'][number] =>
+  ({ number, title: `Round ${number}: blocked`, summary: '', detail: 'Commit 4f1c2ab.', startedAt: Date.now() - 4 * 60_000, isOpen: false, ...more })
+const over: View = { ...running, isOver: true, now: null, agents: [], finished: 'Lead (Claude Code), Reviewer (Codex)' }
+const approval: View = { ...over, isApproved: true, notices: [{ tone: 'success', title: 'Approved', text: 'By the reviewer.' }] }
 
 let panel: TestPanel
 afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined } = {}) {
+  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[] } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
     ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
   const host = mockHost({
     requests: {
-      'collab.look': ({ workspaceId }) => {
+      'collab.look': async ({ workspaceId }) => {
+        await world.before?.('look', workspaceId)
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
         return { workspace: isElsewhere ? elsewhere : here, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
@@ -51,6 +59,10 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
       'collab.refined': async (input) => {
         await world.before?.('refined', input)
         return world.refined ?? { state: 'working', text: '' }
+      },
+      'collab.reviews': async (input) => {
+        await world.before?.('reviews', input)
+        return world.reviews ?? []
       },
       'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
       'collab.prompts': async ({ lead, reviewers }) => {
@@ -182,16 +194,16 @@ test('New task brings the form back, with a way to return', async () => {
 })
 
 test('a finished task is one press away', async () => {
-  await open({ run: { ...running, isOver: true } })
+  await open({ run: approval })
   await panel.press({ role: 'button', text: 'New task' })
   assert.ok(panel.find(TEXT) && !sees('Two at once would change the same files.'))
   await panel.press({ role: 'button', text: 'Back to the last task' })
-  assert.ok(sees('Writing its own take'))
+  assert.ok(sees('By the reviewer.'))
 })
 
 test('Try again puts the same request back in the form', async () => {
   const retry = { task: 'Fix it all', reviewers: '2', goal: 'plan' }
-  await open({ run: { ...running, isOver: true, retry } })
+  await open({ run: { ...over, retry } })
   await panel.press({ role: 'button', text: 'Try again' })
   assert.deepEqual([TEXT, { label: 'Reviewers' }, { label: 'Finish with' }].map((query) => panel.valueOf(query)), ['Fix it all', '2', 'plan'])
   await panel.type(TEXT, 'Fix half of it', { replace: true })
@@ -472,10 +484,57 @@ test('it looks again when the run or one of its chats changes, and only then', a
   await status('structured-agent-session-reviewer-id:1', 'working')
   await status('structured-agent-session-reviewer-id:1', 'working')
   assert.equal(looks(), 2)
-  world.run = { ...running, isOver: true, notice: { tone: 'success', title: 'Approved', text: 'By the reviewer.' } }
+  world.run = approval
   await panel.post('collab.changed', null)
   assert.equal(looks(), 3)
   assert.ok(sees('By the reviewer.'))
+  // It no longer has a row, but it can still ask if it may mark the pull request ready.
+  world.run = { ...approval, notices: [{ tone: 'danger', title: 'The lead needs you', text: 'Answer in its chat tab.' }, ...approval.notices] }
+  await status('structured-agent-session-lead-id:1', 'blocked')
+  assert.equal(looks(), 4)
+  assert.ok(sees('Answer in its chat tab.') && sees('By the reviewer.'))
+})
+
+test('an agent that needs the person again is not missed after a visit to another workspace', async () => {
+  await open({ run: running })
+  const block = () => panel.emit('agent.status.changed', { workspaceId: null, paneKey: 'structured-agent-session-lead-id:1', state: 'blocked', receivedAt: 1 })
+  await block()
+  await goTo(elsewhere)
+  // It goes on in the meantime, and nobody here hears that.
+  await goTo(here)
+  const before = asked('collab.look').length
+  await block()
+  assert.equal(asked('collab.look').length, before + 1)
+})
+
+test('an agent that needs the person during the first look is not missed', async () => {
+  const world = { run: running, before: undefined as undefined | ((name: string) => unknown) }
+  await open(world)
+  await goTo(elsewhere)
+  world.before = (name) => name === 'look' && soon()
+  const before = asked('collab.look').length
+  await Promise.all([
+    goTo(here),
+    panel.emit('agent.status.changed', { workspaceId: null, paneKey: 'structured-agent-session-lead-id:1', state: 'blocked', receivedAt: 1 }),
+    panel.emit('agent.status.changed', { workspaceId: null, paneKey: 'somebody-else:1', state: 'blocked', receivedAt: 1 })
+  ])
+  await soon()
+  await soon()
+  await panel.settled()
+  assert.equal(asked('collab.look').length, before + 2)
+})
+
+test('an answer that comes after the last workspace was closed changes nothing', async () => {
+  const world = { run: { ...over, rounds: [roundOf(3, { isOpen: true })] }, before: undefined as undefined | ((name: string) => unknown) }
+  await open(world)
+  const before = asked('collab.reviews').length
+  world.run = { ...world.run, id: 'other-3c4d' }
+  world.before = (name) => name === 'look' && soon()
+  await Promise.all([panel.post('collab.changed', null), panel.emit('workspace.changed', { context: null })])
+  await soon()
+  await panel.settled()
+  assert.equal(panel.find({ type: 'EmptyState' })?.props.title, 'Open a project first')
+  assert.equal(asked('collab.reviews').length, before)
 })
 
 test('another workspace has its own run and its own draft', async () => {
@@ -506,20 +565,99 @@ test('leaving while a task starts does not touch the other workspace', async () 
   assert.equal(panel.valueOf(TEXT), 'Fix it', 'the form of the workspace on screen must stay as it is')
 })
 
-test('a run shows who is doing what, and each round in full', async () => {
-  const detail = 'Commit 4f1c2ab. Reviewer A approved, Reviewer B blocked'
-  await open({ run: { ...running, rounds: [{ title: 'Round 1: blocked', detail, tone: 'danger' }] } })
+const indexOf = (text: string) => {
+  const at = JSON.stringify(panel.tree()).indexOf(text)
+  assert.ok(at >= 0, `${text} is there`)
+  return at
+}
+
+test('a run shows how it is going and who is doing what', async () => {
+  await open({ run: { ...running, now: { title: 'Round 2 of 3: in review', text: 'Commit 9b7e310.', since: Date.now() - 4 * 60_000 }, rounds: [roundOf(1)] } })
   assert.ok(sees('Opus 5.6, High') && sees(/works in its own chat tab/))
   assert.ok(sees('Claude Code Lead') && sees('Working') && sees('Codex Reviewer') && sees('Writing its own take'))
-  assert.equal(panel.find({ type: 'Text', text: 'Round 1: blocked' })?.props.tone, 'danger')
-  // As a row's description, Orca would cut it off after one line. The end says who blocked it.
-  assert.ok(panel.find({ type: 'Text', text: detail }))
+  assert.ok(sees('Started 12m ago') && sees(/Commit 9b7e310\.\s+Started\s+4m ago/))
+  assert.ok(indexOf('Round 2 of 3: in review') < indexOf('Opus 5.6, High') && indexOf('Opus 5.6, High') < indexOf('Round 1: blocked'))
   isClean()
 })
 
-test('the pull request opens in the browser', async () => {
-  await open({ run: { ...running, isOver: true, pullRequests: [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }] } })
-  await panel.press({ role: 'button', text: 'Open the pull request' })
+test('when it is over, the reviews come before the agents', async () => {
+  await open({ run: { ...approval, rounds: [roundOf(1)] } })
+  assert.equal(panel.find({ type: 'Callout' })?.props.icon, 'check')
+  assert.ok(indexOf('By the reviewer.') < indexOf('Round 1: blocked') && indexOf('Round 1: blocked') < indexOf('Finished: Lead (Claude Code), Reviewer (Codex)'))
+  assert.ok(!panel.find({ type: 'List' }) && !sees(/works in its own chat tab/))
+  isClean()
+})
+
+test('without anybody to show, there is no heading for it', async () => {
+  await open({ run: { ...over, finished: '', notices: [{ tone: 'danger', title: "It couldn't start", text: "Orca can't open Codex." }] } })
+  assert.deepEqual(panel.findAll({ type: 'Heading' }).length, 1)
+})
+
+const ROUND = { label: 'Round 1: blocked' }
+const said = (text: string): Review[] => [{ name: 'Reviewer', verdict: 'Blocked', tone: 'warning', text }]
+
+test('a round opens to what each reviewer wrote', async () => {
+  await open({ run: { ...running, rounds: [roundOf(1, { summary: 'A approved, B blocked' })] }, reviews: said('**B1** It breaks.') })
+  assert.equal(panel.find(ROUND)?.props.description, 'A approved, B blocked', 'who blocked it shows before that')
+  assert.equal(asked('collab.reviews').length, 0, 'not before somebody looks')
+  await panel.toggle(ROUND)
+  assert.deepEqual(asked('collab.reviews').map(({ input }) => input), [{ runId: running.id, number: 1 }])
+  assert.equal(panel.find({ type: 'Markdown' })?.props.content, '**B1** It breaks.')
+  assert.ok(sees('Blocked') && sees(/Commit 4f1c2ab\.\s+Started\s+4m ago/))
+  await panel.post('collab.changed', null)
+  assert.equal(asked('collab.reviews').length, 1, 'news about the run is no reason to ask again')
+  assert.equal(panel.valueOf(ROUND), true)
+  await panel.toggle(ROUND)
+  assert.equal(panel.valueOf(ROUND), false)
+  isClean()
+})
+
+test('a round that starts open can be closed, and stays closed', async () => {
+  await open({ run: { ...over, rounds: [roundOf(3, { isOpen: true }), roundOf(2)] }, reviews: said('B1 is still open.') })
+  assert.deepEqual(asked('collab.reviews').map(({ input }) => input.number), [3])
+  assert.equal(panel.findAll({ type: 'Markdown' }).length, 1)
+  await panel.toggle({ label: 'Round 3: blocked' })
+  await panel.post('collab.changed', null)
+  assert.equal(panel.valueOf({ label: 'Round 3: blocked' }), false)
+})
+
+test('a review that cannot be read says why, and comes with the next look', async () => {
+  let isBroken = true
+  const world = { run: { ...running, rounds: [roundOf(1)] }, reviews: said('It breaks.'), before: (name: string) => { if (name === 'reviews' && isBroken) throw new Error('The disk is busy.') } }
+  await open(world)
+  await panel.toggle(ROUND)
+  assert.ok(sees('The disk is busy.') && !sees("That didn't work"), 'it says so in its place')
+  isBroken = false
+  await panel.post('collab.changed', null)
+  assert.ok(draws('It breaks.') && !sees('The disk is busy.'))
+  isBroken = true
+  await panel.toggle(ROUND)
+  await panel.toggle(ROUND)
+  assert.ok(draws('It breaks.') && !sees('The disk is busy.'), 'what is there stays')
+})
+
+test('a review that comes late never shows up in another run', async () => {
+  const world = { run: { ...running, rounds: [roundOf(1)] }, reviews: said('About the old run.'), before: (name: string) => name === 'reviews' && soon() }
+  await open(world)
+  const opening = panel.toggle(ROUND)
+  world.run = { ...world.run, id: 'other-3c4d' }
+  await Promise.all([opening, panel.post('collab.changed', null)])
+  await soon()
+  assert.equal(panel.valueOf(ROUND), false)
+  await panel.toggle(ROUND)
+  assert.deepEqual(asked('collab.reviews').map(({ input }) => input.runId), [running.id, 'other-3c4d'])
+})
+
+test('the pull request opens in the browser, and stands out once it is approved', async () => {
+  const pullRequests = [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }]
+  const button = { role: 'button' as const, text: 'Open the pull request' }
+  const world = { run: { ...running, pullRequests } }
+  await open(world)
+  assert.equal(panel.find(button)?.props.variant, 'outline')
+  world.run = { ...approval, pullRequests }
+  await panel.post('collab.changed', null)
+  assert.equal(panel.find(button)?.props.variant, 'solid')
+  await panel.press(button)
   assert.deepEqual(panel.host.callsOf('shell.openExternal'), [{ url: 'https://github.com/example/my-app/pull/12' }])
   isClean()
 })

@@ -1,7 +1,9 @@
 // What the panel says about a run. It's told what Orca and Git know, and calls neither.
 import { isDone } from './delivery.mjs'
 import { AGENTS } from './orca.mjs'
+import { withoutVerdict } from './review.mjs'
 import { branchesOf, commitsOf, pullRequestsOf } from './store.mjs'
+import { LONGEST_TEXT } from './text.mjs'
 
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
 const STILL_OPENING_MS = 5 * 60_000
@@ -13,6 +15,7 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
   const isOver = !['starting', 'running'].includes(status)
   const stateOf = ({ sessionId }) => (sessionId ? (chats.find((chat) => chat.orcaSessionId === sessionId)?.state ?? 'closed') : 'unopened')
   const lineFor = (member, role, whenWorking, whenDone) => {
+    const state = stateOf(member)
     const [doing, tone] = {
       unopened: [status === 'starting' ? 'Opening' : "Didn't open", 'neutral'],
       working: [isOver ? 'Finishing up' : whenWorking, 'accent'],
@@ -20,22 +23,31 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
       waiting: ['Needs you in its tab', 'danger'],
       done: isOver ? ['Finished', 'neutral'] : whenDone,
       closed: isOver ? ['Finished', 'neutral'] : ['Its tab is closed', 'danger']
-    }[stateOf(member)]
-    return { name: AGENTS[member.agent], role, setup: member.setup ?? null, sessionId: member.sessionId, doing, tone }
+    }[state]
+    return { state, line: { name: AGENTS[member.agent], role, setup: member.setup ?? null, doing, tone } }
   }
+  const agents = [
+    lineFor(run.lead, 'Lead', leadWork(run), ['Stopped. Look at its tab', 'warning']),
+    ...run.reviewers.map((reviewer) =>
+      lineFor(reviewer, reviewer.name, reviewerWork(run, reviewer), [hasVerdictToGive(run, reviewer) ? 'Gave its verdict' : 'Waiting for the lead', 'neutral'])
+    )
+  ]
+  const isIdle = ({ state }) => isOver && ['done', 'closed'].includes(state)
+  const ending = endingOf(run, status, isStuck, tips)
 
   return {
     id: run.id,
     title: run.title,
+    startedAt: run.createdAt,
     isOver,
-    notice: noticeFor(run, status, isStuck, tips),
-    agents: [
-      lineFor(run.lead, 'Lead', leadWork(run), ['Stopped. Look at its tab', 'warning']),
-      ...run.reviewers.map((reviewer) =>
-        lineFor(reviewer, reviewer.name, reviewerWork(run, reviewer), [hasVerdictToGive(run, reviewer) ? 'Gave its verdict' : 'Waiting for the lead', 'neutral'])
-      )
-    ],
-    rounds: run.rounds.map((round) => roundLine(run, round)),
+    isApproved: ending?.tone === 'success',
+    notices: [...waitingForYou(agents, status), ending].filter(Boolean),
+    now: isOver ? null : nowOf(run, status),
+    chats: [run.lead, ...run.reviewers].map(({ sessionId }) => sessionId).filter(Boolean),
+    // After the end, only those that still do something or need something get a row of their own.
+    agents: agents.filter((agent) => !isIdle(agent) && !(isOver && agent.state === 'unopened')).map(({ line }) => line),
+    finished: agents.filter(isIdle).map(({ line: { name, role, setup } }) => `${role} (${setup ? `${name}, ${setup}` : name})`).join(', '),
+    rounds: run.rounds.filter(({ result }) => result).map((round) => roundLine(run, round, status)).reverse(),
     pullRequests: linksOf(run),
     plan: approvedRound(run)?.plan ?? null,
     // What to put back in the form when it has to be started again.
@@ -75,28 +87,82 @@ function reviewerWork(run, reviewer) {
   return run.asks.length || run.rounds.length ? 'Working' : 'Writing its own take'
 }
 
+/** What can't go on without the person. It comes before everything else, also when the run is over. */
+function waitingForYou(agents, status) {
+  // One reviewer alone is only called "Reviewer".
+  const thoseIn = (...states) => agents.filter(({ state }) => states.includes(state)).map(({ line: { role } }) => (role.includes(' ') ? role : `the ${role.toLowerCase()}`))
+  const notices = []
+  const asking = thoseIn('blocked', 'waiting')
+  if (asking.length === 1) notices.push({ tone: 'danger', title: capital(`${asking[0]} needs you`), text: 'Answer in its chat tab.' })
+  if (asking.length > 1) notices.push({ tone: 'danger', title: capital(`${inWords(asking)} need you`), text: 'Answer in their chat tabs.' })
+  if (status !== 'running') return notices
+
+  const closed = thoseIn('closed')
+  if (closed.length === 1) notices.push({ tone: 'danger', title: capital(`${closed[0]}'s tab is closed`), text: 'The task may not go on without it.' })
+  if (closed.length > 1) notices.push({ tone: 'danger', title: `The tabs of ${inWords(closed)} are closed`, text: 'The task may not go on without them.' })
+  // While a reviewer still has something to do, a lead that ended its turn can be waiting for that.
+  if (agents[0].state === 'done' && !thoseIn('working', 'blocked', 'waiting').length) {
+    notices.push({ tone: 'warning', title: 'The lead stopped', text: 'Look at its chat tab to see why.' })
+  }
+  return notices
+}
+
+const capital = (text) => text[0].toUpperCase() + text.slice(1)
+const inWords = (names) => `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+
+/** What's going on, until the run is over. `since` is null when nobody wrote down when it began. */
+function nowOf(run, status) {
+  if (status === 'starting') return { title: 'Opening the chats', text: '', since: null }
+  const open = openRound(run)
+  if (open) return { title: `Round ${open.number} of ${run.maxRounds}: in review`, text: `${capital(shortTarget(run, open))}.`, since: open.startedAt ?? null }
+  const last = run.rounds.at(-1)
+  if (!last) return { title: 'No review yet', text: "The lead asks for one when it's ready.", since: null }
+  const text = {
+    blocked: `Round ${last.number} was blocked. The lead fixes or answers each point, then asks for a new review.`,
+    outdated: `Round ${last.number} doesn't count, so the lead has to ask for a new review.`,
+    'no-answer': `Round ${last.number} ended without a verdict, so the lead has to ask for a new review.`
+  }[last.result] ?? ''
+  return { title: `Next: round ${last.number + 1} of ${run.maxRounds}`, text, since: null }
+}
+
 function shortTarget(run, round) {
   const commits = commitsOf(run, round).map(({ repo, id }) => `${id.slice(0, 7)}${repo && ` in ${repo}`}`)
   return commits.length ? `commit${commits.length > 1 ? 's' : ''} ${commits.join(', ')}` : `plan version ${round.number}`
 }
 
-function roundLine(run, round) {
-  const [result, tone] = {
-    approved: ['approved', 'success'],
-    blocked: ['blocked', 'danger'],
-    outdated: ["doesn't count", 'warning'],
-    'no-answer': ['no verdict', 'warning']
-  }[round.result] ?? ['in review', 'accent']
-  const each = run.reviewers.map(({ letter, name }) => {
-    const verdict = { APPROVE: 'approved', BLOCK: 'blocked' }[round.verdicts[letter].verdict] ?? 'gave no verdict'
-    return `${name} ${verdict}`
-  })
-  const parts = [shortTarget(run, round), round.moved, round.result && each.length > 1 && each.join(', ')]
-  const detail = parts.filter(Boolean).map((part) => part.replace(/\.$/, '')).join('. ')
-  return { title: `Round ${round.number}${round.result ? '' : ` of ${run.maxRounds}`}: ${result}`, detail: detail[0].toUpperCase() + detail.slice(1), tone }
+/** A round that's over. Orca shows only one line of `summary`, also in a narrow sidebar, so what can be long is in `detail`. */
+function roundLine(run, round, status) {
+  const result = { approved: 'approved', blocked: 'blocked', outdated: "doesn't count", 'no-answer': 'no verdict' }[round.result]
+  const each = run.reviewers.map(({ letter }) => `${letter} ${{ APPROVE: 'approved', BLOCK: 'blocked' }[round.verdicts[letter].verdict] ?? 'gave no verdict'}`)
+  return {
+    number: round.number,
+    title: `Round ${round.number}: ${result}`,
+    summary: each.length > 1 ? each.join(', ') : '',
+    detail: [`${capital(shortTarget(run, round))}.`, round.moved].filter(Boolean).join(' '),
+    startedAt: round.startedAt ?? null,
+    // The person has to decide now, and this is what they need for it.
+    isOpen: status === 'needs-human' && round === run.rounds.at(-1)
+  }
 }
 
-function noticeFor(run, status, isStuck, tips) {
+/**
+ * What each reviewer wrote in a round, as Markdown. After a reminder, the reasons are in the reply before it.
+ * A verdict that didn't count stays in the text, so a person can see it.
+ */
+export function reviewsOf(run, number) {
+  const { verdicts, target } = run.rounds.find((round) => round.number === number)
+  return run.reviewers.map(({ letter, name }) => {
+    const { mark, verdict = null, reasons, reply, failed } = verdicts[letter]
+    const [said, tone] = { APPROVE: ['Approved', 'success'], BLOCK: ['Blocked', 'warning'] }[verdict] ?? ['No verdict', 'neutral']
+    const text = [reasons, verdict ? withoutVerdict(reply, mark, target) : reply, failed].filter(Boolean).join('\n\n')
+    const nothing = verdict ? 'It gave its verdict without a comment.' : 'It had not answered when this round ended.'
+    const isLong = text.length > LONGEST_TEXT
+    return { name, verdict: said, tone, text: isLong ? `${text.slice(0, LONGEST_TEXT)}…\n\n(The rest is in its chat tab.)` : text || nothing }
+  })
+}
+
+/** How the run ended, or null while it goes on. */
+function endingOf(run, status, isStuck, tips) {
   if (status === 'failed') {
     const text = isStuck ? 'Orca closed while the chats were opening. Close any tab that did open, then try again.' : run.problem
     return { tone: 'danger', title: "It couldn't start", text }

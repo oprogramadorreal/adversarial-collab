@@ -21,7 +21,7 @@ You write a task. One agent leads and does the work, and the other one looks for
     <td valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="images/approved-dark.png">
-        <img src="images/approved-light.png" width="360" alt="A finished task: one reviewer blocked the first round, both approved the second, and a button opens the pull request.">
+        <img src="images/approved-light.png" width="360" alt="A finished task: approved by both reviewers in the second round, with a button that opens the pull request. The first round is open and shows why one of them blocked it.">
       </picture>
     </td>
   </tr>
@@ -43,7 +43,7 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 4. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
 5. Press **Start**.
 
-Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows who is doing what and what each review said, and tells you when an agent needs you.
+Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows how the task is going and who is doing what. When an agent needs you, that comes first. Open a round under **Reviews** to read what each reviewer wrote.
 
 The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow that command.
 
