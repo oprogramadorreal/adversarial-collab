@@ -632,7 +632,7 @@ function RoundReviews({ of: view, round }: { of: View; round: Round }) {
   const found = read(reviews)[keyOf(view.id, round.number)]
   return (
     <Collapsible title={title} description={summary} open={isOpen(view, round)} onChange={(open) => toggleRound(view, round, open)}>
-      <Text muted size="xs">{detail}{startedAt ? <> Started <RelativeTime at={startedAt} /></> : null}</Text>
+      <Text muted size="xs">{detail}{startedAt ? <> Started <RelativeTime muted at={startedAt} /></> : null}</Text>
       {typeof found === 'string' ? <Text tone="danger" size="sm">{found}</Text> : null}
       {found ? null : <Skeleton lines={4} />}
       {Array.isArray(found) ? found.map(({ name, verdict, tone, text }) => (
@@ -652,7 +652,7 @@ function Progress({ of: view }: { of: View }) {
     <Stack gap="md">
       <Stack gap="xs">
         <Heading level={2}>{title}</Heading>
-        <Text muted size="xs">Started <RelativeTime at={startedAt} /></Text>
+        <Text muted size="xs">Started <RelativeTime muted at={startedAt} /></Text>
       </Stack>
       {notices.map(({ tone, title, text }) => (
         // Orca's own icon for a success is a light bulb.
@@ -661,7 +661,7 @@ function Progress({ of: view }: { of: View }) {
       {now ? (
         <Stack gap="xs">
           <Text weight="medium">{now.title}</Text>
-          {now.text ? <Text muted size="xs">{now.text}{now.since ? <> Started <RelativeTime at={now.since} /></> : null}</Text> : null}
+          {now.text ? <Text muted size="xs">{now.text}{now.since ? <> Started <RelativeTime muted at={now.since} /></> : null}</Text> : null}
         </Stack>
       ) : null}
       {pullRequests.map(({ url, label }) => (

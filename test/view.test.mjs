@@ -134,8 +134,8 @@ describe('what the panel says about the run', () => {
     const verdicts = { A: { verdict: 'APPROVE' }, B: { verdict: 'BLOCK' } }
     const { rounds } = see({ ...two, rounds: [round(1, 'blocked', { verdicts }), round(2, 'outdated', { moved: 'The latest commit changed during the review.' }), round(3, null)] })
     assert.deepEqual(rounds, [
-      { number: 2, title: "Round 2: doesn't count", summary: 'Reviewer A gave no verdict, Reviewer B gave no verdict', detail: 'Commit 4f1c2ab. The latest commit changed during the review.', startedAt: NOW + 2, isOpen: false },
-      { number: 1, title: 'Round 1: blocked', summary: 'Reviewer A approved, Reviewer B blocked', detail: 'Commit 4f1c2ab.', startedAt: NOW + 1, isOpen: false }
+      { number: 2, title: "Round 2: doesn't count", summary: 'A gave no verdict, B gave no verdict', detail: 'Commit 4f1c2ab. The latest commit changed during the review.', startedAt: NOW + 2, isOpen: false },
+      { number: 1, title: 'Round 1: blocked', summary: 'A approved, B blocked', detail: 'Commit 4f1c2ab.', startedAt: NOW + 1, isOpen: false }
     ], 'the newest first, and the one that goes on is above them')
     assert.deepEqual(see({ rounds: [round(1, 'approved')] }).rounds, [{ number: 1, title: 'Round 1: approved', summary: '', detail: 'Commit 4f1c2ab.', startedAt: NOW + 1, isOpen: false }])
   })

@@ -554,8 +554,8 @@ const ROUND = { label: 'Round 1: blocked' }
 const said = (text: string): Review[] => [{ name: 'Reviewer', verdict: 'Blocked', tone: 'warning', text }]
 
 test('a round opens to what each reviewer wrote', async () => {
-  await open({ run: { ...running, rounds: [roundOf(1, { summary: 'Reviewer A approved, Reviewer B blocked' })] }, reviews: said('**B1** It breaks.') })
-  assert.equal(panel.find(ROUND)?.props.description, 'Reviewer A approved, Reviewer B blocked', 'who blocked it shows before that')
+  await open({ run: { ...running, rounds: [roundOf(1, { summary: 'A approved, B blocked' })] }, reviews: said('**B1** It breaks.') })
+  assert.equal(panel.find(ROUND)?.props.description, 'A approved, B blocked', 'who blocked it shows before that')
   assert.equal(asked('collab.reviews').length, 0, 'not before somebody looks')
   await panel.toggle(ROUND)
   assert.deepEqual(asked('collab.reviews').map(({ input }) => input), [{ runId: running.id, number: 1 }])

@@ -21,8 +21,8 @@ const prompts = [
 ]
 
 const ago = (minutes: number) => Date.now() - minutes * 60_000
-const blocked = { number: 1, title: 'Round 1: blocked', summary: 'Reviewer A approved, Reviewer B blocked', detail: 'Commit 4f1c2ab.', startedAt: ago(25), isOpen: false }
-const approved = { number: 2, title: 'Round 2: approved', summary: 'Reviewer A approved, Reviewer B approved', detail: 'Commit 9b7e310.', startedAt: ago(9), isOpen: false }
+const blocked = { number: 1, title: 'Round 1: blocked', summary: 'A approved, B blocked', detail: 'Commit 4f1c2ab.', startedAt: ago(25), isOpen: false }
+const approved = { number: 2, title: 'Round 2: approved', summary: 'A approved, B approved', detail: 'Commit 9b7e310.', startedAt: ago(9), isOpen: false }
 const reviews: Review[] = [
   { name: 'Reviewer A', verdict: 'Approved', tone: 'success', text: 'I tried an empty report, 10,000 rows and names with accents. All of them open in Excel.' },
   { name: 'Reviewer B', verdict: 'Blocked', tone: 'warning', text: '**B1**, `export.js:42`. A name with a comma ends up in two columns, because the cell has no quotes. Whoever opens the file sees every value after it in the wrong place.' }

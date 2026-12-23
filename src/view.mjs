@@ -130,13 +130,10 @@ function shortTarget(run, round) {
   return commits.length ? `commit${commits.length > 1 ? 's' : ''} ${commits.join(', ')}` : `plan version ${round.number}`
 }
 
-/** A round that's over. Orca shows only one line of `summary`, so `detail` has what can be long. */
+/** A round that's over. Orca shows only one line of `summary`, also in a narrow sidebar, so what can be long is in `detail`. */
 function roundLine(run, round, status) {
   const result = { approved: 'approved', blocked: 'blocked', outdated: "doesn't count", 'no-answer': 'no verdict' }[round.result]
-  const each = run.reviewers.map(({ letter, name }) => {
-    const verdict = { APPROVE: 'approved', BLOCK: 'blocked' }[round.verdicts[letter].verdict] ?? 'gave no verdict'
-    return `${name} ${verdict}`
-  })
+  const each = run.reviewers.map(({ letter }) => `${letter} ${{ APPROVE: 'approved', BLOCK: 'blocked' }[round.verdicts[letter].verdict] ?? 'gave no verdict'}`)
   return {
     number: round.number,
     title: `Round ${round.number}: ${result}`,
