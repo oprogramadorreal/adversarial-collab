@@ -136,6 +136,19 @@ test('a model that was chosen in the panel is there at the next look, and at the
   await worker.request('collab.choose', { seat: 'A', agent: 'codex', model: '', effort: '' })
 })
 
+test('a task is refined in a chat of its own, and no task starts', async () => {
+  const cli = await open([newFolder()])
+  const chat = await worker.request('collab.refine', { workspaceId: 'identity:0', task: 'Fix it', lead: 'codex', agent: 'claude' })
+  assert.deepEqual(cli.launched.map(({ agent, workspace }) => [agent, workspace]), [['claude', 'identity:0']])
+  assert.equal(chat.model, 'GPT-6.3-Astra')
+  const how = () => worker.request('collab.refined', { sessionId: chat.sessionId, mark: chat.mark })
+  assert.equal((await how()).state, 'stopped')
+  cli.chats.get(chat.sessionId).entries.push({ kind: 'message', role: 'assistant', text: `<${chat.mark}>Fix the answer.</${chat.mark}>` })
+  assert.deepEqual(await how(), { state: 'done', text: 'Fix the answer.' })
+  assert.equal((await worker.request('collab.look', {})).run, null)
+  await assert.rejects(worker.request('collab.refine', { workspaceId: 'identity:9', task: 'Fix it', lead: 'codex', agent: 'claude' }), /no longer open/)
+})
+
 test('a task starts once, also when the panel is closed and opened while it starts', async () => {
   const cli = await open([newFolder(), newFolder()])
   const start = (workspaceId = 'identity:0') => worker.request('collab.start', { ...request, workspaceId })

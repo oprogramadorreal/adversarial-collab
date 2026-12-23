@@ -14,11 +14,12 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 | To change | Edit |
 | --- | --- |
 | What the agents are told, for everyone | [prompts/lead.md](prompts/lead.md) and [prompts/reviewer.md](prompts/reviewer.md) |
+| What the agent that refines a prompt is told | [prompts/refiner.md](prompts/refiner.md) |
 | The slash command | [prompts/command.md](prompts/command.md) |
 | The panel | [src/panel.tsx](src/panel.tsx), and [src/view.mjs](src/view.mjs) for what it says about a run |
 | How many rounds they get | `MAX_ROUNDS` in [src/start.mjs](src/start.mjs) |
 
-In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs`, and so is what `{{rules}}` says about who may change files, because nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
+In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files, because nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
 
 What you save in the panel is only for you. It's in `~/.adversarial-collab/prompts`, and while a prompt says **(edited)** in the panel, your tasks don't use the one in this folder.
 
@@ -55,6 +56,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `collab.mjs` | The commands that the agents run: `start`, `ask`, `review`, `status` |
 | `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts, the original ones or a person's own |
+| `src/refine.mjs` | Opens the chat that refines a prompt, and finds the new text in what it says |
 | `src/models.mjs` | The model and effort chosen for each agent |
 | `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
 | `src/delivery.mjs` | Sends each message once and waits for the answers |

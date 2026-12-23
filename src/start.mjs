@@ -7,7 +7,7 @@ import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
 import { fill, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
-import { fitsInACommand, shortList } from './text.mjs'
+import { fitsInACommand, LONGEST_TEXT, shortList } from './text.mjs'
 
 export const MAX_ROUNDS = 3
 
@@ -229,8 +229,7 @@ const PLACES_ON_THIS_BRANCH = [['current-branch', clean], ['current-branch', cha
 
 /** A person can write anything in their own text. It has to work for every kind of task, not only the next one. */
 function check(role, text, places = [...PLACES, ...PLACES_ON_THIS_BRANCH]) {
-  // Orca doesn't show longer ones in a text field.
-  if (text.length > 16_000) throw new Problem('This text is too long. It can have 16,000 characters.')
+  if (text.length > LONGEST_TEXT) throw new Problem('This text is too long. It can have 16,000 characters.')
   // Nobody types these, so what's found afterwards was really filled in.
   const marks = Object.fromEntries(Object.keys(NEEDED[role]).map((name) => [name, `\uE000${name}\uE000`]))
   for (const lead of Object.keys(AGENTS)) {

@@ -9,6 +9,7 @@ import { chooseModel, chosenModels } from './models.mjs'
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
+import { refine, refined } from './refine.mjs'
 import { changePrompt, seePrompts, settingsNow, startRun } from './start.mjs'
 import { commitsOf, listRuns, runsFolder } from './store.mjs'
 import { approvedRound, viewOf } from './view.mjs'
@@ -51,6 +52,12 @@ export const workerWith = (cli) => (orca) => {
   })
 
   orca.panels.handle('collab.changePrompt', ({ role, text }) => changePrompt(role, text) ?? null)
+
+  orca.panels.handle('collab.refine', async ({ workspaceId, ...request }) =>
+    refine({ ...request, workspace: selectorOf(await localWorkspace(orca, workspaceId)) }, cli)
+  )
+
+  orca.panels.handle('collab.refined', (chat) => refined(chat, cli))
 
   orca.panels.handle('collab.start', async ({ workspaceId, ...request }) => {
     // All of this before the first wait: a second start has to see the first one, and what's changed after
