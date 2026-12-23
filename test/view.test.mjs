@@ -142,17 +142,24 @@ describe('what the panel says about the run', () => {
 
   test('what each reviewer wrote in a round', () => {
     const line = (kind) => `VERDICT: ${kind} r1a-ab12 ${COMMIT}`
-    const read = (A, B = {}) => reviewsOf(run({ ...two, rounds: [round(1, 'blocked', { verdicts: { A, B } })] }), 1)
+    const read = (A, B = {}) => reviewsOf(run({ ...two, rounds: [round(1, 'blocked', { verdicts: { A: { mark: 'r1a-ab12', ...A }, B: { mark: 'r1a-ab12', ...B } } })] }), 1)
     assert.deepEqual(read({ verdict: 'APPROVE', reply: `I tried three things.\n\n${line('APPROVE')}` }, { verdict: 'BLOCK', reply: `**B1** It breaks.\n\n\`\`\`\n${line('BLOCK')}\n\`\`\`` }), [
       { name: 'Reviewer A', verdict: 'Approved', tone: 'success', text: 'I tried three things.' },
       { name: 'Reviewer B', verdict: 'Blocked', tone: 'warning', text: '**B1** It breaks.' }
     ])
     const [a] = read({ verdict: 'BLOCK', reminded: true, reasons: 'B1: it breaks. So, no.', reply: line('BLOCK') })
     assert.deepEqual([a.verdict, a.text], ['Blocked', 'B1: it breaks. So, no.'], 'after a reminder, the reasons are in the reply before it')
+    const both = `Fine, I think.\n${line('APPROVE')}\n${line('BLOCK')}`
+    assert.equal(read({ verdict: 'APPROVE', reminded: true, reasons: both, reply: line('APPROVE') })[0].text, both, 'half of an unclear reply would say the opposite')
+    for (const other of [line('BLOCK').replace('ab12', 'zz99'), line('BLOCK').replace(COMMIT, LATER)]) {
+      const text = `This one is for something else:\n${other}`
+      assert.equal(read({ verdict: 'APPROVE', reply: `${text}\n${line('APPROVE')}` })[0].text, text, 'only the line that counted goes')
+    }
+    for (const verdict of ['APPROVE', 'BLOCK']) assert.equal(read({ verdict, reply: line(verdict) })[0].text, 'It gave its verdict without a comment.')
     const unclear = `${line('APPROVE')}\n${line('BLOCK')}`
     assert.deepEqual(read({ verdict: null, reply: unclear })[0], { name: 'Reviewer A', verdict: 'No verdict', tone: 'neutral', text: unclear }, 'what was not clear is there to see')
     assert.equal(read({ verdict: null, reasons: 'Hm.', failed: 'Its chat is gone.' })[0].text, 'Hm.\n\nIts chat is gone.')
-    assert.equal(read({ mark: 'r1a-ab12' })[0].text, 'It had not answered when this round ended.')
+    assert.equal(read({})[0].text, 'It had not answered when this round ended.')
     const long = read({ verdict: 'BLOCK', reply: 'x'.repeat(70_000) })[0].text
     assert.ok(long.length < 17_000 && long.endsWith('(The rest is in its chat tab.)'), 'Orca refuses to draw a text that is too long')
   })

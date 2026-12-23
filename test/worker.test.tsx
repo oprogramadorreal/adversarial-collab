@@ -272,7 +272,7 @@ test('the panel can read what the reviewers wrote', async () => {
   const { id } = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   await until(() => loadRun(id).status === 'running')
   await updateRun(id, (run: any) => {
-    run.rounds.push({ number: 1, target: 'ab12', plan: '1. Do it.', result: 'blocked', verdicts: { A: { verdict: 'BLOCK', reply: 'B1: it breaks.\n\nVERDICT: BLOCK r1-ab12 ab12' } } })
+    run.rounds.push({ number: 1, target: 'ab12', plan: '1. Do it.', result: 'blocked', verdicts: { A: { mark: 'r1-ab12', verdict: 'BLOCK', reply: 'B1: it breaks.\n\nVERDICT: BLOCK r1-ab12 ab12' } } })
   })
   assert.deepEqual(await worker.request('collab.reviews', { runId: id, number: 1 }), [{ name: 'Reviewer', verdict: 'Blocked', tone: 'warning', text: 'B1: it breaks.' }])
   await assert.rejects(worker.request('collab.reviews', { runId: 'gone-1a2b', number: 1 }), /no run called "gone-1a2b"/)

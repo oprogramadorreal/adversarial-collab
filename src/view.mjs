@@ -145,15 +145,19 @@ function roundLine(run, round, status) {
   }
 }
 
-/** What each reviewer wrote in a round, as Markdown. After a reminder, the reasons are in the reply before it. */
+/**
+ * What each reviewer wrote in a round, as Markdown. After a reminder, the reasons are in the reply before it.
+ * A verdict that didn't count stays in the text, so a person can see it.
+ */
 export function reviewsOf(run, number) {
-  const { verdicts } = run.rounds.find((round) => round.number === number)
+  const { verdicts, target } = run.rounds.find((round) => round.number === number)
   return run.reviewers.map(({ letter, name }) => {
-    const { verdict = null, reasons, reply, failed } = verdicts[letter]
+    const { mark, verdict = null, reasons, reply, failed } = verdicts[letter]
     const [said, tone] = { APPROVE: ['Approved', 'success'], BLOCK: ['Blocked', 'warning'] }[verdict] ?? ['No verdict', 'neutral']
-    const text = [...[reasons, reply].filter(Boolean).map((part) => withoutVerdict(part, verdict)), failed].filter(Boolean).join('\n\n')
+    const text = [reasons, verdict ? withoutVerdict(reply, mark, target) : reply, failed].filter(Boolean).join('\n\n')
+    const nothing = verdict ? 'It gave its verdict without a comment.' : 'It had not answered when this round ended.'
     const isLong = text.length > LONGEST_TEXT
-    return { name, verdict: said, tone, text: isLong ? `${text.slice(0, LONGEST_TEXT)}…\n\n(The rest is in its chat tab.)` : text || 'It had not answered when this round ended.' }
+    return { name, verdict: said, tone, text: isLong ? `${text.slice(0, LONGEST_TEXT)}…\n\n(The rest is in its chat tab.)` : text || nothing }
   })
 }
 

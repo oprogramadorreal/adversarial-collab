@@ -32,7 +32,8 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
     ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
   const host = mockHost({
     requests: {
-      'collab.look': ({ workspaceId }) => {
+      'collab.look': async ({ workspaceId }) => {
+        await world.before?.('look', workspaceId)
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
         return { workspace: isElsewhere ? elsewhere : here, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
@@ -492,6 +493,48 @@ test('it looks again when the run or one of its chats changes, and only then', a
   await status('structured-agent-session-lead-id:1', 'blocked')
   assert.equal(looks(), 4)
   assert.ok(sees('Answer in its chat tab.') && sees('By the reviewer.'))
+})
+
+test('an agent that needs the person again is not missed after a visit to another workspace', async () => {
+  await open({ run: running })
+  const block = () => panel.emit('agent.status.changed', { workspaceId: null, paneKey: 'structured-agent-session-lead-id:1', state: 'blocked', receivedAt: 1 })
+  await block()
+  await goTo(elsewhere)
+  // It goes on in the meantime, and nobody here hears that.
+  await goTo(here)
+  const before = asked('collab.look').length
+  await block()
+  assert.equal(asked('collab.look').length, before + 1)
+})
+
+test('an agent that needs the person during the first look is not missed', async () => {
+  const world = { run: running, before: undefined as undefined | ((name: string) => unknown) }
+  await open(world)
+  await goTo(elsewhere)
+  world.before = (name) => name === 'look' && soon()
+  const before = asked('collab.look').length
+  await Promise.all([
+    goTo(here),
+    panel.emit('agent.status.changed', { workspaceId: null, paneKey: 'structured-agent-session-lead-id:1', state: 'blocked', receivedAt: 1 }),
+    panel.emit('agent.status.changed', { workspaceId: null, paneKey: 'somebody-else:1', state: 'blocked', receivedAt: 1 })
+  ])
+  await soon()
+  await soon()
+  await panel.settled()
+  assert.equal(asked('collab.look').length, before + 2)
+})
+
+test('an answer that comes after the last workspace was closed changes nothing', async () => {
+  const world = { run: { ...over, rounds: [roundOf(3, { isOpen: true })] }, before: undefined as undefined | ((name: string) => unknown) }
+  await open(world)
+  const before = asked('collab.reviews').length
+  world.run = { ...world.run, id: 'other-3c4d' }
+  world.before = (name) => name === 'look' && soon()
+  await Promise.all([panel.post('collab.changed', null), panel.emit('workspace.changed', { context: null })])
+  await soon()
+  await panel.settled()
+  assert.equal(panel.find({ type: 'EmptyState' })?.props.title, 'Open a project first')
+  assert.equal(asked('collab.reviews').length, before)
 })
 
 test('another workspace has its own run and its own draft', async () => {

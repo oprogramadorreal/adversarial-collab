@@ -208,25 +208,28 @@ const verdictLines = (mark, target) => [`VERDICT: APPROVE ${mark} ${target}`, `V
 /** Agents like to decorate a line, but `>` makes it a quotation, and a word in any language can take it back. */
 const VERDICT = /^[^\p{L}\p{N}>]*VERDICT:[^\p{L}\p{N}]*(APPROVE|BLOCK)[^\p{L}\p{N}]+([a-z0-9-]+)[^\p{L}\p{N}]+([0-9a-f]+)[^\p{L}\p{N}]*$/iu
 
+/** The verdict in a line, or null if it isn't for this round and this exact target. */
+function verdictInLine(line, mark, target) {
+  const [, kind, code, id] = line.match(VERDICT) ?? []
+  return code?.toLowerCase() === mark && id.toLowerCase() === target ? kind.toUpperCase() : null
+}
+
 /**
  * The verdict in a reply, or null when it isn't clear. It has to be the last line, carry this round's
  * code and name this exact target. The other verdict anywhere above it isn't clear either.
  */
 export function verdictIn(reply, mark, target) {
   const lines = (reply ?? '').split('\n').filter((line) => /[\p{L}\p{N}]/u.test(line))
-  const verdicts = lines.map((line) => {
-    const [, kind, code, id] = line.match(VERDICT) ?? []
-    return code?.toLowerCase() === mark && id.toLowerCase() === target ? kind.toUpperCase() : null
-  })
+  const verdicts = lines.map((line) => verdictInLine(line, mark, target))
   const last = verdicts.at(-1) ?? null
   return verdicts.every((verdict) => !verdict || verdict === last) ? last : null
 }
 
-/** What a reviewer wrote, without the line for the verdict that counted. One that wasn't clear stays, so a person can see it. */
-export const withoutVerdict = (text, verdict) =>
-  text
+/** A reply with a clear verdict, without the line for it. */
+export const withoutVerdict = (reply, mark, target) =>
+  reply
     .split('\n')
-    .filter((line) => !verdict || line.match(VERDICT)?.[1].toUpperCase() !== verdict)
+    .filter((line) => !verdictInLine(line, mark, target))
     .join('\n')
     // It can have been alone in a code block.
     .replace(/^```\w*\n\s*```$/gm, '')

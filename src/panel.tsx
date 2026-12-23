@@ -54,10 +54,16 @@ let front: string | undefined
 let looking: Promise<void> | undefined
 let lookAgain = false
 let isNewPlace = true
+/** Goes up whenever somebody goes somewhere else, so an answer about the place before can't show up there. */
+let visit = 0
+/** Agents that changed during a look. Only its answer tells which ones are ours. */
+let changedMeanwhile: string[] = []
 /** Only the answer to the newest question counts. */
 let promptsAsked = 0
 let modelsAsked = 0
 let refinerAsked = 0
+
+const isOurs = (paneKey: string) => read(run)?.chats.some((id) => paneKey.includes(id)) ?? false
 
 /** Asks the worker how things are. Calls that come in the meantime become one more look at the end. */
 function look() {
@@ -68,12 +74,15 @@ function look() {
 async function lookUntilDone() {
   while (lookAgain) {
     lookAgain = false
+    changedMeanwhile = []
+    const mine = visit
     try {
       // Orca refuses a request with something undefined in it. Without an ID, the worker finds it itself.
       const seen = await plugin.request('collab.look', front ? { workspaceId: front } : {})
-      if (lookAgain) continue
+      if (lookAgain || mine !== visit) continue
       set(workspace, seen.workspace)
       set(run, seen.run)
+      lookAgain = changedMeanwhile.some(isOurs)
       if (seen.run) fetchOpenRounds(seen.run)
       set(hasCommand, seen.hasCommand)
       set(chosen, seen.chosen)
@@ -85,7 +94,7 @@ async function lookUntilDone() {
       if (isNewPlace && Object.keys(read(drafts)).length) void showPrompts(true)
       isNewPlace = false
     } catch (error) {
-      set(problem, message(error))
+      if (mine === visit) set(problem, message(error))
     }
   }
   looking = undefined
@@ -202,6 +211,9 @@ export function setup({ subscriptions }: PanelContext) {
       if (!isSame) {
         place = here
         isNewPlace = true
+        visit++
+        // What the agents do from here on isn't heard until somebody comes back.
+        states.clear()
         set(workspace, context ? undefined : null)
         set(run, null)
         set(prompts, null)
@@ -214,10 +226,10 @@ export function setup({ subscriptions }: PanelContext) {
     }),
     plugin.on('collab.changed', () => void look()),
     on('agent.status.changed', ({ paneKey, state }) => {
-      const isOurs = read(run)?.chats.some((id) => paneKey.includes(id))
-      if (!isOurs || states.get(paneKey) === state) return
+      if (states.get(paneKey) === state) return
       states.set(paneKey, state)
-      void look()
+      if (isOurs(paneKey)) void look()
+      else if (looking) changedMeanwhile.push(paneKey)
     })
   )
 }
