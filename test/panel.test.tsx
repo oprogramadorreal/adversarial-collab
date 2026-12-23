@@ -27,7 +27,7 @@ afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; branch?: string } = {}) {
+  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; branch?: string | null } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
     ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
   const host = mockHost({
@@ -36,7 +36,7 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
         await world.before?.('look', workspaceId)
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
-        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch ?? here.branch }, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
+        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
       },
       'collab.models': async ({ workspaceId }) => {
         await world.before?.('models', workspaceId)
@@ -116,7 +116,7 @@ test('work can stay on the branch, and the form says what each ending means befo
   assert.equal(panel.valueOf(FINISH), 'pr')
   assert.deepEqual(meanings(), [
     "A pull request: Or a local branch, if there's no remote.",
-    'Commits on this branch: The lead pushes to main as it works, before the review is over. An open pull request is updated too.',
+    "Commits on this branch: Pushed to main before the review is over, if there's a remote. An open pull request is updated too.",
     'A plan only: Nothing in your project changes.'
   ])
   await panel.toggle(PROMPTS)
@@ -129,10 +129,15 @@ test('work can stay on the branch, and the form says what each ending means befo
   isClean()
 })
 
-test('a long branch name has places to break, because Orca has none in what a choice means', async () => {
-  await open({ branch: 'reports/add_csv-export' })
-  const { description } = (panel.find({ label: 'Finish with' })?.props.options as { description: string }[])[1]
-  assert.ok(description.startsWith('The lead pushes to reports/\u200badd_\u200bcsv-\u200bexport as it works'), description)
+test('where commits go, for every kind of branch name', async () => {
+  const long = 'reports_1234_add_csv_export_to_the_reports_page'
+  for (const [branch, place] of [['feat/🚀ship', 'feat/🚀ship'], [long, 'this branch'], [null, "each repository's current branch"]]) {
+    await open({ branch })
+    const { description } = (panel.find({ label: 'Finish with' })?.props.options as { description: string }[])[1]
+    assert.ok(description.startsWith(`Pushed to ${place} before the review is over, if there's a remote.`), description)
+    assert.ok(!branch || sees(`my-app, branch ${branch}`), 'the full name is at the top')
+    await panel.unmount()
+  }
 })
 
 test('Ctrl+Enter starts, and an empty form does not', async () => {
@@ -360,7 +365,7 @@ test('a model that is no longer offered stays visible', async () => {
 
 test('without a list, it says why right below that agent, and only once', async () => {
   await open({ noCodex: 'Codex is signed out.' })
-  const WARNING = "Orca can't list the models of Codex now, so you can only start with its default one. Codex is signed out."
+  const WARNING = "Orca couldn't list the models of Codex. Until it can, you can only start with its default one. Codex is signed out."
   assert.equal(panel.find({ text: WARNING })?.props.tone, 'warning')
   assert.deepEqual(optionsOf(model('the reviewer')), ['Default model'])
   assert.deepEqual([shown(effort('the reviewer')), optionsOf(effort('the reviewer'))], [['', true], ['Default effort']])
@@ -394,7 +399,7 @@ test('a long task gets more room, up to a point', async () => {
 test('the last lists are there at once, and stay when a new one fails', async () => {
   await open({ noCodex: 'Codex is signed out.', persisted: { plugin: { models: { of: here.id, ...MODELS } } } })
   assert.deepEqual(optionsOf(model('the reviewer')), ['GPT-6.3-Astra, default', 'GPT-6.3-Astra', 'GPT-6-Luna'])
-  assert.ok(sees(/can't list the models of Codex/))
+  assert.ok(sees(/couldn't list the models of Codex/))
 })
 
 test('the default of one project is never shown in another one', async () => {
@@ -406,7 +411,7 @@ test('the default of one project is never shown in another one', async () => {
   assert.deepEqual(optionsOf(model('the reviewer')), ['Default model', 'GPT-6.3-Astra', 'GPT-6-Luna'])
   assert.equal(panel.find(effort('the reviewer'))?.props.disabled, true, 'an effort alone would choose the wrong model')
   assert.equal(optionsOf(model('the lead'))[0], 'Opus 5.6, default')
-  assert.ok(sees(/can't list the models of Codex now.* Codex is signed out/))
+  assert.ok(sees(/couldn't list the models of Codex\. .* Codex is signed out/))
 })
 
 test('it lists the models once, and again a while after a problem', async () => {
@@ -421,7 +426,7 @@ test('it lists the models once, and again a while after a problem', async () => 
     Date.now = () => now() + 31_000
     world.noCodex = ''
     await look()
-    assert.deepEqual([lists(), sees(/can't list the models/), optionsOf(model('the reviewer')).length], [2, false, 3])
+    assert.deepEqual([lists(), sees(/couldn't list the models/), optionsOf(model('the reviewer')).length], [2, false, 3])
     Date.now = () => now() + 3_600_000
     await look()
     assert.equal(lists(), 2)

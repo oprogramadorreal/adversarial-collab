@@ -427,7 +427,7 @@ function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: strin
           />
         </Box>
       </Box>
-      {trouble ? <Text tone="warning" size="xs">{`Orca can't list the models of ${NAMES[agent]} now, so you can only start with its default one. ${trouble}`}</Text> : null}
+      {trouble ? <Text tone="warning" size="xs">{`Orca couldn't list the models of ${NAMES[agent]}. Until it can, you can only start with its default one. ${trouble}`}</Text> : null}
     </Stack>
   )
 }
@@ -544,8 +544,10 @@ function Form({ last }: { last: View | null }) {
   const leader = read(lead)
   const opposite = leader === 'claude' ? 'codex' : 'claude'
   const isPair = reviewers === '2'
-  // Orca never breaks a word in what a choice means. With these invisible spaces, a long name still fits.
-  const branch = read(workspace)?.branch?.replace(/\W|_/g, '$&\u200b') || 'the branch you have open'
+  // A folder without a branch can have several repositories inside. A long name is only at the top of the
+  // panel, because Orca never breaks a word in what a choice means.
+  const branch = read(workspace)?.branch
+  const place = !branch ? "each repository's current branch" : branch.length > 25 ? 'this branch' : branch
   return (
     <Stack gap="md">
       {last && !last.isOver ? (
@@ -573,7 +575,7 @@ function Form({ last }: { last: View | null }) {
           {
             value: 'current-branch',
             label: 'Commits on this branch',
-            description: `The lead pushes to ${branch} as it works, before the review is over. An open pull request is updated too.`
+            description: `Pushed to ${place} before the review is over, if there's a remote. An open pull request is updated too.`
           },
           { value: 'plan', label: 'A plan only', description: 'Nothing in your project changes.' }
         ]}
