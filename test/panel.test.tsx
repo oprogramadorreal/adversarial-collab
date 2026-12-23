@@ -536,7 +536,7 @@ test('a refined prompt takes the place of the task, and both can come back', asy
   await panel.type(TEXT, 'fix teh answer')
   await press('Refine prompt')
   assert.deepEqual(asked('collab.refine').map(({ input }) => input), [{ workspaceId: here.id, task: 'fix teh answer', lead: 'claude', agent: 'claude' }])
-  assert.ok(panel.find({ label: 'Claude Code is refining it in its own tab' }) && !panel.find({ role: 'button', text: 'Refine prompt' }))
+  assert.ok(panel.find({ label: 'Claude Code is refining it…' }) && !panel.find({ role: 'button', text: 'Refine prompt' }))
   assert.equal(isOff('Start'), true)
   await panel.submit(TEXT)
   assert.equal(asked('collab.start').length, 0, 'the old text must not start by accident')
@@ -549,8 +549,8 @@ test('a refined prompt takes the place of the task, and both can come back', asy
   await panel.type(TEXT, ' Mine.')
   await press('Undo')
   assert.equal(panel.valueOf(TEXT), 'fix teh answer')
-  assert.ok(sees('The refined prompt is ready.'))
-  await press('Use it')
+  assert.ok(sees('This is your own text.'))
+  await press('Use refined')
   assert.equal(panel.valueOf(TEXT), `${REFINED} Mine.`, 'with what was changed in it')
   await press('Start')
   assert.equal(asked('collab.start')[0].input.task, `${REFINED} Mine.`)
@@ -568,13 +568,13 @@ test('a refined prompt never replaces what was written in the meantime', async (
   world.refined = done
   await lookAgain()
   assert.equal(panel.valueOf(TEXT), 'Fix it, please')
-  await press('Use it')
+  await press('Use refined')
   assert.equal(panel.valueOf(TEXT), REFINED)
   await press('Undo')
   assert.equal(panel.valueOf(TEXT), 'Fix it, please')
   await panel.type(TEXT, '', { replace: true })
   await panel.type(TEXT, 'Something else')
-  assert.ok(!sees('The refined prompt is ready.'), 'that was about another task')
+  assert.ok(!panel.find({ role: 'button', text: 'Use refined' }), 'that was about another task')
 })
 
 test('an answer that comes before the chat is known is not missed', async () => {
@@ -606,7 +606,7 @@ test('it asks again on its own until the refiner is done, also after trouble', a
     await open(world)
     await panel.type(TEXT, 'Fix it')
     await press('Refine prompt')
-    assert.ok(panel.find({ label: 'Claude Code is refining it in its own tab' }) && !sees('Orca is busy.'))
+    assert.ok(panel.find({ label: 'Claude Code is refining it…' }) && !sees('Orca is busy.'))
     isBroken = false
     world.refined = { state: 'needs-user', text: '' }
     assert.equal(waits.size, 1)
@@ -674,7 +674,7 @@ test('refining goes on in its own workspace, also after the sidebar was closed',
     form: { task: 'Fix it', reviewers: '1', goal: 'pr' }, refining: { sessionId: 'refiner-id', mark: 'tag', model: 'Opus 5.6', agent: 'codex', task: 'Fix it', state: 'working' }
   } } }
   await open(world)
-  assert.ok(panel.find({ label: 'Codex is refining it in its own tab' }))
+  assert.ok(panel.find({ label: 'Codex is refining it…' }))
   world.refined = done
   await lookAgain()
   assert.equal(panel.valueOf(TEXT), REFINED)

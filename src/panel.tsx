@@ -380,7 +380,7 @@ function RefineRow() {
       <Row gap="sm" wrap>
         {chat?.state === 'needs-user' ? <Text tone="danger" size="sm">{`${name} needs you in its tab`}</Text>
           : chat?.state === 'stopped' ? <Text tone="warning" size="sm">{`${name} stopped without a refined prompt. Look at its tab.`}</Text>
-          : <Spinner label={`${name} is refining it in its own tab`} />}
+          : <Spinner label={`${name} is refining it…`} />}
         {chat ? <Button size="sm" tooltip="It goes on in its tab" onPress={() => set(refining, null)}>Stop waiting</Button> : null}
       </Row>
     )
@@ -398,9 +398,9 @@ function RefineRow() {
           Refine prompt
         </Button>
         <IconButton size="sm" variant="ghost" icon="settings" label="Choose who refines it" onPress={() => update(isChoosingRefiner, (isOpen) => !isOpen)} />
-        {other ? <Text muted size="xs">{other.isRefined ? 'The refined prompt is ready.' : `Refined for ${other.model}.`}</Text> : null}
-        {other ? <Button size="sm" variant="ghost" onPress={swapTasks}>{other.isRefined ? 'Use it' : 'Undo'}</Button> : null}
+        {other ? <Button size="sm" onPress={swapTasks}>{other.isRefined ? 'Use refined' : 'Undo'}</Button> : null}
       </Row>
+      {other ? <Text muted size="xs">{other.isRefined ? 'This is your own text.' : `Refined for ${other.model}.`}</Text> : null}
       {read(isChoosingRefiner) ? (
         <Stack gap="xs">
           <RadioGroup label="Who refines it" orientation="horizontal" value={agent} options={AGENT_OPTIONS} onChange={(value) => set(refiner, value as Agent)} />

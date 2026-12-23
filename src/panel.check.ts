@@ -82,6 +82,10 @@ export default defineCheck({
   'the refiner stopped': refining({ 'collab.refined': { state: 'stopped', text: '' } }),
   'the refiner is gone': refining({ 'collab.refined': { state: 'failed', text: "The refiner's tab was closed before it finished." } }),
   'refined task': refining({ 'collab.refined': { state: 'done', text: 'Add a CSV export to the reports page.\n\nIt has every row that matches the current filters, not only the visible page.' } }),
+  'refined task next to newer text': {
+    ...seeing(null),
+    persisted: { workspace: { ...twoReviewers, otherTask: { text: 'Add a CSV export.', isRefined: true, model: 'GPT-6.3-Astra' } } }
+  },
   'form for this branch': { ...seeing(null), persisted: { workspace: { form: { ...twoReviewers.form, reviewers: '1', goal: 'current-branch' } } } },
   'form without lists': seeing(null, {
     'collab.models': { claude: models.claude, codex: { models: [], problem: 'Codex is signed out. Sign in, then try again.' } }

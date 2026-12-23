@@ -15,7 +15,7 @@ You write a task. One agent leads and does the work, and the other one looks for
     <td valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="images/form-dark.png">
-        <img src="images/form-light.png" width="360" alt="The form in Orca's sidebar: what you want done, who leads, how many reviewers, the model and effort of each agent, and what to finish with.">
+        <img src="images/form-light.png" width="360" alt="The form in Orca's sidebar: what you want done, a button to refine it, who leads, how many reviewers, the model and effort of each agent, and what to finish with.">
       </picture>
     </td>
     <td valign="top">
