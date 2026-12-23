@@ -32,14 +32,28 @@ export type Prompt = {
 export type View = {
   id: string
   title: string
+  startedAt: number
   isOver: boolean
-  notice: { tone: Tone; title: string; text: string } | null
-  agents: { name: string; role: string; setup: string | null; sessionId: string | null; doing: string; tone: Tone }[]
-  rounds: { title: string; detail: string; tone: Tone }[]
+  /** By every reviewer, and nothing has changed since. */
+  isApproved: boolean
+  /** Who needs the person, and then how the run ended. */
+  notices: { tone: Tone; title: string; text: string }[]
+  /** What's going on, until the run is over. */
+  now: { title: string; text: string; since: number | null } | null
+  /** Orca's IDs of all its chats. Any of them can need the person, also after the end. */
+  chats: string[]
+  /** When the run is over, only those that still do something. The others are in `finished`, in words. */
+  agents: { name: string; role: string; setup: string | null; doing: string; tone: Tone }[]
+  finished: string
+  /** Those that are over, the newest first. `isOpen` is how it starts. */
+  rounds: { number: number; title: string; summary: string; detail: string; startedAt: number | null; isOpen: boolean }[]
   pullRequests: { url: string; label: string }[]
   plan: string | null
   retry: { task: string; reviewers: string; goal: string } | null
 }
+
+/** What a reviewer wrote in a round, as Markdown. */
+export type Review = { name: string; verdict: string; tone: Tone; text: string }
 
 declare module 'orca' {
   interface PluginRequests {
@@ -50,6 +64,8 @@ declare module 'orca' {
     }
     /** Answers as soon as the run exists. The chats open after that. */
     'collab.start': { input: Choices & { workspaceId: string; task: string }; output: View }
+    /** What the reviewers wrote in a round that's over. */
+    'collab.reviews': { input: { runId: string; number: number }; output: Review[] }
     /** Opens a chat that rewrites the task for the lead. Answers when the chat is open. */
     'collab.refine': { input: { workspaceId: string; task: string; lead: Agent; agent: Agent }; output: Refiner }
     /** How far that chat is, right now. */

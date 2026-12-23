@@ -11,8 +11,8 @@ import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { refine, refined } from './refine.mjs'
 import { changePrompt, seePrompts, settingsNow, startRun } from './start.mjs'
-import { commitsOf, listRuns, runsFolder } from './store.mjs'
-import { approvedRound, viewOf } from './view.mjs'
+import { commitsOf, listRuns, loadRun, runsFolder } from './store.mjs'
+import { approvedRound, reviewsOf, viewOf } from './view.mjs'
 
 let watcher
 /** Workspaces where the chats of a task aren't all open yet. The panel can be closed and opened meanwhile, and then knows nothing about it. */
@@ -78,6 +78,8 @@ export const workerWith = (cli) => (orca) => {
       start().catch(reject).finally(() => starting.delete(workspaceId))
     })
   })
+
+  orca.panels.handle('collab.reviews', ({ runId, number }) => reviewsOf(loadRun(runId), number))
 
   orca.panels.handle('collab.command', ({ add }) => {
     if (add) addCommand()

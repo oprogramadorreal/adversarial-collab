@@ -45,7 +45,7 @@ test('a run shows up at once, and then as its chats open', async () => {
   assert.deepEqual(cli.launched.map(({ agent, workspace }) => [agent, workspace]), [['codex', 'identity:0'], ['claude', 'identity:0']])
   const { run } = await worker.request('collab.look', { workspaceId: 'identity:0' })
   assert.equal(run?.id, view.id)
-  assert.deepEqual(run?.agents.map(({ sessionId }) => sessionId), ['claude-2', 'codex-1'])
+  assert.deepEqual(run?.chats, ['claude-2', 'codex-1'])
   await until(() => worker.posts.some(({ event }) => event === 'collab.changed'))
   assert.deepEqual(worker.refusals, [])
 })
@@ -77,7 +77,7 @@ test('a chat that cannot open is a failed run, not a lost error', async () => {
   const { id } = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   await until(() => loadRun(id).status === 'failed')
   const { run } = await worker.request('collab.look', {})
-  assert.match(run?.notice?.text ?? '', /codex can't open/)
+  assert.match(run?.notices.at(-1)?.text ?? '', /codex can't open/)
   assert.equal(run?.retry?.task, request.task)
 })
 
@@ -244,7 +244,7 @@ test('an approval is not the last word when the branch moves on', async () => {
     run.status = 'approved'
     run.rounds.push({ number: 1, target, branch: 'feature', result: 'approved', verdicts: { A: { verdict: 'APPROVE' } } })
   })
-  const notice = async () => (await worker.request('collab.look', {})).run?.notice?.title
+  const notice = async () => (await worker.request('collab.look', {})).run?.notices.at(-1)?.title
   assert.equal(await notice(), 'Approved')
   commit(folder, 'app.js', 'export const answer = 43\n')
   assert.equal(await notice(), 'New commits since the approval')
@@ -261,10 +261,21 @@ test('in a folder with several repositories, each approved branch is watched', a
     run.status = 'approved'
     run.rounds.push({ number: 1, target: 'ab12', commits, result: 'approved', verdicts: { A: { verdict: 'APPROVE' } } })
   })
-  const notice = async () => (await worker.request('collab.look', {})).run?.notice
+  const notice = async () => (await worker.request('collab.look', {})).run?.notices.at(-1)
   assert.equal((await notice())?.title, 'Approved')
   commit(join(folder, 'site'), 'app.js', 'export const answer = 43\n')
   assert.match((await notice())?.text ?? '', /^They're in site\. The approval was for commits /)
+})
+
+test('the panel can read what the reviewers wrote', async () => {
+  await open([newFolder()])
+  const { id } = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await until(() => loadRun(id).status === 'running')
+  await updateRun(id, (run: any) => {
+    run.rounds.push({ number: 1, target: 'ab12', plan: '1. Do it.', result: 'blocked', verdicts: { A: { verdict: 'BLOCK', reply: 'B1: it breaks.\n\nVERDICT: BLOCK r1-ab12 ab12' } } })
+  })
+  assert.deepEqual(await worker.request('collab.reviews', { runId: id, number: 1 }), [{ name: 'Reviewer', verdict: 'Blocked', tone: 'warning', text: 'B1: it breaks.' }])
+  await assert.rejects(worker.request('collab.reviews', { runId: 'gone-1a2b', number: 1 }), /no run called "gone-1a2b"/)
 })
 
 test('the shortcut opens the panel', async () => {

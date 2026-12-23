@@ -1,6 +1,6 @@
 // Every state of the panel, for `orca plugin check .` and `orca plugin shot . --scenario <name>`.
 import { defineCheck } from 'orca/testing'
-import type { Model, Prompt, View } from './protocol'
+import type { Model, Prompt, Review, View } from './protocol'
 
 const context = { workspaceId: 'identity:my-app', branch: 'main', displayName: 'my-app', terminals: [] }
 const workspace = { id: context.workspaceId, name: 'my-app', branch: 'main', isOnThisComputer: true }
@@ -20,35 +20,48 @@ const prompts = [
   prompt('reviewer', 'Find out what is wrong before the user does.', 'Reviewer A', 'Reviewer B')
 ]
 
+const ago = (minutes: number) => Date.now() - minutes * 60_000
+const blocked = { number: 1, title: 'Round 1: blocked', summary: 'Reviewer A approved, Reviewer B blocked', detail: 'Commit 4f1c2ab.', startedAt: ago(25), isOpen: false }
+const approved = { number: 2, title: 'Round 2: approved', summary: 'Reviewer A approved, Reviewer B approved', detail: 'Commit 9b7e310.', startedAt: ago(9), isOpen: false }
+const reviews: Review[] = [
+  { name: 'Reviewer A', verdict: 'Approved', tone: 'success', text: 'I tried an empty report, 10,000 rows and names with accents. All of them open in Excel.' },
+  { name: 'Reviewer B', verdict: 'Blocked', tone: 'warning', text: '**B1**, `export.js:42`. A name with a comma ends up in two columns, because the cell has no quotes. Whoever opens the file sees every value after it in the wrong place.' }
+]
+
 const working: View = {
   id: 'csv-1a2b',
   title: 'Add a CSV export to the reports page',
+  startedAt: ago(48),
   isOver: false,
-  notice: null,
+  isApproved: false,
+  notices: [],
+  now: { title: 'Round 2 of 3: in review', text: 'Commit 9b7e310.', since: ago(9) },
+  chats: ['lead', 'a', 'b'],
   agents: [
-    { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High', sessionId: 'lead', doing: 'Waiting for the review', tone: 'accent' },
-    { name: 'Codex', role: 'Reviewer A', setup: null, sessionId: 'a', doing: 'Reviewing', tone: 'accent' },
-    { name: 'Codex', role: 'Reviewer B', setup: 'GPT-6-Luna', sessionId: 'b', doing: 'Needs you in its tab', tone: 'danger' }
+    { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High', doing: 'Waiting for the review', tone: 'accent' },
+    { name: 'Codex', role: 'Reviewer A', setup: null, doing: 'Reviewing', tone: 'accent' },
+    { name: 'Codex', role: 'Reviewer B', setup: 'GPT-6-Luna', doing: 'Reviewing', tone: 'accent' }
   ],
-  rounds: [
-    { title: 'Round 1: blocked', detail: 'Commit 4f1c2ab. Reviewer A approved, Reviewer B blocked', tone: 'danger' },
-    { title: 'Round 2 of 3: in review', detail: 'Commit 9b7e310', tone: 'accent' }
-  ],
-  pullRequests: [],
+  finished: '',
+  rounds: [blocked],
+  pullRequests: [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }],
   plan: null,
   retry: null
 }
+const needsYou = { doing: 'Needs you in its tab', tone: 'danger' as const }
 const finished: View = {
   ...working,
   isOver: true,
-  notice: { tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' },
-  agents: working.agents.map((agent) => ({ ...agent, doing: 'Finished', tone: 'neutral' as const })),
-  rounds: [working.rounds[0], { title: 'Round 2: approved', detail: 'Commit 9b7e310. Reviewer A approved, Reviewer B approved', tone: 'success' }],
-  pullRequests: [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }]
+  isApproved: true,
+  notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' }],
+  now: null,
+  agents: [],
+  finished: 'Lead (Claude Code, Fable 5.2, High), Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)',
+  rounds: [approved, blocked]
 }
 
 const seeing = (run: View | null, more = {}) => ({
-  requests: { 'collab.look': { workspace, run, hasCommand: false, chosen: {} }, 'collab.models': models, 'collab.prompts': prompts, ...more },
+  requests: { 'collab.look': { workspace, run, hasCommand: false, chosen: {} }, 'collab.models': models, 'collab.prompts': prompts, 'collab.reviews': reviews, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 
@@ -92,32 +105,76 @@ export default defineCheck({
   }),
   'editing a prompt': { ...seeing(null), persisted: { plugin: { drafts: { lead: prompts[0].text }, models: { of: context.workspaceId, claude: [], codex: [] } }, workspace: twoReviewers } },
   'form while another task runs': { ...seeing(working), persisted: { workspace: { dismissed: working.id } } },
+  'chats are opening': seeing({
+    ...working,
+    startedAt: ago(0),
+    now: { title: 'Opening the chats', text: '', since: null },
+    chats: [],
+    agents: working.agents.map((agent) => ({ ...agent, doing: 'Opening', tone: 'neutral' as const })),
+    rounds: [],
+    pullRequests: []
+  }),
+  'before the first review': seeing({
+    ...working,
+    now: { title: 'No review yet', text: "The lead asks for one when it's ready.", since: null },
+    agents: [{ ...working.agents[0], doing: 'Working' }, ...working.agents.slice(1).map((agent) => ({ ...agent, doing: 'Writing its own take' }))],
+    rounds: [],
+    pullRequests: []
+  }),
   working: seeing(working),
+  'a reviewer needs you': seeing({
+    ...working,
+    notices: [{ tone: 'danger', title: 'Reviewer B needs you', text: 'Answer in its chat tab.' }],
+    agents: [...working.agents.slice(0, 2), { ...working.agents[2], ...needsYou }]
+  }),
+  'the lead stopped after a block': seeing({
+    ...working,
+    notices: [{ tone: 'warning', title: 'The lead stopped', text: 'Look at its chat tab to see why.' }],
+    now: { title: 'Next: round 2 of 3', text: 'Round 1 was blocked. The lead fixes or answers each point, then asks for a new review.', since: null },
+    agents: [{ ...working.agents[0], doing: 'Stopped. Look at its tab', tone: 'warning' }, ...working.agents.slice(1).map((agent) => ({ ...agent, doing: 'Waiting for the lead', tone: 'neutral' as const }))]
+  }),
   approved: seeing(finished),
+  // Nobody has to open the round for this one. It's how the README shows what is in there.
+  'approved with a review open': seeing({ ...finished, rounds: [approved, { ...blocked, isOpen: true }] }),
+  'approved while the lead needs you': seeing({
+    ...finished,
+    notices: [{ tone: 'danger', title: 'The lead needs you', text: 'Answer in its chat tab.' }, ...finished.notices],
+    agents: [{ ...working.agents[0], ...needsYou }],
+    finished: 'Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)'
+  }),
+  'new commits since the approval': seeing({
+    ...finished,
+    isApproved: false,
+    notices: [{ tone: 'warning', title: 'New commits since the approval', text: 'The approval was for commit 9b7e310. Ask the lead to run the review again.' }]
+  }),
   'approved in two repositories': seeing({
     ...finished,
-    notice: { tone: 'success', title: 'Approved', text: 'By both reviewers, on commits 9b7e310 in reports-api, 4f1c2ab in reports-site. Nothing was merged.' },
-    rounds: [{ title: 'Round 1: approved', detail: 'Commits 9b7e310 in reports-api, 4f1c2ab in reports-site. Reviewer A approved, Reviewer B approved', tone: 'success' }],
+    notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on commits 9b7e310 in reports-api, 4f1c2ab in reports-site. Nothing was merged.' }],
+    rounds: [{ ...approved, detail: 'Commits 9b7e310 in reports-api, 4f1c2ab in reports-site.' }],
     pullRequests: ['reports-api', 'reports-site'].map((repo) => ({ url: `https://github.com/example/${repo}/pull/12`, label: `Open the pull request in ${repo}` }))
   }),
   'approved plan': seeing({
     ...finished,
-    notice: { tone: 'success', title: 'Approved', text: 'By both reviewers, on plan version 2.' },
-    rounds: finished.rounds.map((round, index) => ({ ...round, detail: round.detail.replace(/Commit \w+/, `Plan version ${index + 1}`) })),
+    notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on plan version 2.' }],
+    rounds: finished.rounds.map((round) => ({ ...round, detail: `Plan version ${round.number}.` })),
     pullRequests: [],
     plan: '# CSV export\n\n1. Export every filtered row, not only the visible page.\n2. Quote cells that hold commas.'
   }),
   'no agreement': seeing({
     ...finished,
-    notice: { tone: 'warning', title: 'No agreement after 3 rounds', text: "The lead's tab has both sides. You decide." },
-    rounds: [1, 2, 3].map((number) => ({ ...working.rounds[0], title: `Round ${number}: blocked` }))
+    isApproved: false,
+    notices: [{ tone: 'warning', title: 'No agreement after 3 rounds', text: "The lead's tab has both sides. You decide." }],
+    rounds: [3, 2, 1].map((number) => ({ ...blocked, number, title: `Round ${number}: blocked`, isOpen: number === 3 }))
   }),
+  "a review that can't be read": seeing({ ...finished, rounds: [{ ...approved, isOpen: true }] }, { 'collab.reviews': () => { throw new Error('There\'s no run called "csv-1a2b".') } }),
   'could not start': seeing({
-    ...working,
-    isOver: true,
-    notice: { tone: 'danger', title: "It couldn't start", text: "Orca can't open Codex." },
-    agents: working.agents.map((agent) => ({ ...agent, sessionId: null, doing: "Didn't open", tone: 'neutral' as const })),
+    ...finished,
+    isApproved: false,
+    notices: [{ tone: 'danger', title: "It couldn't start", text: "Orca can't open Codex." }],
+    chats: [],
+    finished: '',
     rounds: [],
+    pullRequests: [],
     retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
   }),
   'another computer': {

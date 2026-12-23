@@ -2,9 +2,9 @@
 // own controls. The work happens in worker.mjs and the words about a run come from view.mjs.
 import {
   atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, IconButton, List, ListItem, Markdown, on, plugin,
-  RadioGroup, read, Row, Select, set, shell, Skeleton, Spinner, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
+  RadioGroup, read, RelativeTime, Row, Select, set, shell, Skeleton, Spinner, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
-import type { Agent, ChosenModels, Model, ModelChoice, Prompt, Refined, Refiner, Role, Seat, View, Workspace } from './protocol'
+import type { Agent, ChosenModels, Model, ModelChoice, Prompt, Refined, Refiner, Review, Role, Seat, View, Workspace } from './protocol'
 
 const NAMES = { claude: 'Claude Code', codex: 'Codex' }
 /** The choice in a list that takes the choice back. */
@@ -26,6 +26,10 @@ const dismissed = atom('dismissed', '', { persist: 'workspace' })
 /** Undefined until the first look. */
 const workspace = atom<Workspace | null | undefined>(undefined)
 const run = atom<View | null>(null)
+/** Rounds that somebody opened or closed, by `keyOf`. The others are as the run says. */
+const toggled = atom<Record<string, boolean>>({})
+/** What the reviewers wrote in the rounds that were opened, or why that can't be shown. */
+const reviews = atom<Record<string, Review[] | string>>({})
 /** Null while nobody is looking at them. */
 const prompts = atom<Prompt[] | null>(null)
 /** Texts that somebody is editing. They're still here after the sidebar was closed. */
@@ -70,6 +74,7 @@ async function lookUntilDone() {
       if (lookAgain) continue
       set(workspace, seen.workspace)
       set(run, seen.run)
+      if (seen.run) fetchOpenRounds(seen.run)
       set(hasCommand, seen.hasCommand)
       set(chosen, seen.chosen)
       set(problem, '')
@@ -109,6 +114,26 @@ async function listModels(workspaceId: string) {
   update(models, (now) => ({ ...now, claude: claude.models.length ? claude.models : now.claude, codex: codex.models.length ? codex.models : now.codex }))
   set(noModels, { claude: claude.problem, codex: codex.problem })
   if (claude.problem || codex.problem) listAgainAt = Date.now() + 30_000
+}
+
+type Round = View['rounds'][number]
+/** With the run in it, so what comes late never shows up in another one. */
+const keyOf = (runId: string, number: number) => `${runId} ${number}`
+const isOpen = ({ id }: View, round: Round) => read(toggled)[keyOf(id, round.number)] ?? round.isOpen
+
+/** Only when somebody looks, because a review can be long. */
+async function fetchReviews(runId: string, number: number) {
+  const key = keyOf(runId, number)
+  const found = await plugin.request('collab.reviews', { runId, number }).catch(message)
+  // A problem never takes away what's already there.
+  update(reviews, (now) => (typeof found === 'string' && Array.isArray(now[key]) ? now : { ...now, [key]: found }))
+}
+
+/** A round can be open from the start. After a problem, this is also the next try. */
+function fetchOpenRounds(view: View) {
+  for (const round of view.rounds) {
+    if (isOpen(view, round) && !Array.isArray(read(reviews)[keyOf(view.id, round.number)])) void fetchReviews(view.id, round.number)
+  }
 }
 
 let nextFollow: ReturnType<typeof setTimeout> | undefined
@@ -189,7 +214,7 @@ export function setup({ subscriptions }: PanelContext) {
     }),
     plugin.on('collab.changed', () => void look()),
     on('agent.status.changed', ({ paneKey, state }) => {
-      const isOurs = read(run)?.agents.some(({ sessionId }) => sessionId && paneKey.includes(sessionId))
+      const isOurs = read(run)?.chats.some((id) => paneKey.includes(id))
       if (!isOurs || states.get(paneKey) === state) return
       states.set(paneKey, state)
       void look()
@@ -331,6 +356,11 @@ async function switchCommand(add: boolean) {
 function choose(change: () => void) {
   change()
   if (read(prompts)) void showPrompts(true)
+}
+
+function toggleRound({ id }: View, { number }: Round, open: boolean) {
+  update(toggled, (now) => ({ ...now, [keyOf(id, number)]: open }))
+  if (open) void fetchReviews(id, number)
 }
 
 function newTask({ id, retry }: View) {
@@ -573,38 +603,80 @@ function Form({ last }: { last: View | null }) {
   )
 }
 
-function Progress({ of: view }: { of: View }) {
-  const { title, isOver, notice, agents, rounds, pullRequests, plan, retry } = view
+function Agents({ of: { isOver, agents, finished } }: { of: View }) {
+  if (!agents.length && !finished) return null
   return (
-    <Stack gap="md">
-      <Heading level={2}>{title}</Heading>
-      {notice ? <Callout tone={notice.tone} title={notice.title}><Text>{notice.text}</Text></Callout> : null}
-      {pullRequests.map(({ url, label }) => (
-        <Button key={url} variant="solid" tone="accent" icon="open-external" onPress={() => shell.openExternal(url)}>{label}</Button>
-      ))}
-      {plan ? <Collapsible title="The approved plan"><Markdown content={plan} /></Collapsible> : null}
-      <List label="Agents">
-        {agents.map(({ name, role, setup, doing, tone }) => (
-          <ListItem key={role}>
-            <Row justify="between" wrap>
-              <Text>{name} <Text muted size="xs">{role}</Text></Text>
-              <Badge tone={tone}>{doing}</Badge>
-            </Row>
-            {setup ? <Text muted size="xs">{setup}</Text> : null}
-          </ListItem>
-        ))}
-      </List>
-      {isOver ? null : <Text muted size="xs">Each one works in its own chat tab, so you can follow along.</Text>}
-      {rounds.length ? (
-        <List label="Reviews">
-          {rounds.map(({ title, detail, tone }) => (
-            <ListItem key={title}>
-              <Text tone={tone}>{title}</Text>
-              <Text muted size="xs">{detail}</Text>
+    <Stack gap="xs">
+      <Heading level={3}>Agents</Heading>
+      {agents.length ? (
+        <List label="Agents">
+          {agents.map(({ name, role, setup, doing, tone }) => (
+            <ListItem key={role}>
+              <Row justify="between" wrap>
+                <Text>{name} <Text muted size="xs">{role}</Text></Text>
+                <Badge tone={tone}>{doing}</Badge>
+              </Row>
+              {setup ? <Text muted size="xs">{setup}</Text> : null}
             </ListItem>
           ))}
         </List>
       ) : null}
+      {finished ? <Text muted size="xs">{`Finished: ${finished}`}</Text> : null}
+      {isOver ? null : <Text muted size="xs">Each one works in its own chat tab, so you can follow along.</Text>}
+    </Stack>
+  )
+}
+
+function RoundReviews({ of: view, round }: { of: View; round: Round }) {
+  const { title, summary, detail, startedAt } = round
+  const found = read(reviews)[keyOf(view.id, round.number)]
+  return (
+    <Collapsible title={title} description={summary} open={isOpen(view, round)} onChange={(open) => toggleRound(view, round, open)}>
+      <Text muted size="xs">{detail}{startedAt ? <> Started <RelativeTime at={startedAt} /></> : null}</Text>
+      {typeof found === 'string' ? <Text tone="danger" size="sm">{found}</Text> : null}
+      {found ? null : <Skeleton lines={4} />}
+      {Array.isArray(found) ? found.map(({ name, verdict, tone, text }) => (
+        <Stack key={name} gap="xs">
+          <Row gap="sm"><Text weight="medium">{name}</Text><Badge tone={tone}>{verdict}</Badge></Row>
+          <Markdown content={text} />
+        </Stack>
+      )) : null}
+    </Collapsible>
+  )
+}
+
+/** First how things are and what to do, then the details. After the end, the reviews say more than the agents. */
+function Progress({ of: view }: { of: View }) {
+  const { title, startedAt, isOver, isApproved, notices, now, rounds, pullRequests, plan, retry } = view
+  return (
+    <Stack gap="md">
+      <Stack gap="xs">
+        <Heading level={2}>{title}</Heading>
+        <Text muted size="xs">Started <RelativeTime at={startedAt} /></Text>
+      </Stack>
+      {notices.map(({ tone, title, text }) => (
+        // Orca's own icon for a success is a light bulb.
+        <Callout key={title} tone={tone} title={title} icon={tone === 'success' ? 'check' : undefined}><Text>{text}</Text></Callout>
+      ))}
+      {now ? (
+        <Stack gap="xs">
+          <Text weight="medium">{now.title}</Text>
+          {now.text ? <Text muted size="xs">{now.text}{now.since ? <> Started <RelativeTime at={now.since} /></> : null}</Text> : null}
+        </Stack>
+      ) : null}
+      {pullRequests.map(({ url, label }) => (
+        // Until it's approved, it's something to look at and not the next step.
+        <Button key={url} variant={isApproved ? 'solid' : 'outline'} tone={isApproved ? 'accent' : 'neutral'} icon="open-external" onPress={() => shell.openExternal(url)}>{label}</Button>
+      ))}
+      {plan ? <Collapsible title="The approved plan"><Markdown content={plan} /></Collapsible> : null}
+      {isOver ? null : <Agents of={view} />}
+      {rounds.length ? (
+        <Stack gap="xs">
+          <Heading level={3}>Reviews</Heading>
+          {rounds.map((round) => <RoundReviews key={round.number} of={view} round={round} />)}
+        </Stack>
+      ) : null}
+      {isOver ? <Agents of={view} /> : null}
       {retry
         ? <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
         : <Button onPress={() => newTask(view)}>New task</Button>}

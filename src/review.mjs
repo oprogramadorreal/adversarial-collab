@@ -222,6 +222,16 @@ export function verdictIn(reply, mark, target) {
   return verdicts.every((verdict) => !verdict || verdict === last) ? last : null
 }
 
+/** What a reviewer wrote, without the line for the verdict that counted. One that wasn't clear stays, so a person can see it. */
+export const withoutVerdict = (text, verdict) =>
+  text
+    .split('\n')
+    .filter((line) => !verdict || line.match(VERDICT)?.[1].toUpperCase() !== verdict)
+    .join('\n')
+    // It can have been alone in a code block.
+    .replace(/^```\w*\n\s*```$/gm, '')
+    .trim()
+
 /** The reviewer's last word, in a turn that was only about this request and ended well. */
 const verdictOf = (item, { target }) => (item.isSure ? verdictIn(item.reply, item.mark, target) : null)
 
