@@ -19,7 +19,7 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 | The panel | [src/panel.tsx](src/panel.tsx), and [src/view.mjs](src/view.mjs) for what it says about a run |
 | How many rounds they get | `MAX_ROUNDS` in [src/start.mjs](src/start.mjs) |
 
-In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files, because nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
+In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files and, when the work stays on this branch, how to commit and push. Nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
 
 What you save in the panel is only for you. It's in `~/.adversarial-collab/prompts`, and while a prompt says **(edited)** in the panel, your tasks don't use the one in this folder.
 

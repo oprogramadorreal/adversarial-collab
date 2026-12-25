@@ -138,20 +138,20 @@ const ROLES = ['lead', 'reviewer']
 const RULES = {
   lead: {
     plan: 'This is planning only. Nobody changes project files, creates branches or commits.',
-    work: "You make every change: code, tests and commits. Reviewers don't touch the repo.",
+    work: "You make all the changes. Reviewers don't touch the repo.",
     inside:
-      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote. Leave the others alone. One review covers all of them together: give `review` the folder of each one you changed, in the same command.",
-    here: "You make every change: code, tests and commits. Reviewers don't touch the repo. I want this work on the branch we're on, {{branch}}. Don't create another branch or switch to one. {{#if push}}Commit as you go, and push with exactly this, so that it goes to the right place: `{{push}}`. If the branch has an open PR, keep it up to date. If it has none, don't open one.{{else}}Commit as you go. This repo has no remote, so there's nothing to push and no PR.{{/if}}",
+      "You make all the changes. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote. Leave the others alone. One review covers all of them together: give `review` the folder of each one you changed, in the same command.",
+    here: "You make all the changes. Reviewers don't touch the repo. Work on the branch we're on, {{branch}}, and don't create another one or switch. {{#if push}}Commit and push as you go, with exactly this command, so that it goes to the right place: `{{push}}`. If somebody else pushed there too, merge their commits, and never force-push. If the branch has an open PR, keep it up to date, but don't merge it. If it has none, don't open one.{{else}}Commit as you go. This repo has no remote, so there's nothing to push and no PR.{{/if}}",
     hereInside:
-      "You make every change: code, tests and commits. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, I want the work on the branch it's on now. Don't create another branch or switch to one, and if it isn't on a branch, ask me first. Commit as you go, and push with exactly this, so that it goes to the right place: `git push origin refs/heads/<branch>:refs/heads/<branch>`.{{#if others}} In these, use this instead: {{others}}.{{/if}} Only commit if it has no remote. If the branch has an open PR, keep it up to date. If it has none, don't open one. Leave the other repositories alone.{{#if unclear}} Also {{unclear}}: it isn't clear where to push the branch there, so if the task needs it, stop and tell me.{{/if}} One review covers all of them together: give `review` the folder of each one you changed, in the same command."
+      "You make all the changes. Reviewers don't touch the repos. This folder isn't a Git repository, but it has several inside. In each one you change, work on the branch it's on now, and don't create another one or switch. If it isn't on a branch, ask me first. Commit and push as you go, with exactly this command, so that it goes to the right place: `git push origin refs/heads/<branch>:refs/heads/<branch>`.{{#if others}} In these, use this instead: {{others}}.{{/if}} Only commit if it has no remote. If somebody else pushed there too, merge their commits, and never force-push. If the branch has an open PR, keep it up to date, but don't merge it. If it has none, don't open one. Leave the other repositories alone.{{#if unclear}} Also {{unclear}}: it isn't clear where to push the branch there, so if the task needs it, stop and tell me.{{/if}} One review covers all of them together: give `review` the folder of each one you changed, in the same command."
   },
   reviewer: {
     plan: "This is planning only. Don't change anything in the project.",
     work: "The lead makes all the changes. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards.",
     inside: "The lead makes all the changes. This folder has several Git repositories inside. Don't edit files in any of them, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards in each one.",
-    here: "The lead makes all the changes. The user wants them on the branch we're on, {{branch}}, so having no new branch or PR isn't a problem. If the branch already has an open PR, the lead keeps it up to date. You review what changed since this task started, and what was on the branch before is only context. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards.",
+    here: "The lead makes all the changes. The user wants them on the branch we're on, {{branch}}, without a new branch or PR. Review what changed since this task started: what was on the branch before is only context. Don't edit files in the repo, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards.",
     hereInside:
-      "The lead makes all the changes. This folder has several Git repositories inside. The user wants the work on the branch that each one is on now, so having no new branch or PR isn't a problem. If a branch already has an open PR, the lead keeps it up to date. You review what changed since this task started, and what was on a branch before is only context. Don't edit files in any of them, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards in each one."
+      "The lead makes all the changes. This folder has several Git repositories inside. The user wants the work on the branch that each one is on now, without new branches or PRs. Review what changed since this task started: what was on a branch before is only context. Don't edit files in any of them, switch branches, commit or push. You can run tests and checks as long as `git status` looks the same afterwards in each one."
   }
 }
 
@@ -166,6 +166,7 @@ const NEEDED = {
   reviewer: { task: "the reviewers won't know what you want done", rules: "the reviewers won't know that they can't change anything" }
 }
 
+/** The originals don't use all of these, but people's own texts can. */
 function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, task }) {
   const hasNoRepo = goal !== 'plan' && !project && !repos
   const changesInside = Object.entries(repos ?? {}).flatMap(([repo, project]) => Object.keys(project?.changes ?? {}).map((path) => `${repo}/${path}`))
@@ -178,6 +179,7 @@ function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, 
     user_changes: shortList(repos ? changesInside : Object.keys(project?.changes ?? {})),
     one: reviewers.length === 1,
     two: reviewers.length === 2,
+    several: Boolean(repos),
     plan: goal === 'plan',
     pull_request: goal === 'pr',
     current_branch: goal === 'current-branch' && !hasNoRepo,

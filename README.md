@@ -44,7 +44,7 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 5. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
 6. Press **Start**.
 
-Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows how the task is going and who is doing what. When an agent needs you, that comes first. Open a round under **Reviews** to read what each reviewer wrote.
+Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows what each of them is doing. When an agent needs you, that comes first. When the task is over, open a round under **Reviews** to read what each reviewer wrote.
 
 The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow that command.
 
