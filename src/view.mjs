@@ -42,12 +42,12 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     isOver,
     isApproved: ending?.tone === 'success',
     notices: [...waitingForYou(agents, status), ending].filter(Boolean),
-    now: isOver ? null : nowOf(run, status),
     chats: [run.lead, ...run.reviewers].map(({ sessionId }) => sessionId).filter(Boolean),
     // After the end, only those that still do something or need something get a row of their own.
     agents: agents.filter((agent) => !isIdle(agent) && !(isOver && agent.state === 'unopened')).map(({ line }) => line),
     finished: agents.filter(isIdle).map(({ line: { name, role, setup } }) => `${role} (${setup ? `${name}, ${setup}` : name})`).join(', '),
-    rounds: run.rounds.filter(({ result }) => result).map((round) => roundLine(run, round, status)).reverse(),
+    // While they work, what each agent is doing says enough.
+    rounds: isOver ? run.rounds.filter(({ result }) => result).map((round) => roundLine(run, round, status)).reverse() : [],
     pullRequests: linksOf(run),
     plan: approvedRound(run)?.plan ?? null,
     // What to put back in the form when it has to be started again.
@@ -109,21 +109,6 @@ function waitingForYou(agents, status) {
 
 const capital = (text) => text[0].toUpperCase() + text.slice(1)
 const inWords = (names) => `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
-
-/** What's going on, until the run is over. `since` is null when nobody wrote down when it began. */
-function nowOf(run, status) {
-  if (status === 'starting') return { title: 'Opening the chats', text: '', since: null }
-  const open = openRound(run)
-  if (open) return { title: `Round ${open.number} of ${run.maxRounds}: in review`, text: `${capital(shortTarget(run, open))}.`, since: open.startedAt ?? null }
-  const last = run.rounds.at(-1)
-  if (!last) return { title: 'No review yet', text: "The lead asks for one when it's ready.", since: null }
-  const text = {
-    blocked: `Round ${last.number} was blocked. The lead fixes or answers each point, then asks for a new review.`,
-    outdated: `Round ${last.number} doesn't count, so the lead has to ask for a new review.`,
-    'no-answer': `Round ${last.number} ended without a verdict, so the lead has to ask for a new review.`
-  }[last.result] ?? ''
-  return { title: `Next: round ${last.number + 1} of ${run.maxRounds}`, text, since: null }
-}
 
 function shortTarget(run, round) {
   const commits = commitsOf(run, round).map(({ repo, id }) => `${id.slice(0, 7)}${repo && ` in ${repo}`}`)

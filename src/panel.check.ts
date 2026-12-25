@@ -35,7 +35,6 @@ const working: View = {
   isOver: false,
   isApproved: false,
   notices: [],
-  now: { title: 'Round 2 of 3: in review', text: 'Commit 9b7e310.', since: ago(9) },
   chats: ['lead', 'a', 'b'],
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High', doing: 'Waiting for the review', tone: 'accent' },
@@ -43,7 +42,7 @@ const working: View = {
     { name: 'Codex', role: 'Reviewer B', setup: 'GPT-6-Luna', doing: 'Reviewing', tone: 'accent' }
   ],
   finished: '',
-  rounds: [blocked],
+  rounds: [],
   pullRequests: [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }],
   plan: null,
   retry: null
@@ -54,7 +53,6 @@ const finished: View = {
   isOver: true,
   isApproved: true,
   notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' }],
-  now: null,
   agents: [],
   finished: 'Lead (Claude Code, Fable 5.2, High), Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)',
   rounds: [approved, blocked]
@@ -112,17 +110,13 @@ export default defineCheck({
   'chats are opening': seeing({
     ...working,
     startedAt: ago(0),
-    now: { title: 'Opening the chats', text: '', since: null },
     chats: [],
     agents: working.agents.map((agent) => ({ ...agent, doing: 'Opening', tone: 'neutral' as const })),
-    rounds: [],
     pullRequests: []
   }),
   'before the first review': seeing({
     ...working,
-    now: { title: 'No review yet', text: "The lead asks for one when it's ready.", since: null },
     agents: [{ ...working.agents[0], doing: 'Working' }, ...working.agents.slice(1).map((agent) => ({ ...agent, doing: 'Writing its own take' }))],
-    rounds: [],
     pullRequests: []
   }),
   working: seeing(working),
@@ -131,10 +125,9 @@ export default defineCheck({
     notices: [{ tone: 'danger', title: 'Reviewer B needs you', text: 'Answer in its chat tab.' }],
     agents: [...working.agents.slice(0, 2), { ...working.agents[2], ...needsYou }]
   }),
-  'the lead stopped after a block': seeing({
+  'the lead stopped': seeing({
     ...working,
     notices: [{ tone: 'warning', title: 'The lead stopped', text: 'Look at its chat tab to see why.' }],
-    now: { title: 'Next: round 2 of 3', text: 'Round 1 was blocked. The lead fixes or answers each point, then asks for a new review.', since: null },
     agents: [{ ...working.agents[0], doing: 'Stopped. Look at its tab', tone: 'warning' }, ...working.agents.slice(1).map((agent) => ({ ...agent, doing: 'Waiting for the lead', tone: 'neutral' as const }))]
   }),
   approved: seeing(finished),
