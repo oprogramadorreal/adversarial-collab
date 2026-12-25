@@ -74,7 +74,8 @@ test('work on this branch gives clean prompts that never ask for a new branch or
       const stays = place !== 'folder'
       const isPushed = ['remote', 'several'].includes(place)
       assert.equal(/Commit and push as you go, with exactly this command/.test(made.lead), isPushed, name)
-      assert.equal(/[Cc]ommit as you go/.test(made.lead), !isPushed, name)
+      assert.equal(/[Cc]ommit as you go/.test(made.lead), place !== 'remote', name)
+      assert.equal(/Never rewrite commits that were already there/.test(made.lead), stays, `${name}: also those that nobody pushed yet`)
       assert.equal(/If the branch has an open PR, keep it up to date, but don't merge it\. If it has none, don't open one\./.test(made.lead), isPushed, name)
       assert.equal(/never force-push/.test(made.lead), isPushed, `${name}: somebody else can push there too`)
       assert.equal(/`git push -u origin refs\/heads\/my-branch:refs\/heads\/my-branch`/.test(made.lead), place === 'remote', name)

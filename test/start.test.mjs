@@ -93,7 +93,7 @@ describe('starting a run', { concurrency: 4 }, () => {
     assert.equal(goal, 'pr')
     const [reviewer, lead] = orca.launched.map(({ prompt }) => prompt)
     assert.match(lead, /has several inside\. In each one you change, create a branch and open a draft PR, or only the branch if it has no remote/)
-    assert.match(lead, /open a draft PR for the review\. In a repository without a remote, only create a branch and commit\./)
+    assert.match(lead, /open a draft PR for the review\. In a repository without a remote, just create a branch and commit as you go\./)
     assert.match(lead, new RegExp(`review ${id} <repo folder>\\.\\.\\.\``))
     assert.match(lead, /already had uncommitted changes in these files: site\/notes\.txt\./)
     assert.doesNotMatch(lead, /isn't a Git repository yet/)

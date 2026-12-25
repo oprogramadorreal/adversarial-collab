@@ -20,7 +20,7 @@ Write the plan to a file outside the repo.
 
 {{/if}}
 {{#if pull_request}}
-Create a branch, commit and push as you go, and open a draft PR for the review.{{#if several}} In a repository without a remote, only create a branch and commit.{{/if}} When `review` approves your latest commit and the checks pass, mark the PR ready. Merging is up to me.
+Create a branch, commit and push as you go, and open a draft PR for the review.{{#if several}} In a repository without a remote, just create a branch and commit as you go.{{/if}} When `review` approves your latest commit and the checks pass, mark the PR ready. Merging is up to me.
 
 {{/if}}
 {{#if local_branch}}
