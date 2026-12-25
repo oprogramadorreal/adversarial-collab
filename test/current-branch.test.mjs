@@ -393,7 +393,7 @@ describe('in a folder with several repositories', { concurrency: 4 }, () => {
     git(docs, 'remote', 'rename', 'origin', 'mirror')
     const folder = folderWith({ api: newProject({ remote: false }), site, docs })
     const { orca, check } = await begin(folder)
-    assert.match(orca.launched[1].prompt, /`git push origin refs\/heads\/<branch>:refs\/heads\/<branch>`\. In these, use this instead: docs: `git push mirror refs\/heads\/main:refs\/heads\/main`\. Only commit/)
+    assert.match(orca.launched[1].prompt, /`git push origin refs\/heads\/<branch>:refs\/heads\/<branch>`\. In these, use this instead: docs: `git push mirror refs\/heads\/main:refs\/heads\/main`\. If there's no remote, just commit as you go\./)
     assert.match(orca.launched[1].prompt, /Leave the other repositories alone\. Also site: it isn't clear where to push the branch there, so if the task needs it, stop and tell me\. One review/)
     addAndPush(join(folder, 'site'))
     await assert.rejects(check('site'), /^Problem: In site: It isn't clear where to push redesign, because it follows origin\/me\/redesign\. .*Then start again\. Tell the user\.$/)

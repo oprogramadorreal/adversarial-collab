@@ -9,7 +9,6 @@ const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisCo
 const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThisComputer: true }
 const running: View = {
   id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, notices: [],
-  now: { title: 'No review yet', text: "The lead asks for one when it's ready.", since: null },
   chats: ['lead-id', 'reviewer-id'],
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', doing: 'Working', tone: 'accent' },
@@ -19,7 +18,7 @@ const running: View = {
 }
 const roundOf = (number: number, more = {}): View['rounds'][number] =>
   ({ number, title: `Round ${number}: blocked`, summary: '', detail: 'Commit 4f1c2ab.', startedAt: Date.now() - 4 * 60_000, isOpen: false, ...more })
-const over: View = { ...running, isOver: true, now: null, agents: [], finished: 'Lead (Claude Code), Reviewer (Codex)' }
+const over: View = { ...running, isOver: true, agents: [], finished: 'Lead (Claude Code), Reviewer (Codex)' }
 const approval: View = { ...over, isApproved: true, notices: [{ tone: 'success', title: 'Approved', text: 'By the reviewer.' }] }
 
 let panel: TestPanel
@@ -613,11 +612,10 @@ const indexOf = (text: string) => {
 }
 
 test('a run shows how it is going and who is doing what', async () => {
-  await open({ run: { ...running, now: { title: 'Round 2 of 3: in review', text: 'Commit 9b7e310.', since: Date.now() - 4 * 60_000 }, rounds: [roundOf(1)] } })
+  await open({ run: running })
   assert.ok(sees('Opus 5.6, High') && sees(/works in its own chat tab/))
   assert.ok(sees('Claude Code Lead') && sees('Working') && sees('Codex Reviewer') && sees('Writing its own take'))
-  assert.ok(sees('Started 12m ago') && sees(/Commit 9b7e310\.\s+Started\s+4m ago/))
-  assert.ok(indexOf('Round 2 of 3: in review') < indexOf('Opus 5.6, High') && indexOf('Opus 5.6, High') < indexOf('Round 1: blocked'))
+  assert.ok(sees('Started 12m ago') && !sees('Reviews'))
   isClean()
 })
 
@@ -638,7 +636,7 @@ const ROUND = { label: 'Round 1: blocked' }
 const said = (text: string): Review[] => [{ name: 'Reviewer', verdict: 'Blocked', tone: 'warning', text }]
 
 test('a round opens to what each reviewer wrote', async () => {
-  await open({ run: { ...running, rounds: [roundOf(1, { summary: 'A approved, B blocked' })] }, reviews: said('**B1** It breaks.') })
+  await open({ run: { ...over, rounds: [roundOf(1, { summary: 'A approved, B blocked' })] }, reviews: said('**B1** It breaks.') })
   assert.equal(panel.find(ROUND)?.props.description, 'A approved, B blocked', 'who blocked it shows before that')
   assert.equal(asked('collab.reviews').length, 0, 'not before somebody looks')
   await panel.toggle(ROUND)
@@ -664,7 +662,7 @@ test('a round that starts open can be closed, and stays closed', async () => {
 
 test('a review that cannot be read says why, and comes with the next look', async () => {
   let isBroken = true
-  const world = { run: { ...running, rounds: [roundOf(1)] }, reviews: said('It breaks.'), before: (name: string) => { if (name === 'reviews' && isBroken) throw new Error('The disk is busy.') } }
+  const world = { run: { ...over, rounds: [roundOf(1)] }, reviews: said('It breaks.'), before: (name: string) => { if (name === 'reviews' && isBroken) throw new Error('The disk is busy.') } }
   await open(world)
   await panel.toggle(ROUND)
   assert.ok(sees('The disk is busy.') && !sees("That didn't work"), 'it says so in its place')
@@ -678,7 +676,7 @@ test('a review that cannot be read says why, and comes with the next look', asyn
 })
 
 test('a review that comes late never shows up in another run', async () => {
-  const world = { run: { ...running, rounds: [roundOf(1)] }, reviews: said('About the old run.'), before: (name: string) => name === 'reviews' && soon() }
+  const world = { run: { ...over, rounds: [roundOf(1)] }, reviews: said('About the old run.'), before: (name: string) => name === 'reviews' && soon() }
   await open(world)
   const opening = panel.toggle(ROUND)
   world.run = { ...world.run, id: 'other-3c4d' }

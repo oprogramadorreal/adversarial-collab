@@ -36,9 +36,11 @@ test('every combination gives clean prompts for the right agents', async () => {
           assert.equal(/draft PR/.test(made.lead), goal === 'pr' && place === 'remote', `${name}: PR only with a remote`)
           assert.equal(/no remote/.test(made.lead), goal === 'pr' && place === 'local', name)
           assert.equal(/isn't a Git repository/.test(made.lead), goal === 'pr' && place === 'folder', name)
+          assert.equal(/commit and push as you go/i.test(made.lead), goal === 'pr' && place === 'remote', name)
+          assert.equal(/commit as you go/i.test(made.lead), goal === 'pr' && place !== 'remote', name)
           assert.equal(/git status/.test(made.reviewers[0]), goal !== 'plan', `${name}: a reviewer can run tests`)
           if (goal === 'plan') {
-            for (const text of [made.lead, ...made.reviewers]) assert.doesNotMatch(text, /\bPR\b|commit id|Commit and push|git status/, name)
+            for (const text of [made.lead, ...made.reviewers]) assert.doesNotMatch(text, /\bPR\b|\bpush|as you go|git status|Merging/, name)
           }
           if (reviewers === 2) {
             assert.match(made.reviewers[0], /You are Reviewer A .*[^]*Look hardest at correctness and regressions, but/, name)
@@ -69,12 +71,15 @@ test('work on this branch gives clean prompts that never ask for a new branch or
         assert.equal(/on the branch we're on, my-branch[.,]/.test(text), ['remote', 'local'].includes(place), name)
         assert.equal(/the branch (it's|that each one is) on now/.test(text), place === 'several', name)
       }
-      assert.equal(made.lead.match(/^[1-6]\. /gm).join(''), '1. 2. 3. 4. 5. 6. ', `${name}: every step once`)
       const stays = place !== 'folder'
-      assert.equal(/If the branch has an open PR, keep it up to date\. If it has none, don't open one\./.test(made.lead), ['remote', 'several'].includes(place), name)
+      const isPushed = ['remote', 'several'].includes(place)
+      assert.equal(/Commit and push as you go, with exactly this command/.test(made.lead), isPushed, name)
+      assert.equal(/[Cc]ommit as you go/.test(made.lead), place !== 'remote', name)
+      assert.equal(/Never rewrite commits that were already there/.test(made.lead), stays, `${name}: also those that nobody pushed yet`)
+      assert.equal(/If the branch has an open PR, keep it up to date, but don't merge it\. If it has none, don't open one\./.test(made.lead), isPushed, name)
+      assert.equal(/never force-push/.test(made.lead), isPushed, `${name}: somebody else can push there too`)
       assert.equal(/`git push -u origin refs\/heads\/my-branch:refs\/heads\/my-branch`/.test(made.lead), place === 'remote', name)
       assert.equal(/This repo has no remote, so there's nothing to push and no PR/.test(made.lead), place === 'local', name)
-      assert.equal(/Never rebase, amend or force-push/.test(made.lead) && /Leave it as a draft or ready, as it is, and don't merge it/.test(made.lead), stays, name)
       assert.equal(/what was on (the|a) branch before is only context/.test(made.reviewers[0]), stays, name)
       assert.match(made.reviewers[0], /switch branches, commit or push\..*git status/, name)
       assert.equal(/isn't a Git repository yet/.test(made.lead), !stays, `${name}: without a repository there's no branch yet`)
@@ -170,7 +175,7 @@ test('a text from before there was work on this branch still works for everythin
   changePrompt('lead', LEAD)
   write(join(homedir(), '.adversarial-collab', 'prompts'), 'lead.md', old)
   const options = { lead: 'claude', reviewers: 1, workspace: newProject(), task: 'Fix it' }
-  assert.match((await prompts({ ...options, goal: 'pr' })).lead, /^Fix it .*You make every change/)
+  assert.match((await prompts({ ...options, goal: 'pr' })).lead, /^Fix it .*You make all the changes/)
   assert.match((await prompts({ ...options, goal: 'plan' })).lead, /^Fix it .*This is planning only/)
 
   const orca = fakeOrca()
@@ -182,7 +187,7 @@ test('a text from before there was work on this branch still works for everythin
 
   // One that has them in every case needs no change to say it.
   changePrompt('lead', LEAD)
-  assert.match((await prompts({ ...options, goal: 'current-branch' })).lead, /I want this work on the branch we're on, main\. Don't create another branch/)
+  assert.match((await prompts({ ...options, goal: 'current-branch' })).lead, /Work on the branch we're on, main, and don't create another one/)
   changePrompt('lead', originalPrompt('lead'))
 })
 

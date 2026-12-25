@@ -207,7 +207,7 @@ test('work on this branch starts from the panel, and is checked with a text of y
   const { id } = await start('current-branch')
   await until(() => loadRun(id).status === 'running')
   assert.deepEqual([loadRun(id).goal, loadRun(id).start.branch], ['current-branch', 'main'])
-  assert.match(cli.launched[1].prompt, /on the branch we're on, main\./)
+  assert.match(cli.launched[1].prompt, /on the branch we're on, main,/)
 
   // Saved before anybody could choose this.
   await worker.request('collab.changePrompt', { role: 'reviewer', text: 'Mine: {{task}} {{rules}}' })

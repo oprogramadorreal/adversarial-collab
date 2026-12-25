@@ -669,9 +669,9 @@ function RoundReviews({ of: view, round }: { of: View; round: Round }) {
   )
 }
 
-/** First how things are and what to do, then the details. After the end, the reviews say more than the agents. */
+/** First how things are and what to do, then the details. The reviews are only there after the end, and then they say more than the agents. */
 function Progress({ of: view }: { of: View }) {
-  const { title, startedAt, isOver, isApproved, notices, now, rounds, pullRequests, plan, retry } = view
+  const { title, startedAt, isApproved, notices, rounds, pullRequests, plan, retry } = view
   return (
     <Stack gap="md">
       <Stack gap="xs">
@@ -682,25 +682,18 @@ function Progress({ of: view }: { of: View }) {
         // Orca's own icon for a success is a light bulb.
         <Callout key={title} tone={tone} title={title} icon={tone === 'success' ? 'check' : undefined}><Text>{text}</Text></Callout>
       ))}
-      {now ? (
-        <Stack gap="xs">
-          <Text weight="medium">{now.title}</Text>
-          {now.text ? <Text muted size="xs">{now.text}{now.since ? <> Started <RelativeTime muted at={now.since} /></> : null}</Text> : null}
-        </Stack>
-      ) : null}
       {pullRequests.map(({ url, label }) => (
         // Until it's approved, it's something to look at and not the next step.
         <Button key={url} variant={isApproved ? 'solid' : 'outline'} tone={isApproved ? 'accent' : 'neutral'} icon="open-external" onPress={() => shell.openExternal(url)}>{label}</Button>
       ))}
       {plan ? <Collapsible title="The approved plan"><Markdown content={plan} /></Collapsible> : null}
-      {isOver ? null : <Agents of={view} />}
       {rounds.length ? (
         <Stack gap="xs">
           <Heading level={3}>Reviews</Heading>
           {rounds.map((round) => <RoundReviews key={round.number} of={view} round={round} />)}
         </Stack>
       ) : null}
-      {isOver ? <Agents of={view} /> : null}
+      <Agents of={view} />
       {retry
         ? <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
         : <Button onPress={() => newTask(view)}>New task</Button>}

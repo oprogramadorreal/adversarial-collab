@@ -115,29 +115,20 @@ describe('what comes first', () => {
     assert.deepEqual(titles({}, { lead: 'done', a: 'working' }), [])
     assert.deepEqual(titles({}, { lead: 'done', a: 'blocked' }), [['The reviewer needs you', 'danger']])
   })
-
-  test('and then what is going on', () => {
-    const now = (more) => see(more).now
-    assert.deepEqual(now({ status: 'starting' }), { title: 'Opening the chats', text: '', since: null })
-    assert.deepEqual(now(), { title: 'No review yet', text: "The lead asks for one when it's ready.", since: null })
-    assert.deepEqual(now({ rounds: [round(1, 'blocked'), round(2, null)] }), { title: 'Round 2 of 3: in review', text: 'Commit 4f1c2ab.', since: NOW + 2 })
-    const next = (result) => now({ rounds: [round(1, result)] })
-    assert.deepEqual(next('blocked'), { title: 'Next: round 2 of 3', text: 'Round 1 was blocked. The lead fixes or answers each point, then asks for a new review.', since: null })
-    assert.match(next('outdated').text, /^Round 1 doesn't count/)
-    assert.match(next('no-answer').text, /^Round 1 ended without a verdict/)
-    for (const [status, result] of [['approved', 'approved'], ['needs-human', 'blocked'], ['failed', 'blocked']]) assert.equal(now({ status, rounds: [round(1, result)] }), null)
-  })
 })
 
 describe('what the panel says about the run', () => {
-  test('rounds', () => {
+  test('the rounds, once it is over', () => {
     const verdicts = { A: { verdict: 'APPROVE' }, B: { verdict: 'BLOCK' } }
-    const { rounds } = see({ ...two, rounds: [round(1, 'blocked', { verdicts }), round(2, 'outdated', { moved: 'The latest commit changed during the review.' }), round(3, null)] })
+    const earlier = [round(1, 'blocked', { verdicts }), round(2, 'outdated', { moved: 'The latest commit changed during the review.' })]
+    for (const last of [[], [round(3, null)]]) assert.deepEqual(see({ ...two, rounds: [...earlier, ...last] }).rounds, [], 'until then, what each agent is doing says enough')
+    const { rounds } = see({ ...two, status: 'approved', rounds: [...earlier, round(3, 'approved', { verdicts: { A: { verdict: 'APPROVE' }, B: { verdict: 'APPROVE' } } })] })
     assert.deepEqual(rounds, [
+      { number: 3, title: 'Round 3: approved', summary: 'A approved, B approved', detail: 'Commit 4f1c2ab.', startedAt: NOW + 3, isOpen: false },
       { number: 2, title: "Round 2: doesn't count", summary: 'A gave no verdict, B gave no verdict', detail: 'Commit 4f1c2ab. The latest commit changed during the review.', startedAt: NOW + 2, isOpen: false },
       { number: 1, title: 'Round 1: blocked', summary: 'A approved, B blocked', detail: 'Commit 4f1c2ab.', startedAt: NOW + 1, isOpen: false }
-    ], 'the newest first, and the one that goes on is above them')
-    assert.deepEqual(see({ rounds: [round(1, 'approved')] }).rounds, [{ number: 1, title: 'Round 1: approved', summary: '', detail: 'Commit 4f1c2ab.', startedAt: NOW + 1, isOpen: false }])
+    ], 'the newest first')
+    assert.deepEqual(see({ status: 'approved', rounds: [round(1, 'approved')] }).rounds, [{ number: 1, title: 'Round 1: approved', summary: '', detail: 'Commit 4f1c2ab.', startedAt: NOW + 1, isOpen: false }])
   })
 
   test('what each reviewer wrote in a round', () => {
