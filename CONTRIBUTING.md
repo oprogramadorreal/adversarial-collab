@@ -59,7 +59,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts, the original ones or a person's own |
 | `src/refine.mjs` | Opens the chat that refines a prompt, and finds the new text in what it says |
 | `src/models.mjs` | The model, effort and Ultracode chosen for each agent |
-| `src/ultracode.mjs` | Turns on Ultracode in a chat, before it gets its task |
+| `src/ultracode.mjs` | Turns Ultracode on or off in a Claude Code chat, before it gets its task |
 | `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
 | `src/delivery.mjs` | Sends each message once and waits for the answers |
 | `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed. It also finds the repositories in a folder that has several |

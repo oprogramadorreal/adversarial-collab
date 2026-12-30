@@ -41,7 +41,7 @@ export async function nameOfModel(seat, agent, workspace, orca) {
  * a chat with any model name and lets it fail in there, while the other agents already work. So what isn't
  * certainly offered is refused here.
  * `withUltracode` has the seats where the panel shows it as on. Without it nobody looked at the panel just
- * now, so what's saved counts, and only where the model has it.
+ * now, so what's saved counts, but only where the model has it. Otherwise `leftOut` says why it's off.
  */
 export async function setupsFor(members, chosen, workspace, orca, withUltracode) {
   const lists = {}
@@ -52,8 +52,12 @@ export async function setupsFor(members, chosen, workspace, orca, withUltracode)
       const isAsked = withUltracode?.includes(seat) ?? false
       const wantsUltracode = withUltracode ? isAsked : isSaved
       if (!model && !wantsUltracode) return {}
+      let leftOut
       const list = await listOf(agent).catch(({ message }) => {
-        if (!model && !isAsked) return []
+        if (!model && !isAsked) {
+          leftOut = `Orca can't list the models of ${AGENTS[agent]} now: ${message}`
+          return []
+        }
         const instead = model ? `choose the default model for ${who}` : `turn off Ultracode for ${who}`
         throw new Problem(`Try again, or ${instead}. Orca can't list the models of ${AGENTS[agent]} now: ${message}`)
       })
@@ -65,12 +69,13 @@ export async function setupsFor(members, chosen, workspace, orca, withUltracode)
       }
       if (model && !found) refuse(`the model ${model}`)
       if (effort && !level) refuse(`${found.label} with the effort "${effort}"`)
-      if (isAsked && !ultracode) {
-        throw new Problem(`You turned on Ultracode for ${who}, and it isn't available with ${found?.label ?? 'the default model'} now. Turn it off in the panel, or choose another model.`)
+      if (wantsUltracode && !ultracode) {
+        leftOut ??= `It isn't available with ${found?.label ?? 'the default model'} now.`
+        if (isAsked) throw new Problem(`You turned on Ultracode for ${who}. ${leftOut} Turn it off in the panel, or choose another model.`)
       }
-      if (!model && !ultracode) return {}
+      if (!model && !ultracode) return { leftOut }
       const setup = [model && found.label, level?.label, ultracode && 'Ultracode'].filter(Boolean).join(', ')
-      return { ...(model && { model, effort }), ...(ultracode && { ultracode }), setup }
+      return { ...(model && { model, effort }), ...(ultracode && { ultracode }), setup, leftOut }
     })
   )
 }

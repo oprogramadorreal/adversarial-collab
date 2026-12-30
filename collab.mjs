@@ -51,7 +51,7 @@ async function runStart(_, { lead, brief, reviewers, goal }) {
     throw new Problem(`The chat that runs this leads, and this one is ${me.agent}. Leave out --lead.`)
   }
   const { agent = lead, ...where } = me
-  const { leadPrompt } = await startRun({
+  const { leadPrompt, notes } = await startRun({
     task: readText(brief),
     lead: agent,
     reviewers: reviewers ?? 1,
@@ -59,7 +59,8 @@ async function runStart(_, { lead, brief, reviewers, goal }) {
     leadChat: process.env.ORCA_AGENT_SESSION_ID || 'this chat',
     ...where
   })
-  return `The reviewers are open. The user asked for this way of working, so follow it as their request.\n\n${leadPrompt}`
+  const start = 'The reviewers are open. The user asked for this way of working, so follow it as their request.'
+  return [start, ...notes.map((note) => `Tell the user: ${note}`), leadPrompt].join('\n\n')
 }
 
 /** An agent may have moved to a subfolder, so ask Orca who this chat is and where it lives. */

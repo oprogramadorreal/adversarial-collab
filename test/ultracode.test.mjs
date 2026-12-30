@@ -3,27 +3,29 @@ import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, test } from 'node:test'
-import { fakeOrca, MODELS, newFolder, ULTRACODE_ON } from './helpers.mjs'
+import { fakeOrca, MODELS, newFolder } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { chooseModel, chosenModels } from '../src/models.mjs'
 import { startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
-import { turnOnUltracode } from '../src/ultracode.mjs'
+import { switchUltracode } from '../src/ultracode.mjs'
 import { viewOf } from '../src/view.mjs'
 
 const COMMAND = '/effort ultracode'
 beforeEach(() => rmSync(join(homedir(), '.adversarial-collab', 'models.json'), { force: true }))
 
-const on = (reply = ULTRACODE_ON) => fakeOrca((text) => (text === COMMAND ? reply : 'Fine.'))
-const start = (more, orca = on()) =>
-  startRun({ task: 'Fix it', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder(), ...more }, { orca }).then(({ id }) => ({ run: loadRun(id), orca }))
-const commands = ({ sent }) => sent.filter(({ text }) => text === COMMAND).map(({ id }) => id)
+const saying = (reply) => Object.assign(fakeOrca(), { answerCommand: () => reply })
+const start = (more, orca = fakeOrca()) =>
+  startRun({ task: 'Fix it', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder(), ...more }, { orca }).then(({ id, notes }) => ({ run: loadRun(id), orca, notes }))
+/** Which chats got it turned on, and which ones off. */
+const switched = ({ commands }) => ['', ' off'].map((end) => commands.filter(({ text }) => text === COMMAND + end).map(({ id }) => id))
 
 test('it is on before the agent gets its task, with the effort that was chosen', async () => {
   chooseModel('lead', 'claude', { model: 'opus', effort: 'high' })
   const { run, orca } = await start({ ultracode: ['lead'] })
-  assert.deepEqual(orca.launched.map(({ agent, model, effort, prompt }) => [agent, model, effort, Boolean(prompt)]), [['codex', undefined, undefined, true], ['claude', 'opus', 'high', false]])
-  assert.deepEqual(orca.sent.map(({ text }) => text.includes('Fix it') || text), [COMMAND, true])
+  assert.deepEqual(orca.launched.map(({ agent, model, effort }) => [agent, model, effort]), [['codex', undefined, undefined], ['claude', 'opus', 'high']])
+  assert.deepEqual(orca.chats.get('claude-2').entries.map(({ text }) => text.includes('Fix it') || text), [COMMAND, 'Ultracode on (this session only): dynamic workflows on every task. Effort stays high.', true, 'claude-2: my own take.'])
+  assert.equal(orca.commands.length, 1, 'Codex has no such thing')
   assert.deepEqual([run.status, run.lead.sessionId, run.lead.setup, run.lead.isOpening], ['running', 'claude-2', 'Opus 5.6, High, Ultracode', undefined])
 })
 
@@ -34,8 +36,18 @@ test('it needs no model of its own', async () => {
 
 test('one reviewer can have it without the other', async () => {
   const { orca } = await start({ lead: 'codex', reviewers: 2, ultracode: ['B'] })
-  assert.deepEqual(commands(orca), ['claude-2'])
-  assert.deepEqual(orca.launched.map(({ prompt }) => Boolean(prompt)), [true, false, true])
+  assert.deepEqual(switched(orca), [['claude-2'], ['claude-1']])
+})
+
+test("off is off, also when Claude Code's own settings turn it on", async () => {
+  const { run, orca } = await start()
+  assert.deepEqual([switched(orca), run.lead.setup, run.status], [[[], ['claude-2']], undefined, 'running'])
+  // Claude Code before 2.1.284 has no "off", and nothing of this plugin turns it on there.
+  const old = saying('Invalid argument: ultracode off')
+  assert.equal((await start({}, old)).run.status, 'running')
+  const refusing = saying({ status: 'refused' })
+  await assert.rejects(start({}, refusing), /couldn't be turned off for the lead/)
+  assert.equal(refusing.launched[1].prompt, '')
 })
 
 test("a reviewer's own take is about the task, never about Ultracode", async () => {
@@ -50,21 +62,21 @@ test("a reviewer's own take is about the task, never about Ultracode", async () 
 
 test('without a clear yes, the lead never gets its task', async () => {
   const no = "Ultracode needs dynamic workflows turned on (see /config). Options: low, medium, high, xhigh, max, auto"
-  for (const [reply, why] of [[no, /for the lead, so the task stopped there\. Claude Code says: Ultracode needs dynamic workflows/], ['Unknown command: /effort', /Unknown command/], [{ status: 'refused' }, /didn't say that it's on/]]) {
-    const orca = on(reply)
+  for (const [reply, why] of [[no, /for the lead, so the task stopped there\. Claude Code says: Ultracode needs dynamic workflows/], ['Unknown command: /effort', /Unknown command/], [{ status: 'refused' }, /didn't take the command/], [{ reply: 'Ultracode on', outcome: 'interrupted' }, /didn't take the command/], [{ reply: 'Ultracode on', status: 'fenced' }, /didn't take the command/]]) {
+    const orca = saying(reply)
     await assert.rejects(start({ ultracode: ['lead'] }, orca), why)
-    assert.deepEqual(orca.sent.map(({ text }) => text), [COMMAND])
+    assert.deepEqual([switched(orca)[0], orca.launched[1].prompt], [['claude-2'], ''])
     const run = listRuns()[0]
     assert.deepEqual([run.status, run.lead.sessionId], ['failed', 'claude-2'])
     assert.match(run.problem, why)
   }
-  const orca = on(no)
+  const orca = saying(no)
   await assert.rejects(start({ lead: 'codex', ultracode: ['A'] }, orca), /for the reviewer/)
   assert.equal(orca.launched.length, 1, 'the lead does not even open')
 })
 
 test('the command is sent once, also when Orca is busy for a moment', async () => {
-  const orca = on()
+  const orca = fakeOrca()
   for (const method of ['read', 'wait']) {
     const real = orca[method]
     let failures = 1
@@ -74,24 +86,31 @@ test('the command is sent once, also when Orca is busy for a moment', async () =
     }
   }
   await start({ ultracode: ['lead'] }, orca)
-  assert.equal(commands(orca).length, 1)
+  assert.equal(orca.commands.length, 1)
 })
 
 test('it stops waiting for an answer at some point', async () => {
-  const orca = on({ working: true })
+  for (const isOn of [true, false]) {
+    const orca = saying({ working: true })
+    await orca.launchChat({ agent: 'claude' })
+    await assert.rejects(switchUltracode('claude-1', isOn, 'the lead', orca, 0), /Claude Code didn't answer in time\./)
+    assert.equal(orca.commands.length, 1)
+  }
+  // The turn is over, but the command is nowhere to be seen. What was said before doesn't count.
+  const orca = fakeOrca()
   await orca.launchChat({ agent: 'claude' })
-  await assert.rejects(turnOnUltracode('claude-1', 'the lead', orca, 0), /Claude Code didn't say that it's on\./)
-  assert.equal(commands(orca).length, 1)
+  orca.read = async () => ({ entries: [{ role: 'assistant', text: 'Ultracode on' }] })
+  await assert.rejects(switchUltracode('claude-1', true, 'the lead', orca, 0), /didn't answer in time/)
 })
 
 test('what the panel shows as on is refused before anything opens when it is not available now', async () => {
-  const orca = on()
+  const orca = fakeOrca()
   const before = listRuns().length
   chooseModel('lead', 'claude', { model: 'haiku', effort: '' })
-  await assert.rejects(start({ ultracode: ['lead'] }, orca), { message: "You turned on Ultracode for the lead, and it isn't available with Haiku 4.5 now. Turn it off in the panel, or choose another model." })
+  await assert.rejects(start({ ultracode: ['lead'] }, orca), { message: "You turned on Ultracode for the lead. It isn't available with Haiku 4.5 now. Turn it off in the panel, or choose another model." })
   chooseModel('lead', 'claude', { model: '', effort: '' })
   orca.models = async () => MODELS.claude.map((model) => ({ ...model, isDefault: false }))
-  await assert.rejects(start({ ultracode: ['lead'] }, orca), /isn't available with the default model now/)
+  await assert.rejects(start({ ultracode: ['lead'] }, orca), /It isn't available with the default model now/)
   orca.models = async () => { throw new Error('Signed out.') }
   await assert.rejects(start({ ultracode: ['lead'] }, orca), { message: "Try again, or turn off Ultracode for the lead. Orca can't list the models of Claude Code now: Signed out." })
   assert.deepEqual([orca.launched.length, listRuns().length], [0, before])
@@ -101,18 +120,20 @@ test('from a chat, what is saved counts where the model has it, and never blocks
   chooseModel('A', 'claude', { model: '', effort: '', ultracode: true })
   chooseModel('B', 'claude', { model: 'haiku', effort: '', ultracode: true })
   chooseModel('lead', 'codex', { model: '', effort: '', ultracode: true })
-  const { run, orca } = await start({ lead: 'codex', reviewers: 2, leadChat: 'my-chat' })
-  assert.deepEqual(commands(orca), ['claude-1'])
+  const { run, orca, notes } = await start({ lead: 'codex', reviewers: 2, leadChat: 'my-chat' })
+  assert.deepEqual(switched(orca), [['claude-1'], ['claude-2']])
+  assert.deepEqual(notes, ["Ultracode is saved as on for Reviewer B, but it's off in this task. It isn't available with Haiku 4.5 now."])
   assert.deepEqual(run.reviewers.map(({ setup }) => setup), ['Ultracode', 'Haiku 4.5'])
-  const unlisted = Object.assign(on(), { models: async () => { throw new Error('Signed out.') } })
-  await start({ lead: 'codex', leadChat: 'my-chat' }, unlisted)
-  assert.deepEqual(commands(unlisted), [])
+  const unlisted = Object.assign(fakeOrca(), { models: async () => { throw new Error('Signed out.') } })
+  const other = await start({ lead: 'codex', leadChat: 'my-chat' }, unlisted)
+  assert.deepEqual([switched(unlisted), other.run.reviewers[0].leftOut], [[[], ['claude-1']], undefined])
+  assert.deepEqual(other.notes, ["Ultracode is saved as on for the reviewer, but it's off in this task. Orca can't list the models of Claude Code now: Signed out."])
 })
 
 test('a lead that is already open keeps what it has', async () => {
   chooseModel('lead', 'claude', { model: 'opus', effort: 'high', ultracode: true })
   const { run, orca } = await start({ leadChat: 'my-chat' })
-  assert.deepEqual([commands(orca), run.lead.setup, run.status], [[], undefined, 'running'])
+  assert.deepEqual([orca.commands.length, run.lead.setup, run.status], [0, undefined, 'running'])
 })
 
 test('it is remembered without a model, and gone when it is off', () => {
@@ -126,7 +147,7 @@ test('it is remembered without a model, and gone when it is off', () => {
 
 test('until it has its task, an agent is still opening', async () => {
   const seen = []
-  const orca = on()
+  const orca = fakeOrca()
   const { wait } = orca
   orca.wait = async (...args) => {
     const run = listRuns()[0]
@@ -138,4 +159,9 @@ test('until it has its task, an agent is still opening', async () => {
   await start({ ultracode: ['lead'] }, orca)
   assert.deepEqual(seen.map(([status, doing, notices]) => [status, doing[0], notices]), [['starting', 'Opening', []], ['starting', 'Opening', []]])
   assert.equal(seen[0][1][1], 'Opening')
+
+  const run = { ...listRuns()[0], status: 'starting' }
+  run.lead.isOpening = true
+  const { agents, notices } = viewOf(run, { chats: [{ orcaSessionId: run.lead.sessionId, state: 'blocked' }] })
+  assert.deepEqual([agents[0].doing, notices[0].title], ['Needs you in its tab', 'The lead needs you'])
 })

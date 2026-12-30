@@ -34,7 +34,8 @@ describe('starting a run', { concurrency: 4 }, () => {
       throw new Error("can't rename")
     }
     await startRun(request(), { orca, onCreated: (created) => (run = created) })
-    assert.deepEqual(known, [['codex-1', true, 'starting'], ['claude-2', true, 'running']])
+    assert.deepEqual(known, [['codex-1', true, 'starting'], ['claude-2', true, 'starting']])
+    assert.equal(loadRun(run.id).status, 'running')
   })
 
   test('two reviewers are two chats of the other agent', async () => {

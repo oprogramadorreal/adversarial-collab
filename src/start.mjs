@@ -9,7 +9,7 @@ import { Problem } from './problem.mjs'
 import { fill, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
-import { turnOnUltracode } from './ultracode.mjs'
+import { switchUltracode } from './ultracode.mjs'
 
 export const MAX_ROUNDS = 3
 
@@ -21,7 +21,7 @@ export const settingsNow = (goal) => ({ chosen: chosenModels(), texts: { lead: t
 
 /**
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
- * the lead's instructions come back in `leadPrompt` for that chat to read.
+ * the lead's instructions come back in `leadPrompt` for that chat to read. `notes` is for the user.
  * `ultracode` has the seats where the panel shows it as on, and is left out when nobody used the panel.
  * `onCreated` gets the run before any chat opens. From then on, a failure is also saved in the run.
  * After `until`, nothing opens any more, because whoever asked has stopped waiting.
@@ -38,7 +38,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   const { chosen, texts } = settings
   const nameOf = { lead: 'the lead', ...Object.fromEntries(reviewers.map(({ letter, name }) => [letter, reviewers.length === 1 ? 'the reviewer' : name])) }
   // A chat that's already open keeps the model it has.
-  const [leadSetup, ...reviewerSetups] = await setupsFor(
+  const setups = await setupsFor(
     [
       { seat: leadChat ? null : 'lead', agent: lead, who: nameOf.lead },
       ...reviewers.map(({ letter }) => ({ seat: letter, agent: reviewerAgent, who: nameOf[letter] }))
@@ -48,6 +48,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     orca,
     request.ultracode
   )
+  const [leadSetup, ...reviewerSetups] = setups.map(({ leftOut, ...setup }) => setup)
   if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
 
   updateFiles()
@@ -71,18 +72,20 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
 
   /** `memberIn` finds the agent in a saved run. */
   const open = async ({ agent, model, effort, ultracode, letter = 'lead' }, { name, text }, focus, memberIn) => {
-    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: ultracode ? '' : text, model, effort, focus })
+    // Only Claude Code has Ultracode, and it's on or off before the task gets there.
+    const hasSwitch = agent === 'claude'
+    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: hasSwitch ? '' : text, model, effort, focus })
     /** Saved at once, so a run that dies right after knows the chat is open. */
     const save = (isOpening) =>
       updateRun(run.id, (saved) => {
         Object.assign(memberIn(saved), { sessionId, isOpening })
         if (letter === 'lead' && !isOpening) saved.status = 'running'
       })
-    await save(ultracode)
+    await save(hasSwitch || undefined)
     // A plain tab name is only cosmetic.
     await orca.rename(sessionId, `${name}: ${title}`).catch(() => {})
-    if (!ultracode) return
-    await turnOnUltracode(sessionId, nameOf[letter], orca)
+    if (!hasSwitch) return
+    await switchUltracode(sessionId, Boolean(ultracode), nameOf[letter], orca)
     await orca.send(sessionId, text)
     await save()
   }
@@ -110,7 +113,9 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     } else {
       await open(run.lead, forLead, true, (saved) => saved.lead)
     }
-    return { id: run.id, title, goal, leadPrompt: forLead.text }
+    const seats = ['lead', ...reviewers.map(({ letter }) => letter)]
+    const notes = setups.flatMap(({ leftOut }, index) => (leftOut ? [`Ultracode is saved as on for ${nameOf[seats[index]]}, but it's off in this task. ${leftOut}`] : []))
+    return { id: run.id, title, goal, leadPrompt: forLead.text, notes }
   } catch (error) {
     await updateRun(run.id, (saved) => {
       saved.status = 'failed'

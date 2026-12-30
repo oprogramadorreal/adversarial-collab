@@ -170,6 +170,9 @@ export function fakeOrca(answer = () => 'Fine.') {
     /** @type {{ id: string, agent: string, workspace: string, prompt: string, model?: string, effort?: string, focus: boolean }[]} */
     launched: [],
     sent: [],
+    /** Claude Code's own commands, which aren't messages. `answerCommand` is like `answer`. */
+    commands: [],
+    answerCommand: (text) => (text.endsWith(' off') ? 'Ultracode off. Effort stays high.' : ULTRACODE_ON),
     installed: ['claude', 'codex'],
     /** Which chat can't open: 1 is the first. */
     failToLaunch: 0,
@@ -191,18 +194,25 @@ export function fakeOrca(answer = () => 'Fine.') {
     },
     async send(id, text) {
       if (chats.get(id).isGone) throw gone()
+      const chat = chats.get(id)
+      if (text.startsWith('/')) {
+        orca.commands.push({ id, text })
+        chat.entries.push(user(text))
+        requests.set(`command-${orca.commands.length}`, { chat, text, at: chat.entries.length })
+        return `command-${orca.commands.length}`
+      }
+      if (!chat.prompt) {
+        // It was opened without a prompt, so this is it.
+        chat.prompt = orca.launched.find((launched) => launched.id === id).prompt = text
+        chat.entries.push(user(text), assistant(`${id}: my own take.`))
+        return 'prompt'
+      }
       const { crash } = orca
       orca.crash = ''
       if (crash === 'before') throw new Error('died before sending')
       orca.sent.push({ id, text })
       const requestId = `request-${orca.sent.length}`
-      const chat = chats.get(id)
       chat.entries.push(user(text))
-      // It was opened without a prompt, so this is it.
-      if (!chat.prompt && !text.startsWith('/')) {
-        chat.prompt = text
-        chat.entries.push(assistant(`${id}: my own take.`))
-      }
       requests.set(requestId, { chat, text, at: chat.entries.length })
       if (crash === 'after') {
         // The answer comes anyway. Only the command that asked is gone.
@@ -214,9 +224,10 @@ export function fakeOrca(answer = () => 'Fine.') {
     async wait(requestId) {
       const request = requests.get(requestId)
       if (request.ended) return request.ended
-      const said = await orca.answer(request.text, request.chat)
+      const isCommand = request.text.startsWith('/')
+      const said = await (isCommand ? orca.answerCommand : orca.answer)(request.text, request.chat)
       const result = typeof said === 'string' ? { reply: said } : said
-      if (result.reply) request.chat.entries.splice(request.at, 0, ...(request.text.startsWith('/') ? [] : [assistant('Looking at it.')]), assistant(result.reply))
+      if (result.reply) request.chat.entries.splice(request.at, 0, ...(isCommand ? [] : [assistant('Looking at it.')]), assistant(result.reply))
       if (result.status) return result
       if (result.working || result.blockedOn) return { status: 'timed_out', stage: 'turn_running', blockedOn: result.blockedOn }
       request.ended = { status: 'done', turn: result.turn ?? 'own', outcome: result.outcome ?? 'success' }

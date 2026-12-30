@@ -4,7 +4,7 @@ import { deactivate, workerWith } from '../src/worker.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { commit, fakeOrca, folderWith, newFolder, newProject, ULTRACODE_ON, withoutPrograms, work, write } from './helpers.mjs'
+import { commit, fakeOrca, folderWith, newFolder, newProject, withoutPrograms, work, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -138,7 +138,6 @@ test('a model that was chosen in the panel is there at the next look, and at the
 
 test('Ultracode is on for whoever has it on in the form, whatever is saved', async () => {
   const cli = await open([newFolder()])
-  cli.answer = () => ULTRACODE_ON
   const saved = { model: 'opus', effort: 'high', ultracode: true }
   await worker.request('collab.choose', { seat: 'lead', agent: 'claude', ...saved })
   assert.deepEqual((await worker.request('collab.look', {})).chosen.lead, { claude: saved })
@@ -149,7 +148,7 @@ test('Ultracode is on for whoever has it on in the form, whatever is saved', asy
   }
   assert.equal(await start(['lead']), 'Opus 5.6, High, Ultracode')
   assert.equal(await start([]), 'Opus 5.6, High')
-  assert.equal(cli.sent.filter(({ text }) => text === '/effort ultracode').length, 1)
+  assert.deepEqual(cli.commands.map(({ text }) => text), ['/effort ultracode', '/effort ultracode off'])
   await worker.request('collab.choose', { seat: 'lead', agent: 'claude', model: '', effort: '' })
 })
 
