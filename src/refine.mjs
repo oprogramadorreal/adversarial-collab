@@ -1,12 +1,13 @@
 // Has an agent rewrite a task before it starts, in a chat of its own. The panel remembers which chat that
 // is, and asks here what came of it.
+import { fitsInTheForm } from './fields.mjs'
 import { chosenModels, nameOfModel, setupsFor } from './models.mjs'
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { fillPrompt } from './prompts.mjs'
 import { titleOf } from './start.mjs'
-import { fitsInACommand, LONGEST_TEXT } from './text.mjs'
+import { fitsInACommand } from './text.mjs'
 
 /** Opens the chat behind the others. `mark` is the tag around its answer, and `model` is who the prompt is for. */
 export async function refine({ task, lead, agent, workspace }, orca = realOrca) {
@@ -21,7 +22,7 @@ export async function refine({ task, lead, agent, workspace }, orca = realOrca) 
   let mark = 'improved_prompt'
   for (let number = 2; task.toLowerCase().includes(mark); number++) mark = `improved_prompt_${number}`
   const prompt = fillPrompt('refiner', { task: task.trim(), lead_agent: AGENTS[lead], lead_model: leadModel, mark })
-  if (task.length > LONGEST_TEXT || !fitsInACommand(prompt)) throw new Problem('This is too long to refine. Make it shorter, or start it as it is.')
+  if (!fitsInACommand(prompt)) throw new Problem('This is too long to refine. Make it shorter, or start it as it is.')
   const sessionId = await orca.launchChat({ agent, workspace, prompt, model, effort })
   // A plain tab name is only cosmetic.
   await orca.rename(sessionId, `Refiner: ${titleOf(task)}`).catch(() => {})
@@ -49,7 +50,7 @@ export async function refined({ sessionId, mark }, orca = realOrca) {
   // Without `done` it stopped halfway, so what it has said can be a draft.
   const text = state === 'done' ? answerIn(said, mark) : ''
   if (!text) return chat ? { state: 'stopped', text: '' } : { state: 'failed', text: "The refiner's tab was closed before it finished." }
-  if (text.length > LONGEST_TEXT) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
+  if (!fitsInTheForm(text)) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
   return { state: 'done', text }
 }
 

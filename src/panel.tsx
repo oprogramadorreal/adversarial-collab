@@ -4,6 +4,7 @@ import {
   atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, IconButton, List, ListItem, Markdown, on, plugin,
   RadioGroup, read, RelativeTime, Row, Select, set, shell, Skeleton, Spinner, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
+import { fieldsOf, fitsInTheForm, LONGEST_TEXT } from './fields.mjs'
 import type { Agent, ChosenModels, Model, ModelChoice, Prompt, Refined, Refiner, Review, Role, Seat, View, Workspace } from './protocol'
 
 const NAMES = { claude: 'Claude Code', codex: 'Codex' }
@@ -14,6 +15,8 @@ const AGENT_OPTIONS = [{ value: 'claude', label: NAMES.claude }, { value: 'codex
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
 const form = atom('form', EMPTY_FORM, { persist: 'workspace' })
+/** The fields that somebody is writing in. Empty when the text comes from somewhere else, or the form is drawn again. */
+const openFields = atom<string[]>([])
 const lead = atom<Agent>('lead', 'claude', { persist: 'plugin' })
 const refiner = atom<Agent>('refiner', 'claude', { persist: 'plugin' })
 /** The chat that's refining a task now, and the task as it got it. */
@@ -44,6 +47,14 @@ const isStarting = atom(false)
 const isOpeningRefiner = atom(false)
 const isChoosingRefiner = atom(false)
 const problem = atom('')
+
+/** Not while a run is there instead, or before anybody knows which workspace it is. */
+const isFormShown = () => Boolean(read(workspace)?.isOnThisComputer) && (!read(run) || read(run)?.id === read(dismissed))
+
+/** To call after everything that can take the form away. Its fields are new when it comes back, and need their texts again. */
+function forgetHiddenFields() {
+  if (!isFormShown()) set(openFields, [])
+}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -82,6 +93,7 @@ async function lookUntilDone() {
       if (lookAgain || mine !== visit) continue
       set(workspace, seen.workspace)
       set(run, seen.run)
+      forgetHiddenFields()
       lookAgain = changedMeanwhile.some(isOurs)
       if (seen.run) fetchOpenRounds(seen.run)
       set(hasCommand, seen.hasCommand)
@@ -187,7 +199,7 @@ async function followRefiner() {
     // What was written in the meantime stays, and the refined one is a press away.
     const isUntouched = read(form).task === chat.task
     set(otherTask, { text: isUntouched ? chat.task : seen.text, isRefined: !isUntouched, model })
-    if (isUntouched) update(form, (now) => ({ ...now, task: seen.text }))
+    if (isUntouched) replaceTask(seen.text)
   } else {
     if (seen) set(refining, { ...chat, state: seen.state })
     nextFollow = setTimeout(followRefiner, 3000)
@@ -216,6 +228,7 @@ export function setup({ subscriptions }: PanelContext) {
         states.clear()
         set(workspace, context ? undefined : null)
         set(run, null)
+        forgetHiddenFields()
         set(prompts, null)
         set(noModels, {})
         listedFor = ''
@@ -246,7 +259,7 @@ const isBusy = () => read(isStarting) || read(isOpeningRefiner) || read(refining
 
 async function refine() {
   const { task } = read(form)
-  if (!task.trim() || isBusy()) return
+  if (!task.trim() || isBusy() || isTooLong(task)) return
   const agent = read(refiner)
   const workspaceId = read(workspace)?.id ?? ''
   set(isOpeningRefiner, true)
@@ -269,11 +282,36 @@ function swapTasks() {
   const other = read(otherTask)
   if (!other) return
   const { task } = read(form)
-  update(form, (now) => ({ ...now, task: other.text }))
+  replaceTask(other.text)
   set(otherTask, task.trim() ? { ...other, text: task, isRefined: !other.isRefined } : null)
 }
 
-function write(task: string) {
+/**
+ * The task as the form shows it: in one field, or in several when it's too long for one. They stay as they
+ * are while somebody writes. Orca can send what was typed before it shows a change, so cutting a field again
+ * then could double the text.
+ */
+function taskFields() {
+  const { task } = read(form)
+  const fields = read(openFields)
+  return fields.length && fields.join('') === task ? fields : fieldsOf(task)
+}
+
+function replaceTask(task: string) {
+  set(openFields, [])
+  update(form, (now) => ({ ...now, task }))
+}
+
+function isTooLong(task: string) {
+  if (fitsInTheForm(task)) return false
+  set(problem, 'This is too long to send. Put some of it in a file, and write here where that is.')
+  return true
+}
+
+function write(index: number, text: string) {
+  const fields = taskFields().map((field, at) => (at === index ? text : field))
+  const task = fields.join('')
+  set(openFields, fields)
   // From an empty field on, it's another task.
   if (!read(form).task.trim()) set(otherTask, null)
   update(form, (now) => ({ ...now, task }))
@@ -281,7 +319,7 @@ function write(task: string) {
 
 async function start() {
   const { task } = read(form)
-  if (!task.trim() || isBusy()) return
+  if (!task.trim() || isBusy() || isTooLong(task)) return
   const request = { ...choices(), task }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
@@ -291,6 +329,7 @@ async function start() {
     // The form on screen may belong to another workspace by now.
     if (isStillHere()) {
       set(run, started)
+      forgetHiddenFields()
       // What was written since then is for the next task.
       if (read(form).task === task) set(form, EMPTY_FORM)
       set(otherTask, null)
@@ -379,6 +418,11 @@ function newTask({ id, retry }: View) {
   // The form is empty after a start. If it isn't, the person has already changed the task.
   if (retry && !read(form).task.trim()) set(form, retry)
   set(dismissed, id)
+}
+
+function showRun() {
+  set(dismissed, '')
+  forgetHiddenFields()
 }
 
 // ---- What it looks like --------------------------------------------------------------------------
@@ -541,6 +585,7 @@ function PromptSection({ prompt }: { prompt: Prompt }) {
 
 function Form({ last }: { last: View | null }) {
   const { task, reviewers, goal } = read(form)
+  const fields = taskFields()
   const leader = read(lead)
   const opposite = leader === 'claude' ? 'codex' : 'claude'
   const isPair = reviewers === '2'
@@ -553,18 +598,24 @@ function Form({ last }: { last: View | null }) {
       {last && !last.isOver ? (
         <Callout tone="warning" title="Another task is still going here">
           <Text>Two at once would change the same files.</Text>
-          <Row><Button onPress={() => set(dismissed, '')}>Show it</Button></Row>
+          <Row><Button onPress={showRun}>Show it</Button></Row>
         </Callout>
       ) : null}
-      <Stack gap="xs">
-        <Textarea
-          label="What do you want done?"
-          placeholder="Add a CSV export to the reports page. Keep the current filters."
-          rows={rowsFor(task)}
-          value={task}
-          onChange={write}
-          onSubmit={start}
-        />
+      <Stack key="task" gap="xs">
+        {fields.map((field, index) => (
+          <Textarea
+            key={index}
+            label={index ? `Part ${index + 1} of ${fields.length}` : 'What do you want done?'}
+            placeholder={index ? undefined : 'Add a CSV export to the reports page. Keep the current filters.'}
+            rows={rowsFor(field)}
+            // One that grew too long keeps what's in it as long as Orca gets no other text for it. That takes the
+            // same field, so everything around it has a key: a message above it must not make it a new one.
+            value={field.length > LONGEST_TEXT ? undefined : field}
+            onChange={(text) => write(index, text)}
+            onSubmit={start}
+          />
+        ))}
+        {fields.length > 1 ? <Text muted size="xs">{`This is long, so it's in ${fields.length} fields. The agents get it as one text.`}</Text> : null}
         <RefineRow />
       </Stack>
       <RadioGroup
@@ -622,7 +673,7 @@ function Form({ last }: { last: View | null }) {
           </Text>
         </Stack>
       </Collapsible>
-      {last?.isOver ? <Button onPress={() => set(dismissed, '')}>Back to the last task</Button> : null}
+      {last?.isOver ? <Button onPress={showRun}>Back to the last task</Button> : null}
     </Stack>
   )
 }
@@ -717,7 +768,7 @@ export default function Panel() {
           <Row><Button onPress={checkAgain}>{here ? 'OK' : 'Check again'}</Button></Row>
         </Callout>
       ) : null}
-      {here ? view && view.id !== read(dismissed) ? <Progress of={view} /> : <Form last={view} /> : read(problem) ? null : <Skeleton lines={6} />}
+      {isFormShown() ? <Form key="form" last={view} /> : here && view ? <Progress of={view} /> : read(problem) ? null : <Skeleton lines={6} />}
     </Stack>
   )
 }
