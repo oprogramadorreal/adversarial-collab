@@ -54,7 +54,7 @@ const finished: View = {
   isApproved: true,
   notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' }],
   agents: [],
-  finished: 'Lead (Claude Code, Fable 5.2, High, Ultracode), Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)',
+  finished: 'Lead (Claude Code, Fable 5.2, High), Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)',
   rounds: [approved, blocked]
 }
 
