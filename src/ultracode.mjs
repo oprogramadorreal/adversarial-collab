@@ -8,7 +8,7 @@ const COMMAND = '/effort ultracode'
 
 const isCommand = ({ role, text }) => role === 'user' && Boolean(text?.trim().startsWith(COMMAND))
 
-/** Sends the command once, and only comes back when the chat is done with it. It takes about a second. */
+/** Sends the command once, and only comes back when the chat is done with it. It takes a second or two. */
 export async function switchUltracode(sessionId, isOn, who, orca, seconds = 60) {
   const until = Date.now() + seconds * 1000
   const fail = (why) => {
