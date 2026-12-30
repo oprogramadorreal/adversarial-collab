@@ -13,7 +13,8 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
   const isStuck = run.status === 'starting' && now - run.createdAt > STILL_OPENING_MS
   const status = isStuck ? 'failed' : run.status
   const isOver = !['starting', 'running'].includes(status)
-  const stateOf = ({ sessionId }) => (sessionId ? (chats.find((chat) => chat.orcaSessionId === sessionId)?.state ?? 'closed') : 'unopened')
+  // One that didn't get its task yet has nothing to do, and can't have stopped either.
+  const stateOf = ({ sessionId, isOpening }) => (sessionId && !isOpening ? (chats.find((chat) => chat.orcaSessionId === sessionId)?.state ?? 'closed') : 'unopened')
   const lineFor = (member, role, whenWorking, whenDone) => {
     const state = stateOf(member)
     const [doing, tone] = {

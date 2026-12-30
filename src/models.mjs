@@ -10,7 +10,7 @@ const file = () => join(dataFolder(), 'models.json')
 /** Who has a choice of their own. One reviewer alone is A. */
 const SEATS = ['lead', 'A', 'B', 'refiner']
 
-/** { lead: { claude: { model, effort } }, A: { codex: … } }. What isn't there is up to Orca. */
+/** { lead: { claude: { model, effort, ultracode } }, A: { codex: … } }. What isn't there is up to Orca. */
 export function chosenModels() {
   try {
     return JSON.parse(readFileSync(file(), 'utf8')) ?? {}
@@ -20,11 +20,11 @@ export function chosenModels() {
   }
 }
 
-/** Each seat has a choice for both agents, because either of them can lead. No model takes the choice back. */
-export function chooseModel(seat, agent, { model, effort }) {
+/** Each seat has a choice for both agents, because either of them can lead. Nothing chosen takes the choice back. */
+export function chooseModel(seat, agent, { model, effort, ultracode }) {
   if (!SEATS.includes(seat) || !Object.hasOwn(AGENTS, agent)) throw new Problem("There's no such agent in a task.")
   const chosen = chosenModels()
-  chosen[seat] = { ...chosen[seat], [agent]: model ? { model, effort } : undefined }
+  chosen[seat] = { ...chosen[seat], [agent]: model || ultracode ? { model, effort, ...(ultracode && { ultracode: true }) } : undefined }
   mkdirSync(dataFolder(), { recursive: true })
   replaceFile(file(), JSON.stringify(chosen, null, 2))
 }
@@ -37,28 +37,40 @@ export async function nameOfModel(seat, agent, workspace, orca) {
 }
 
 /**
- * What to start these agents with, as [{ model, effort, setup }], with `setup` in words. Orca opens a chat
- * with any model name and lets it fail in there, while the other agents already work. So what isn't
+ * What to start these agents with, as [{ model, effort, ultracode, setup }], with `setup` in words. Orca opens
+ * a chat with any model name and lets it fail in there, while the other agents already work. So what isn't
  * certainly offered is refused here.
+ * `withUltracode` has the seats where the panel shows it as on. Without it nobody looked at the panel just
+ * now, so what's saved counts, and only where the model has it.
  */
-export async function setupsFor(members, chosen, workspace, orca) {
+export async function setupsFor(members, chosen, workspace, orca, withUltracode) {
   const lists = {}
   const listOf = (agent) => (lists[agent] ??= orca.models(agent, workspace))
   return Promise.all(
     members.map(async ({ seat, agent, who }) => {
-      const { model, effort } = chosen[seat]?.[agent] ?? {}
-      if (!model) return {}
+      const { model, effort, ultracode: isSaved } = chosen[seat]?.[agent] ?? {}
+      const isAsked = withUltracode?.includes(seat) ?? false
+      const wantsUltracode = withUltracode ? isAsked : isSaved
+      if (!model && !wantsUltracode) return {}
       const list = await listOf(agent).catch(({ message }) => {
-        throw new Problem(`Try again, or choose the default model for ${who}. Orca can't list the models of ${AGENTS[agent]} now: ${message}`)
+        if (!model && !isAsked) return []
+        const instead = model ? `choose the default model for ${who}` : `turn off Ultracode for ${who}`
+        throw new Problem(`Try again, or ${instead}. Orca can't list the models of ${AGENTS[agent]} now: ${message}`)
       })
-      const found = list.find(({ id }) => id === model)
+      const found = list.find(({ id, isDefault }) => (model ? id === model : isDefault))
+      const ultracode = Boolean(wantsUltracode && found?.ultracode)
       const level = found?.efforts.find(({ value }) => value === effort)
       const refuse = (what) => {
         throw new Problem(`You chose ${what} for ${who}, and ${AGENTS[agent]} doesn't offer that now. Choose something else in the panel.`)
       }
-      if (!found) refuse(`the model ${model}`)
+      if (model && !found) refuse(`the model ${model}`)
       if (effort && !level) refuse(`${found.label} with the effort "${effort}"`)
-      return { model, effort, setup: level ? `${found.label}, ${level.label}` : found.label }
+      if (isAsked && !ultracode) {
+        throw new Problem(`You turned on Ultracode for ${who}, and it isn't available with ${found?.label ?? 'the default model'} now. Turn it off in the panel, or choose another model.`)
+      }
+      if (!model && !ultracode) return {}
+      const setup = [model && found.label, level?.label, ultracode && 'Ultracode'].filter(Boolean).join(', ')
+      return { ...(model && { model, effort }), ...(ultracode && { ultracode }), setup }
     })
   )
 }

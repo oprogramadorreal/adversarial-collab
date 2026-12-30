@@ -9,6 +9,7 @@ import { Problem } from './problem.mjs'
 import { fill, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
+import { turnOnUltracode } from './ultracode.mjs'
 
 export const MAX_ROUNDS = 3
 
@@ -21,6 +22,7 @@ export const settingsNow = (goal) => ({ chosen: chosenModels(), texts: { lead: t
 /**
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
  * the lead's instructions come back in `leadPrompt` for that chat to read.
+ * `ultracode` has the seats where the panel shows it as on, and is left out when nobody used the panel.
  * `onCreated` gets the run before any chat opens. From then on, a failure is also saved in the run.
  * After `until`, nothing opens any more, because whoever asked has stopped waiting.
  */
@@ -34,15 +36,17 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     if (!installed.includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
   }
   const { chosen, texts } = settings
+  const nameOf = { lead: 'the lead', ...Object.fromEntries(reviewers.map(({ letter, name }) => [letter, reviewers.length === 1 ? 'the reviewer' : name])) }
   // A chat that's already open keeps the model it has.
   const [leadSetup, ...reviewerSetups] = await setupsFor(
     [
-      { seat: leadChat ? null : 'lead', agent: lead, who: 'the lead' },
-      ...reviewers.map(({ letter, name }) => ({ seat: letter, agent: reviewerAgent, who: reviewers.length === 1 ? 'the reviewer' : name }))
+      { seat: leadChat ? null : 'lead', agent: lead, who: nameOf.lead },
+      ...reviewers.map(({ letter }) => ({ seat: letter, agent: reviewerAgent, who: nameOf[letter] }))
     ],
     chosen,
     selector,
-    orca
+    orca,
+    request.ultracode
   )
   if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
 
@@ -65,16 +69,22 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   })
   onCreated(run)
 
-  /** `remember` saves the chat at once, so a run that dies right after knows it's open. */
-  const open = async ({ agent, model, effort }, { name, text }, focus, remember) => {
-    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: text, model, effort, focus })
-    await updateRun(run.id, (saved) => remember(saved, sessionId))
+  /** `memberIn` finds the agent in a saved run. */
+  const open = async ({ agent, model, effort, ultracode, letter = 'lead' }, { name, text }, focus, memberIn) => {
+    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: ultracode ? '' : text, model, effort, focus })
+    /** Saved at once, so a run that dies right after knows the chat is open. */
+    const save = (isOpening) =>
+      updateRun(run.id, (saved) => {
+        Object.assign(memberIn(saved), { sessionId, isOpening })
+        if (letter === 'lead' && !isOpening) saved.status = 'running'
+      })
+    await save(ultracode)
     // A plain tab name is only cosmetic.
     await orca.rename(sessionId, `${name}: ${title}`).catch(() => {})
-  }
-  const leadIsOpen = (saved, sessionId) => {
-    saved.lead.sessionId = sessionId
-    saved.status = 'running'
+    if (!ultracode) return
+    await turnOnUltracode(sessionId, nameOf[letter], orca)
+    await orca.send(sessionId, text)
+    await save()
   }
 
   try {
@@ -91,12 +101,15 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     const { forLead, forReviewers } = prompts
     // Reviewers first: if one can't open, the lead never starts without it.
     for (const [index, prompt] of forReviewers.entries()) {
-      await open(run.reviewers[index], prompt, false, (saved, sessionId) => {
-        saved.reviewers[index].sessionId = sessionId
-      })
+      await open(run.reviewers[index], prompt, false, (saved) => saved.reviewers[index])
     }
-    if (leadChat) await updateRun(run.id, (saved) => leadIsOpen(saved, leadChat))
-    else await open(run.lead, forLead, true, leadIsOpen)
+    if (leadChat) {
+      await updateRun(run.id, (saved) => {
+        saved.status = 'running'
+      })
+    } else {
+      await open(run.lead, forLead, true, (saved) => saved.lead)
+    }
     return { id: run.id, title, goal, leadPrompt: forLead.text }
   } catch (error) {
     await updateRun(run.id, (saved) => {

@@ -41,7 +41,7 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 2. Write what you want done, as you would to a single agent. If you like, [let an agent refine it](#refine-the-prompt) first.
 3. Choose what to finish with: a pull request, commits on the branch you're on, or only a plan.
 4. Choose who leads, and one or two reviewers. The reviewers are always the other agent.
-5. Choose a model and an effort for each agent, or leave them as they are to use your defaults.
+5. Choose a model and an effort for each agent, or leave them as they are to use your defaults. For Claude Code you can also turn on [Ultracode](#ultracode).
 6. Press **Start**.
 
 Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows what each of them is doing. When an agent needs you, that comes first. When the task is over, open a round under **Reviews** to read what each reviewer wrote.
@@ -54,6 +54,12 @@ Press **Refine prompt** below your text. An agent looks at your project and at t
 
 The new text then takes the place of yours, so read it before you start. If it's long, it's in several fields, and the agents get them as one text. **Undo** brings yours back. With the gear next to the button you choose which agent does this, with which model and effort.
 
+### Ultracode
+
+With Ultracode, Claude Code can split its work between many agents of its own. Each Claude Code agent has a switch for it, so you can turn it on for the lead or for a single reviewer. It works with every effort and doesn't change the one you chose.
+
+Some models don't have it. Then the switch is off and says why, and it comes back on when you choose a model that has it. Claude Code also needs its dynamic workflows, which you can turn on with `/config` in a chat. If Ultracode can't be turned on when a task starts, the task stops there and tells you.
+
 ### Start from a chat
 
 This is the way to include images. First turn on **Slash command** in the panel. It's below the form, under **Start from a chat instead**. (If the panel shows a task, press **New task** to get the form back.) Then open a new chat and type:
@@ -62,7 +68,7 @@ This is the way to include images. First turn on **Slash command** in the panel.
 /adversarial-collab Make the settings page look like this screenshot
 ```
 
-In Codex it's `$adversarial-collab`. The chat you type it in leads, with the model it already has. The reviewers get the ones you chose in the panel. You can add things like "with two reviewers", "on this branch" or "just the plan".
+In Codex it's `$adversarial-collab`. The chat you type it in leads, with the model it already has, and with Ultracode only if it's on there. The reviewers get what you chose in the panel. You can add things like "with two reviewers", "on this branch" or "just the plan".
 
 ### Change what the agents are told
 
@@ -84,7 +90,7 @@ If your project has no remote, you get a local branch. If it's a folder with sev
 
 ## Good to know
 
-- **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less.
+- **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less, and Ultracode uses a lot more.
 - **An approval isn't a guarantee.** It means the other agent tried to break the work and couldn't. Take a look before you merge.
 - **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository.
 - **Where your data goes:** Claude and Codex get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.

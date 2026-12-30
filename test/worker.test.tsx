@@ -4,7 +4,7 @@ import { deactivate, workerWith } from '../src/worker.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { commit, fakeOrca, folderWith, newFolder, newProject, withoutPrograms, work, write } from './helpers.mjs'
+import { commit, fakeOrca, folderWith, newFolder, newProject, ULTRACODE_ON, withoutPrograms, work, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -29,7 +29,7 @@ async function open(paths: string[], { hostId = 'local', ids = paths.map((_, ind
   worker = await mountWorker({ default: workerWith(cli), deactivate }, { host })
   return cli
 }
-const request = { task: 'Add a CSV export', lead: 'claude' as const, reviewers: '1', goal: 'plan' }
+const request = { task: 'Add a CSV export', lead: 'claude' as const, reviewers: '1', goal: 'plan', ultracode: [] }
 
 async function until(isTrue: () => boolean) {
   for (let i = 0; i < 100 && !isTrue(); i++) await sleep(20)
@@ -134,6 +134,23 @@ test('a model that was chosen in the panel is there at the next look, and at the
   await until(() => loadRun(id).status === 'running')
   assert.deepEqual(cli.launched.map(({ model, effort }) => [model, effort]), [['luna', 'high'], [undefined, undefined]])
   await worker.request('collab.choose', { seat: 'A', agent: 'codex', model: '', effort: '' })
+})
+
+test('Ultracode is on for whoever has it on in the form, whatever is saved', async () => {
+  const cli = await open([newFolder()])
+  cli.answer = () => ULTRACODE_ON
+  const saved = { model: 'opus', effort: 'high', ultracode: true }
+  await worker.request('collab.choose', { seat: 'lead', agent: 'claude', ...saved })
+  assert.deepEqual((await worker.request('collab.look', {})).chosen.lead, { claude: saved })
+  const start = async (ultracode: 'lead'[]) => {
+    const { id, agents } = await worker.request('collab.start', { ...request, ultracode, workspaceId: 'identity:0' })
+    await until(() => loadRun(id).status === 'running')
+    return agents[0].setup
+  }
+  assert.equal(await start(['lead']), 'Opus 5.6, High, Ultracode')
+  assert.equal(await start([]), 'Opus 5.6, High')
+  assert.equal(cli.sent.filter(({ text }) => text === '/effort ultracode').length, 1)
+  await worker.request('collab.choose', { seat: 'lead', agent: 'claude', model: '', effort: '' })
 })
 
 test('a task is refined in a chat of its own, and no task starts', async () => {

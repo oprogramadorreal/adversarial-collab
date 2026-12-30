@@ -65,10 +65,28 @@ test('a model and an effort reach the chat, and an effort alone does not', async
   assert.deepEqual(await launch({ effort: 'high' }), [])
 })
 
+test('a chat can open without a first message', async () => {
+  reply(chat())
+  await orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: '' })
+  assert.ok(!called()[0].some((arg) => arg.startsWith('--prompt')))
+})
+
+test('Ultracode is only offered where it leaves the effort alone', async () => {
+  const ultracode = async (more) => {
+    reply(ok({ models: [{ id: 'opus', label: 'Opus', efforts: [], ...more }] }))
+    return (await orca.models('claude', 'id:x'))[0].ultracode
+  }
+  const chatEfforts = [{ value: 'ultracode' }]
+  assert.equal(await ultracode({ chatEfforts, ultracodeAtAnyLevel: true }), true)
+  assert.equal(await ultracode({ chatEfforts }), false)
+  assert.equal(await ultracode({ chatEfforts: [{ value: 'other' }], ultracodeAtAnyLevel: true }), false)
+  assert.equal(await ultracode({ ultracodeAtAnyLevel: true }), false)
+})
+
 test('the default model is only named when Orca is sure of it', async () => {
-  const listed = { id: 'opus', label: 'Opus', isDefault: true, efforts: [{ value: 'high', label: 'High', description: 'x' }], chatEfforts: [{ value: 'ultracode' }] }
+  const listed = { id: 'opus', label: 'Opus', isDefault: true, efforts: [{ value: 'high', label: 'High', description: 'x' }], chatEfforts: [{ value: 'ultracode' }], ultracodeAtAnyLevel: true }
   reply(ok({ models: [listed], listingNamesConfiguredModel: true }), ok({ models: [listed] }))
-  assert.deepEqual(await orca.models('claude', 'id:x'), [{ id: 'opus', label: 'Opus', isDefault: true, efforts: [{ value: 'high', label: 'High' }] }])
+  assert.deepEqual(await orca.models('claude', 'id:x'), [{ id: 'opus', label: 'Opus', isDefault: true, efforts: [{ value: 'high', label: 'High' }], ultracode: true }])
   assert.deepEqual(called()[0], ['models', '--agent=claude', '--worktree=id:x', '--json'])
   assert.equal((await orca.models('claude', 'id:x'))[0].isDefault, false)
 })

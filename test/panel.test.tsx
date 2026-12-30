@@ -26,7 +26,7 @@ afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; branch?: string | null } = {}) {
+  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; branch?: string | null } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
     ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
   const host = mockHost({
@@ -40,14 +40,14 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
       'collab.models': async ({ workspaceId }) => {
         await world.before?.('models', workspaceId)
         return {
-          claude: { models: MODELS.claude, problem: '' },
+          claude: world.claude ?? { models: MODELS.claude, problem: '' },
           codex: world.noCodex ? { models: [], problem: world.noCodex } : { models: MODELS.codex, problem: '' }
         }
       },
-      'collab.choose': async ({ seat, agent, model, effort }) => {
+      'collab.choose': async ({ seat, agent, ...choice }) => {
         await world.before?.('choose', seat)
         if (world.refuse) throw new Error(world.refuse)
-        world.chosen = { ...world.chosen, [seat]: { ...world.chosen?.[seat], [agent]: { model, effort } } }
+        world.chosen = { ...world.chosen, [seat]: { ...world.chosen?.[seat], [agent]: choice } }
         return null
       },
       'collab.refine': async (input) => {
@@ -100,7 +100,7 @@ test('starting a task sends every choice, empties the form and shows the run', a
   await panel.select({ label: 'Finish with' }, 'plan')
   await panel.press({ role: 'button', text: 'Start' })
   assert.deepEqual(asked('collab.start').map(({ input }) => input), [
-    { task: 'Add a CSV export', lead: 'codex', reviewers: '2', goal: 'plan', workspaceId: here.id }
+    { task: 'Add a CSV export', lead: 'codex', reviewers: '2', goal: 'plan', workspaceId: here.id, ultracode: [] }
   ])
   assert.ok(sees('Add a CSV export') && sees('Writing its own take'))
   assert.deepEqual(panel.persisted.workspace.form, { task: '', reviewers: '1', goal: 'pr' })
@@ -353,6 +353,83 @@ test('an effort always goes with a model that has it', async () => {
   await panel.select(model('the lead'), 'default')
   assert.deepEqual(choices().map(({ model, effort }) => [model, effort]), [['opus', 'max'], ['haiku', ''], ['opus', ''], ['opus', 'high'], ['opus', ''], ['opus', 'high'], ['', '']])
   assert.equal(panel.valueOf(effort('the lead')), '')
+})
+
+const switches = () => panel.findAll({ label: 'Ultracode' }).map(({ props }) => [Boolean(props.checked), Boolean(props.disabled)])
+const startWith = async (task: string) => {
+  await panel.type(TEXT, task)
+  await panel.press({ role: 'button', text: 'Start' })
+  return asked('collab.start').at(-1)?.input.ultracode
+}
+
+test('Ultracode goes with every effort and with the default model', async () => {
+  await open()
+  assert.deepEqual(switches(), [[false, false]], 'only for Claude Code')
+  await panel.toggle({ label: 'Ultracode' })
+  assert.deepEqual(choices(), [{ seat: 'lead', agent: 'claude', model: '', effort: '', ultracode: true }])
+  assert.deepEqual([panel.valueOf(model('the lead')), panel.valueOf(effort('the lead'))], ['default', ''])
+  await panel.select(effort('the lead'), 'medium')
+  await panel.select(effort('the lead'), 'max')
+  assert.deepEqual([switches(), shown(effort('the lead'))], [[[true, false]], ['max', false]])
+  assert.ok(!optionsOf(effort('the lead')).includes('Ultracode'))
+  assert.deepEqual(await startWith('Fix it'), ['lead'])
+  isClean()
+})
+
+test('Ultracode that is turned off is gone, and the effort stays', async () => {
+  await open({ chosen: { lead: { claude: { model: 'opus', effort: 'high', ultracode: true } } } })
+  await panel.toggle({ label: 'Ultracode' })
+  assert.deepEqual(choices(), [{ seat: 'lead', agent: 'claude', model: 'opus', effort: 'high' }])
+  assert.deepEqual(await startWith('Fix it'), [])
+})
+
+test('each reviewer has its own Ultracode, and the agent that refines has none', async () => {
+  await open({ persisted: { plugin: { lead: 'codex' }, workspace: { form: { task: '', reviewers: '2', goal: 'pr' } } }, chosen: { A: { claude: { model: '', effort: '', ultracode: true } } } })
+  assert.deepEqual(switches(), [[true, false], [false, false]])
+  await panel.press({ label: 'Choose who refines it' })
+  assert.equal(switches().length, 2)
+  assert.deepEqual(await startWith('Fix it'), ['A'])
+})
+
+test('a reviewer that is not in the form is not in the start either', async () => {
+  const ultracode = { claude: { model: '', effort: '', ultracode: true } }
+  await open({ persisted: { plugin: { lead: 'codex' } }, chosen: { lead: ultracode, A: ultracode, B: ultracode } })
+  assert.deepEqual(await startWith('Fix it'), ['A'])
+})
+
+test('Ultracode waits for a model that has it, and never blocks a start', async () => {
+  await open()
+  await panel.toggle({ label: 'Ultracode' })
+  await panel.select(model('the lead'), 'haiku')
+  assert.deepEqual(switches(), [[false, true]])
+  assert.ok(sees('Not available with Haiku 4.5.'))
+  assert.deepEqual(choices().at(-1), { seat: 'lead', agent: 'claude', model: 'haiku', effort: '', ultracode: true })
+  await panel.select(model('the lead'), 'opus')
+  assert.deepEqual([switches(), sees(/Not available/)], [[[true, false]], false])
+  await panel.select(model('the lead'), 'haiku')
+  assert.deepEqual(await startWith('Fix it'), [])
+  isClean()
+})
+
+test('without a list, or without a known default, Ultracode is off and says why', async () => {
+  const chosen = { A: { claude: { model: '', effort: '', ultracode: true } } }
+  const list = MODELS.claude.map((model) => ({ ...model, isDefault: false }))
+  const persisted = { plugin: { lead: 'codex', models: { of: here.id, claude: MODELS.claude, codex: [] } } }
+  const world = { chosen, persisted, claude: { models: [], problem: 'Claude Code is signed out.' } as { models: typeof list; problem: string } }
+  await open(world)
+  assert.deepEqual([switches(), sees('Off until Orca can list the models.')], [[[false, true]], true])
+  assert.deepEqual(await startWith('Fix it'), [])
+  panel.unmount()
+
+  let answer = () => {}
+  const listed = new Promise<void>((resolve) => { answer = resolve })
+  const opening = open({ chosen, persisted: { plugin: { lead: 'codex' } }, claude: { models: list, problem: '' }, before: (name) => (name === 'models' ? listed : undefined) })
+  await soon()
+  assert.deepEqual([switches(), sees('Orca is still listing the models.')], [[[false, true]], true])
+  answer()
+  await opening
+  assert.deepEqual([switches(), sees('Choose a model that has it.')], [[[false, true]], true])
+  isClean()
 })
 
 test('a model that is no longer offered stays visible', async () => {

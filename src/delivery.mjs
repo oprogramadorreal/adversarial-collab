@@ -4,6 +4,7 @@ import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { keepText, loadRun, updateRun } from './store.mjs'
 import { fitsInACommand } from './text.mjs'
+import { withoutUltracode } from './ultracode.mjs'
 
 /** Agents' shells stop a command after about 10 minutes, so one command waits a bit less. */
 export const WAIT_SECONDS = 540
@@ -169,7 +170,7 @@ async function turnOf(sessionId, item, orca, isAnswer = () => false) {
     isDirect: firstUser < 0 || firstUser > firstReply,
     // From the first answer to the end. Without one, it's -1 and so the last thing it said.
     reply: replies.slice(replies.findIndex((text) => isAnswer(text, item))).join('\n\n'),
-    earlier: at < 0 ? undefined : repliesIn(entries.slice(0, at)).at(-1),
+    earlier: at < 0 ? undefined : repliesIn(withoutUltracode(entries.slice(0, at))).at(-1),
     state
   }
 }

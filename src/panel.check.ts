@@ -6,7 +6,7 @@ const context = { workspaceId: 'identity:my-app', branch: 'main', displayName: '
 const workspace = { id: context.workspaceId, name: 'my-app', branch: 'main', isOnThisComputer: true }
 
 const levels = (...values: string[]) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
-const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'extra high', 'max')): Model => ({ id, label, isDefault, efforts })
+const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'extra high', 'max')): Model => ({ id, label, isDefault, efforts, ultracode: /Opus|Fable/.test(label) })
 const models = {
   claude: { models: [model('opus', 'Opus 5.6', true), model('fable', 'Fable 5.2'), model('haiku', 'Haiku 4.5', false, [])], problem: '' },
   codex: { models: [model('astra', 'GPT-6.3-Astra', true), model('luna', 'GPT-6-Luna')], problem: '' }
@@ -37,7 +37,7 @@ const working: View = {
   notices: [],
   chats: ['lead', 'a', 'b'],
   agents: [
-    { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High', doing: 'Waiting for the review', tone: 'accent' },
+    { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High, Ultracode', doing: 'Waiting for the review', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer A', setup: null, doing: 'Reviewing', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer B', setup: 'GPT-6-Luna', doing: 'Reviewing', tone: 'accent' }
   ],
@@ -54,7 +54,7 @@ const finished: View = {
   isApproved: true,
   notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' }],
   agents: [],
-  finished: 'Lead (Claude Code, Fable 5.2, High), Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)',
+  finished: 'Lead (Claude Code, Fable 5.2, High, Ultracode), Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)',
   rounds: [approved, blocked]
 }
 
@@ -72,6 +72,10 @@ const twoReviewers = { form: { task: 'Add a CSV export to the reports page. Keep
 
 export default defineCheck({
   form: seeing(null),
+  'Ultracode on for one reviewer, and not available for the other': {
+    ...seeing(null, { 'collab.look': { workspace, run: null, hasCommand: false, chosen: { A: { claude: { model: '', effort: '', ultracode: true } }, B: { claude: { model: 'haiku', effort: '', ultracode: true } } } } }),
+    persisted: { plugin: { lead: 'codex' }, workspace: twoReviewers }
+  },
   'form with text': {
     ...seeing(null),
     persisted: {
