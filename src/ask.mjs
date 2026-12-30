@@ -2,7 +2,7 @@
 import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { loadRun, shortId, updateRun } from './store.mjs'
+import { leadHasTask, loadRun, shortId, updateRun } from './store.mjs'
 
 /** Asking the same thing again picks up where the last call stopped, or shows the same answers. */
 export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = realOrca } = {}) {
@@ -13,6 +13,7 @@ export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = 
   const newItem = (number) => ({ mark: `m${number}-${shortId()}` })
 
   const asked = await updateRun(id, async (run, save) => {
+    leadHasTask(run)
     if (!find(run)) {
       const number = run.asks.length + 1
       run.asks.push({ number, message, to: Object.fromEntries(letters.map((letter) => [letter, newItem(number)])) })

@@ -41,6 +41,7 @@ const refused = atom<Partial<Record<Role, string>>>({})
 /** The last lists Orca gave, and for which workspace. New ones take a second or two. */
 const models = atom<Record<Agent, Model[]> & { of: string }>('models', { of: '', claude: [], codex: [] }, { persist: 'plugin' })
 const noModels = atom<Partial<Record<Agent, string>>>({})
+const isListing = atom(false)
 const chosen = atom<ChosenModels>({})
 const hasCommand = atom(false)
 const isStarting = atom(false)
@@ -119,6 +120,7 @@ let listAgainAt = 0
 async function listModels(workspaceId: string) {
   if (listedFor === workspaceId && Date.now() < listAgainAt) return
   const mine = ++modelsAsked
+  set(isListing, true)
   listedFor = workspaceId
   listAgainAt = Infinity
   if (read(models).of !== workspaceId) {
@@ -131,6 +133,7 @@ async function listModels(workspaceId: string) {
     return { claude: failed, codex: failed }
   })
   if (mine !== modelsAsked) return
+  set(isListing, false)
   const { claude, codex } = lists
   update(models, (now) => ({ ...now, claude: claude.models.length ? claude.models : now.claude, codex: codex.models.length ? codex.models : now.codex }))
   set(noModels, { claude: claude.problem, codex: codex.problem })
@@ -317,10 +320,33 @@ function write(index: number, text: string) {
   update(form, (now) => ({ ...now, task }))
 }
 
+/** The model that this agent would start with, if Orca says which one that is. */
+function modelOf(seat: Seat, agent: Agent) {
+  const model = read(chosen)[seat]?.[agent]?.model
+  return read(models)[agent].find(({ id, isDefault }) => (model ? id === model : isDefault))
+}
+
+/** Whether this agent would start with Ultracode, and if not, what's in the way. What was chosen is still there when that's gone. */
+function ultracodeOf(seat: Seat, agent: Agent) {
+  const model = modelOf(seat, agent)
+  const obstacle = read(noModels)[agent] ? 'Off until Orca can list the models.'
+    : !model ? (read(isListing) ? 'Orca is still listing the models.' : 'Choose a model that has it.')
+    : model.ultracode ? '' : `Not available with ${model.label}.`
+  return { isOn: !obstacle && Boolean(read(chosen)[seat]?.[agent]?.ultracode), obstacle }
+}
+
+/** Who sits where, with the choices in the form. */
+function seatsInForm() {
+  const leader = read(lead)
+  const seats: Seat[] = read(form).reviewers === '2' ? ['lead', 'A', 'B'] : ['lead', 'A']
+  return seats.map((seat) => ({ seat, agent: (seat === 'lead' ? leader : leader === 'claude' ? 'codex' : 'claude') as Agent }))
+}
+
 async function start() {
   const { task } = read(form)
   if (!task.trim() || isBusy() || isTooLong(task)) return
-  const request = { ...choices(), task }
+  const ultracode = seatsInForm().filter(({ seat, agent }) => agent === 'claude' && ultracodeOf(seat, agent).isOn).map(({ seat }) => seat)
+  const request = { ...choices(), task, ultracode }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
   try {
@@ -381,7 +407,10 @@ async function savePrompt(role: Role) {
   if (read(drafts)[role] === text) edit(role, undefined)
 }
 
-async function chooseModel(seat: Seat, agent: Agent, choice: ModelChoice) {
+/** What isn't in `change` stays as it is. */
+async function chooseModel(seat: Seat, agent: Agent, change: Partial<ModelChoice>) {
+  const { model, effort, ultracode } = { model: '', effort: '', ...read(chosen)[seat]?.[agent], ...change }
+  const choice: ModelChoice = { model, effort, ...(ultracode ? { ultracode } : {}) }
   update(chosen, (now) => ({ ...now, [seat]: { ...now[seat], [agent]: choice } }))
   // A look that's on its way still has the old choice, so it has to look again.
   lookAgain = true
@@ -434,7 +463,7 @@ function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: strin
   const offered = read(models)[agent]
   const usual = offered.find(({ isDefault }) => isDefault)
   // An effort needs a model, so choosing only an effort also chooses the model that's the default now.
-  const current = model ? offered.find(({ id }) => id === model) : usual
+  const current = modelOf(seat, agent)
   const efforts = current?.efforts ?? []
   /** What was chosen stays in its list, also when it's no longer offered. */
   const withChosen = (options: { value: string; label: string }[], value: string) =>
@@ -476,12 +505,24 @@ function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: strin
   )
 }
 
+/** Apart from the effort, because it goes with any of them. */
+function UltracodeSwitch({ seat, agent }: { seat: Seat; agent: Agent }) {
+  const { isOn, obstacle } = ultracodeOf(seat, agent)
+  return (
+    <Stack gap="xs">
+      <Switch label="Ultracode" checked={isOn} disabled={Boolean(obstacle)} onChange={(ultracode) => void chooseModel(seat, agent, { ultracode })} />
+      {obstacle ? <Text muted size="xs">{obstacle}</Text> : null}
+    </Stack>
+  )
+}
+
 /** Who sits there, and what it starts with. */
 function SeatRow({ seat, agent, name, who, note = '' }: { seat: Seat; agent: Agent; name: string; who: string; note?: string }) {
   return (
     <Stack gap="xs">
       <Text size="sm">{name} <Text muted size="xs">{`${NAMES[agent]}${note}`}</Text></Text>
       <ModelLists seat={seat} agent={agent} who={who} />
+      {agent === 'claude' ? <UltracodeSwitch seat={seat} agent={agent} /> : null}
     </Stack>
   )
 }
@@ -595,8 +636,8 @@ function Form({ last }: { last: View | null }) {
   const place = !branch ? "each repository's current branch" : branch.length > 25 ? 'this branch' : branch
   return (
     <Stack gap="md">
-      {last && !last.isOver ? (
-        <Callout tone="warning" title="Another task is still going here">
+      {last && (!last.isOver || last.mayStillWork) ? (
+        <Callout tone="warning" title={last.mayStillWork ? 'Another task may still be going here' : 'Another task is still going here'}>
           <Text>Two at once would change the same files.</Text>
           <Row><Button onPress={showRun}>Show it</Button></Row>
         </Callout>
@@ -673,7 +714,7 @@ function Form({ last }: { last: View | null }) {
           </Text>
         </Stack>
       </Collapsible>
-      {last?.isOver ? <Button onPress={showRun}>Back to the last task</Button> : null}
+      {last?.isOver && !last.mayStillWork ? <Button onPress={showRun}>Back to the last task</Button> : null}
     </Stack>
   )
 }
@@ -722,7 +763,7 @@ function RoundReviews({ of: view, round }: { of: View; round: Round }) {
 
 /** First how things are and what to do, then the details. The reviews are only there after the end, and then they say more than the agents. */
 function Progress({ of: view }: { of: View }) {
-  const { title, startedAt, isApproved, notices, rounds, pullRequests, plan, retry } = view
+  const { title, startedAt, isApproved, notices, rounds, pullRequests, plan, retry, mayStillWork } = view
   return (
     <Stack gap="md">
       <Stack gap="xs">
@@ -745,7 +786,7 @@ function Progress({ of: view }: { of: View }) {
         </Stack>
       ) : null}
       <Agents of={view} />
-      {retry
+      {retry && !mayStillWork
         ? <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
         : <Button onPress={() => newTask(view)}>New task</Button>}
     </Stack>

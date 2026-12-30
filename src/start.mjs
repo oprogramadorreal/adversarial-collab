@@ -1,4 +1,5 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
+import { setTimeout as sleep } from 'node:timers/promises'
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
@@ -9,6 +10,7 @@ import { Problem } from './problem.mjs'
 import { fill, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
+import { switchUltracode } from './ultracode.mjs'
 
 export const MAX_ROUNDS = 3
 
@@ -20,7 +22,8 @@ export const settingsNow = (goal) => ({ chosen: chosenModels(), texts: { lead: t
 
 /**
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
- * the lead's instructions come back in `leadPrompt` for that chat to read.
+ * the lead's instructions come back in `leadPrompt` for that chat to read. `notes` is for the user.
+ * `ultracode` has the seats where the panel shows it as on, and is left out when nobody used the panel.
  * `onCreated` gets the run before any chat opens. From then on, a failure is also saved in the run.
  * After `until`, nothing opens any more, because whoever asked has stopped waiting.
  */
@@ -34,16 +37,19 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     if (!installed.includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
   }
   const { chosen, texts } = settings
+  const nameOf = { lead: 'the lead', ...Object.fromEntries(reviewers.map(({ letter, name }) => [letter, reviewers.length === 1 ? 'the reviewer' : name])) }
   // A chat that's already open keeps the model it has.
-  const [leadSetup, ...reviewerSetups] = await setupsFor(
+  const setups = await setupsFor(
     [
-      { seat: leadChat ? null : 'lead', agent: lead, who: 'the lead' },
-      ...reviewers.map(({ letter, name }) => ({ seat: letter, agent: reviewerAgent, who: reviewers.length === 1 ? 'the reviewer' : name }))
+      { seat: leadChat ? null : 'lead', agent: lead, who: nameOf.lead },
+      ...reviewers.map(({ letter }) => ({ seat: letter, agent: reviewerAgent, who: nameOf[letter] }))
     ],
     chosen,
     selector,
-    orca
+    orca,
+    request.ultracode
   )
+  const [leadSetup, ...reviewerSetups] = setups.map(({ leftOut, ...setup }) => setup)
   if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
 
   updateFiles()
@@ -65,16 +71,36 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   })
   onCreated(run)
 
-  /** `remember` saves the chat at once, so a run that dies right after knows it's open. */
-  const open = async ({ agent, model, effort }, { name, text }, focus, remember) => {
-    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: text, model, effort, focus })
-    await updateRun(run.id, (saved) => remember(saved, sessionId))
+  const seats = ['lead', ...reviewers.map(({ letter }) => letter)]
+  const notes = setups.flatMap(({ leftOut }, index) => (leftOut ? [`Ultracode is saved as on for ${nameOf[seats[index]]}, but it can't be turned on in this task. ${leftOut}`] : []))
+
+  /** `memberIn` finds the agent in a saved run. */
+  const open = async ({ agent, model, effort, ultracode, letter = 'lead' }, { name, text }, focus, memberIn) => {
+    // Only Claude Code has Ultracode, and it's on or off before the task gets there.
+    const hasSwitch = agent === 'claude'
+    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: hasSwitch ? '' : text, model, effort, focus })
+    /** Saved at once, so a run that dies right after knows the chat is open, and how far it got. */
+    const save = (step, more) =>
+      updateRun(run.id, (saved) => {
+        Object.assign(memberIn(saved), { sessionId, step, ...more })
+        // A quick lead can be further already: its first command, or even its review, can come before Orca's answer.
+        if (letter === 'lead' && !step && saved.status === 'starting') saved.status = 'running'
+      })
+    await save(hasSwitch ? 'opening' : undefined)
     // A plain tab name is only cosmetic.
     await orca.rename(sessionId, `${name}: ${title}`).catch(() => {})
-  }
-  const leadIsOpen = (saved, sessionId) => {
-    saved.lead.sessionId = sessionId
-    saved.status = 'running'
+    if (!hasSwitch) return
+    const notOff = await switchUltracode(sessionId, Boolean(ultracode), nameOf[letter], orca)
+    if (notOff) notes.push(`Ultracode may be on for ${nameOf[letter]}, if the Claude Code settings turn it on for every chat. This Claude Code can't turn it off for one chat. ${notOff}`)
+    await save('sending', { notOff })
+    try {
+      await orca.send(sessionId, text)
+    } catch (error) {
+      // Orca knows for sure that it didn't get there.
+      if (error.data?.effectsApplied === false) await save('opening')
+      if (error.data?.effectsApplied === false || !(await hasTask(sessionId, text, orca))) throw error
+    }
+    await save()
   }
 
   try {
@@ -91,19 +117,35 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     const { forLead, forReviewers } = prompts
     // Reviewers first: if one can't open, the lead never starts without it.
     for (const [index, prompt] of forReviewers.entries()) {
-      await open(run.reviewers[index], prompt, false, (saved, sessionId) => {
-        saved.reviewers[index].sessionId = sessionId
-      })
+      await open(run.reviewers[index], prompt, false, (saved) => saved.reviewers[index])
     }
-    if (leadChat) await updateRun(run.id, (saved) => leadIsOpen(saved, leadChat))
-    else await open(run.lead, forLead, true, leadIsOpen)
-    return { id: run.id, title, goal, leadPrompt: forLead.text }
+    if (leadChat) {
+      await updateRun(run.id, (saved) => {
+        saved.status = 'running'
+      })
+    } else {
+      await open(run.lead, forLead, true, (saved) => saved.lead)
+    }
+    return { id: run.id, title, goal, leadPrompt: forLead.text, notes }
   } catch (error) {
     await updateRun(run.id, (saved) => {
+      // The lead has its task after all, and already runs commands.
+      if (saved.status !== 'starting') return
       saved.status = 'failed'
       saved.problem = error.message
     })
     throw error
+  }
+}
+
+/** Orca's answer to sending the task got lost. The chat itself shows if it arrived. */
+async function hasTask(sessionId, text, orca) {
+  const plain = (some) => some?.replace(/\s+/g, ' ').trim().slice(0, 500)
+  for (let triesLeft = 4; ; triesLeft--) {
+    const { entries } = await orca.read(sessionId).catch(() => ({ entries: [] }))
+    if (entries.some((entry) => entry.role === 'user' && plain(entry.text) === plain(text))) return true
+    if (!triesLeft) return false
+    await sleep(1000)
   }
 }
 

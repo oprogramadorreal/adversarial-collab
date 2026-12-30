@@ -6,7 +6,7 @@ const context = { workspaceId: 'identity:my-app', branch: 'main', displayName: '
 const workspace = { id: context.workspaceId, name: 'my-app', branch: 'main', isOnThisComputer: true }
 
 const levels = (...values: string[]) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
-const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'extra high', 'max')): Model => ({ id, label, isDefault, efforts })
+const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'extra high', 'max')): Model => ({ id, label, isDefault, efforts, ultracode: /Opus|Fable/.test(label) })
 const models = {
   claude: { models: [model('opus', 'Opus 5.6', true), model('fable', 'Fable 5.2'), model('haiku', 'Haiku 4.5', false, [])], problem: '' },
   codex: { models: [model('astra', 'GPT-6.3-Astra', true), model('luna', 'GPT-6-Luna')], problem: '' }
@@ -34,10 +34,11 @@ const working: View = {
   startedAt: ago(48),
   isOver: false,
   isApproved: false,
+  mayStillWork: false,
   notices: [],
   chats: ['lead', 'a', 'b'],
   agents: [
-    { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High', doing: 'Waiting for the review', tone: 'accent' },
+    { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High, Ultracode', doing: 'Waiting for the review', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer A', setup: null, doing: 'Reviewing', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer B', setup: 'GPT-6-Luna', doing: 'Reviewing', tone: 'accent' }
   ],
@@ -72,6 +73,10 @@ const twoReviewers = { form: { task: 'Add a CSV export to the reports page. Keep
 
 export default defineCheck({
   form: seeing(null),
+  'Ultracode on for one reviewer, and not available for the other': {
+    ...seeing(null, { 'collab.look': { workspace, run: null, hasCommand: false, chosen: { A: { claude: { model: '', effort: '', ultracode: true } }, B: { claude: { model: 'haiku', effort: '', ultracode: true } } } } }),
+    persisted: { plugin: { lead: 'codex' }, workspace: twoReviewers }
+  },
   'form with text': {
     ...seeing(null),
     persisted: {
@@ -165,6 +170,17 @@ export default defineCheck({
     rounds: [3, 2, 1].map((number) => ({ ...blocked, number, title: `Round ${number}: blocked`, isOpen: number === 3 }))
   }),
   "a review that can't be read": seeing({ ...finished, rounds: [{ ...approved, isOpen: true }] }, { 'collab.reviews': () => { throw new Error('There\'s no run called "csv-1a2b".') } }),
+  'the lead may be working': seeing({
+    ...working,
+    isOver: true,
+    mayStillWork: true,
+    notices: [
+      { tone: 'warning', title: 'The lead may be working already', text: "Orca can't say if it got the task. Look at its tab before you start this again, so that two agents don't change the same files." },
+      { tone: 'warning', title: 'Ultracode may be on for the lead', text: "Only if your Claude Code settings turn it on for every chat. This Claude Code can't turn it off for one chat, so update it to be sure. It said: Invalid argument: ultracode off" }
+    ],
+    pullRequests: [],
+    retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
+  }),
   'could not start': seeing({
     ...finished,
     isApproved: false,

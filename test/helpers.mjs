@@ -170,6 +170,9 @@ export function fakeOrca(answer = () => 'Fine.') {
     /** @type {{ id: string, agent: string, workspace: string, prompt: string, model?: string, effort?: string, focus: boolean }[]} */
     launched: [],
     sent: [],
+    /** Claude Code's own commands, which aren't messages. `answerCommand` is like `answer`. */
+    commands: [],
+    answerCommand: (text) => (text.endsWith(' off') ? 'Ultracode off. Effort stays high.' : ULTRACODE_ON),
     installed: ['claude', 'codex'],
     /** Which chat can't open: 1 is the first. */
     failToLaunch: 0,
@@ -182,7 +185,7 @@ export function fakeOrca(answer = () => 'Fine.') {
     async launchChat({ agent, workspace, prompt, model, effort, focus }) {
       if (orca.failToLaunch === chats.size + 1) throw new Error(`${agent} can't open`)
       const id = `${agent}-${chats.size + 1}`
-      chats.set(id, { id, agent, prompt, state: 'done', limited: false, entries: [user(prompt), assistant(`${id}: my own take.`)] })
+      chats.set(id, { id, agent, prompt, state: 'done', limited: false, entries: prompt ? [user(prompt), assistant(`${id}: my own take.`)] : [] })
       orca.launched.push({ id, agent, workspace, prompt, model, effort, focus })
       return id
     },
@@ -191,12 +194,24 @@ export function fakeOrca(answer = () => 'Fine.') {
     },
     async send(id, text) {
       if (chats.get(id).isGone) throw gone()
+      const chat = chats.get(id)
+      if (text.startsWith('/')) {
+        orca.commands.push({ id, text })
+        chat.entries.push(user(text))
+        requests.set(`command-${orca.commands.length}`, { chat, text, at: chat.entries.length })
+        return `command-${orca.commands.length}`
+      }
+      if (!chat.prompt) {
+        // It was opened without a prompt, so this is it.
+        chat.prompt = orca.launched.find((launched) => launched.id === id).prompt = text
+        chat.entries.push(user(text), assistant(`${id}: my own take.`))
+        return 'prompt'
+      }
       const { crash } = orca
       orca.crash = ''
       if (crash === 'before') throw new Error('died before sending')
       orca.sent.push({ id, text })
       const requestId = `request-${orca.sent.length}`
-      const chat = chats.get(id)
       chat.entries.push(user(text))
       requests.set(requestId, { chat, text, at: chat.entries.length })
       if (crash === 'after') {
@@ -209,9 +224,10 @@ export function fakeOrca(answer = () => 'Fine.') {
     async wait(requestId) {
       const request = requests.get(requestId)
       if (request.ended) return request.ended
-      const said = await orca.answer(request.text, request.chat)
+      const isCommand = request.text.startsWith('/')
+      const said = await (isCommand ? orca.answerCommand : orca.answer)(request.text, request.chat)
       const result = typeof said === 'string' ? { reply: said } : said
-      if (result.reply) request.chat.entries.splice(request.at, 0, assistant('Looking at it.'), assistant(result.reply))
+      if (result.reply) request.chat.entries.splice(request.at, 0, ...(isCommand ? [] : [assistant('Looking at it.')]), assistant(result.reply))
       if (result.status) return result
       if (result.working || result.blockedOn) return { status: 'timed_out', stage: 'turn_running', blockedOn: result.blockedOn }
       request.ended = { status: 'done', turn: result.turn ?? 'own', outcome: result.outcome ?? 'success' }
@@ -229,12 +245,12 @@ export function fakeOrca(answer = () => 'Fine.') {
 const levels = (...values) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
 export const MODELS = {
   claude: [
-    { id: 'opus', label: 'Opus 5.6', isDefault: true, efforts: levels('medium', 'high', 'max') },
-    { id: 'haiku', label: 'Haiku 4.5', isDefault: false, efforts: [] }
+    { id: 'opus', label: 'Opus 5.6', isDefault: true, efforts: levels('medium', 'high', 'max'), ultracode: true },
+    { id: 'haiku', label: 'Haiku 4.5', isDefault: false, efforts: [], ultracode: false }
   ],
   codex: [
-    { id: 'astra', label: 'GPT-6.3-Astra', isDefault: true, efforts: levels('low', 'high', 'ultra') },
-    { id: 'luna', label: 'GPT-6-Luna', isDefault: false, efforts: levels('low', 'high') }
+    { id: 'astra', label: 'GPT-6.3-Astra', isDefault: true, efforts: levels('low', 'high', 'ultra'), ultracode: false },
+    { id: 'luna', label: 'GPT-6-Luna', isDefault: false, efforts: levels('low', 'high'), ultracode: false }
   ]
 }
 
@@ -265,3 +281,6 @@ export async function newRun({ orca = fakeOrca(), goal = 'plan', reviewers = 1, 
   const { id } = await startRun({ task: 'Fix the answer', lead, reviewers, goal, workspace, ...rest }, { orca })
   return { id, orca, workspace }
 }
+
+/** What Claude Code really says to `/effort ultracode`. */
+export const ULTRACODE_ON = 'Ultracode on (this session only): dynamic workflows on every task. Effort stays high.'

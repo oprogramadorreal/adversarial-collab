@@ -98,9 +98,10 @@ async function callChat(args, timeoutMs) {
   }
 }
 
-/** Opens an agent as a chat tab and gives it its first message. Orca only takes an effort together with a model. */
+/** Opens an agent as a chat tab and gives it its first message, if there is one. Orca only takes an effort together with a model. */
 export async function launchChat({ agent, workspace, prompt, model, effort, focus = false }) {
-  const args = ['agent', 'launch', `--agent=${agent}`, '--surface=chat', `--worktree=${workspace}`, `--prompt=${prompt}`]
+  const args = ['agent', 'launch', `--agent=${agent}`, '--surface=chat', `--worktree=${workspace}`]
+  if (prompt) args.push(`--prompt=${prompt}`)
   if (model) args.push(`--model=${model}`)
   if (model && effort) args.push(`--effort=${effort}`)
   if (focus) args.push('--focus')
@@ -133,7 +134,12 @@ export async function send(sessionId, text) {
     // Same idea: this ID replays the first send and can't send twice.
     const requestId = error.data?.orchestrationRequestId
     if (!requestId || error.data.effectsApplied === false) throw error
-    return (await call([...args, `--retry-request=${requestId}`], 60_000)).receipt.requestId
+    try {
+      return (await call([...args, `--retry-request=${requestId}`], 60_000)).receipt.requestId
+    } catch (failed) {
+      // It only says that the replay did nothing. The first send can have arrived all the same.
+      throw new OrcaError(failed.code, failed.message, { ...failed.data, effectsApplied: undefined })
+    }
   }
 }
 
@@ -156,14 +162,18 @@ export const agents = async () => (await call(['agent', 'list'])).agents
 /** Shows the panel in the right sidebar. */
 export const openPanel = () => call(['plugin', 'open', pluginKey, '--panel=collab'])
 
-/** The models an agent offers. `isDefault` is the one that a new chat in this workspace gets when nobody chooses. */
+/**
+ * The models an agent offers. `isDefault` is the one that a new chat in this workspace gets when nobody chooses.
+ * `ultracode` says if it can be turned on without changing the effort.
+ */
 export async function models(agent, workspace) {
   const { models, listingNamesConfiguredModel } = await call(['agent', 'models', `--agent=${agent}`, `--worktree=${workspace}`], 25_000)
-  return models.map(({ id, label, isDefault, efforts }) => ({
+  return models.map(({ id, label, isDefault, efforts, chatEfforts = [], ultracodeAtAnyLevel }) => ({
     id,
     label,
     isDefault: Boolean(isDefault && listingNamesConfiguredModel),
-    efforts: efforts.map(({ value, label }) => ({ value, label }))
+    efforts: efforts.map(({ value, label }) => ({ value, label })),
+    ultracode: Boolean(ultracodeAtAnyLevel && chatEfforts.some(({ value }) => value === 'ultracode'))
   }))
 }
 

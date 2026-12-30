@@ -7,9 +7,9 @@ export type Workspace = { id: string; name: string; branch: string | null; isOnT
 
 /** Who can have a model of their own. One reviewer alone is A. */
 export type Seat = 'lead' | 'A' | 'B' | 'refiner'
-export type Model = { id: string; label: string; isDefault: boolean; efforts: { value: string; label: string }[] }
-/** Empty means that it's up to Orca. */
-export type ModelChoice = { model: string; effort: string }
+export type Model = { id: string; label: string; isDefault: boolean; efforts: { value: string; label: string }[]; ultracode: boolean }
+/** Empty means that it's up to Orca. Ultracode is only there when it's on, also while the model doesn't have it. */
+export type ModelChoice = { model: string; effort: string; ultracode?: boolean }
 export type ChosenModels = Partial<Record<Seat, Partial<Record<Agent, ModelChoice>>>>
 
 /** The chat that refines a task, the tag around its answer, and what to call the model that the prompt is for. */
@@ -36,6 +36,8 @@ export type View = {
   isOver: boolean
   /** By every reviewer, and nothing has changed since. */
   isApproved: boolean
+  /** It counts as over, but nobody knows if the lead got its task. */
+  mayStillWork: boolean
   /** Who needs the person, and then how the run ended. */
   notices: { tone: Tone; title: string; text: string }[]
   /** Orca's IDs of all its chats. Any of them can need the person, also after the end. */
@@ -60,8 +62,8 @@ declare module 'orca' {
       input: { workspaceId?: string }
       output: { workspace: Workspace | null; run: View | null; hasCommand: boolean; chosen: ChosenModels }
     }
-    /** Answers as soon as the run exists. The chats open after that. */
-    'collab.start': { input: Choices & { workspaceId: string; task: string }; output: View }
+    /** Answers as soon as the run exists. The chats open after that. `ultracode` has those that show it as on. */
+    'collab.start': { input: Choices & { workspaceId: string; task: string; ultracode: Seat[] }; output: View }
     /** What the reviewers wrote in a round that's over. */
     'collab.reviews': { input: { runId: string; number: number }; output: Review[] }
     /** Opens a chat that rewrites the task for the lead. Answers when the chat is open. */

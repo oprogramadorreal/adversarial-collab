@@ -125,6 +125,14 @@ export async function updateRun(id, change) {
   }
 }
 
+/** Only a lead that has its task runs a command, whatever Orca said about sending it. */
+export function leadHasTask(run) {
+  if (run.lead.step !== 'sending') return
+  delete run.lead.step
+  delete run.problem
+  run.status = 'running'
+}
+
 const save = (run) => replaceFile(join(runFolder(run.id), 'run.json'), JSON.stringify(run, null, 2))
 
 /** Writes to a new file and swaps it in, so nobody ever reads half a file. */

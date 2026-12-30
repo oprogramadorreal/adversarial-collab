@@ -13,12 +13,20 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
   const isStuck = run.status === 'starting' && now - run.createdAt > STILL_OPENING_MS
   const status = isStuck ? 'failed' : run.status
   const isOver = !['starting', 'running'].includes(status)
-  const stateOf = ({ sessionId }) => (sessionId ? (chats.find((chat) => chat.orcaSessionId === sessionId)?.state ?? 'closed') : 'unopened')
+  /** Nobody knows if the lead got its task: Orca's answer to that got lost, or whoever was starting it is gone. */
+  const mayStillWork = status === 'failed' && run.lead.step === 'sending'
+  const stateOf = ({ sessionId, step }) => {
+    if (!sessionId) return 'unopened'
+    const state = chats.find((chat) => chat.orcaSessionId === sessionId)?.state ?? 'closed'
+    // One that didn't get its task yet can't have stopped, but it can already need somebody.
+    const hasNoTask = step === 'opening' || (step === 'sending' && status === 'starting')
+    return hasNoTask && !['blocked', 'waiting'].includes(state) ? 'unopened' : state
+  }
   const lineFor = (member, role, whenWorking, whenDone) => {
     const state = stateOf(member)
     const [doing, tone] = {
       unopened: [status === 'starting' ? 'Opening' : "Didn't open", 'neutral'],
-      working: [isOver ? 'Finishing up' : whenWorking, 'accent'],
+      working: [isOver && !mayStillWork ? 'Finishing up' : whenWorking, 'accent'],
       blocked: ['Needs you in its tab', 'danger'],
       waiting: ['Needs you in its tab', 'danger'],
       done: isOver ? ['Finished', 'neutral'] : whenDone,
@@ -33,7 +41,7 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     )
   ]
   const isIdle = ({ state }) => isOver && ['done', 'closed'].includes(state)
-  const ending = endingOf(run, status, isStuck, tips)
+  const ending = mayStillWork ? UNCLEAR : endingOf(run, status, isStuck, tips)
 
   return {
     id: run.id,
@@ -41,7 +49,8 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     startedAt: run.createdAt,
     isOver,
     isApproved: ending?.tone === 'success',
-    notices: [...waitingForYou(agents, status), ending].filter(Boolean),
+    mayStillWork,
+    notices: [...waitingForYou(agents, status), ending, isOver && !mayStillWork ? null : maybeUltracode(run)].filter(Boolean),
     chats: [run.lead, ...run.reviewers].map(({ sessionId }) => sessionId).filter(Boolean),
     // After the end, only those that still do something or need something get a row of their own.
     agents: agents.filter((agent) => !isIdle(agent) && !(isOver && agent.state === 'unopened')).map(({ line }) => line),
@@ -89,8 +98,7 @@ function reviewerWork(run, reviewer) {
 
 /** What can't go on without the person. It comes before everything else, also when the run is over. */
 function waitingForYou(agents, status) {
-  // One reviewer alone is only called "Reviewer".
-  const thoseIn = (...states) => agents.filter(({ state }) => states.includes(state)).map(({ line: { role } }) => (role.includes(' ') ? role : `the ${role.toLowerCase()}`))
+  const thoseIn = (...states) => agents.filter(({ state }) => states.includes(state)).map(({ line: { role } }) => inText(role))
   const notices = []
   const asking = thoseIn('blocked', 'waiting')
   if (asking.length === 1) notices.push({ tone: 'danger', title: capital(`${asking[0]} needs you`), text: 'Answer in its chat tab.' })
@@ -107,8 +115,24 @@ function waitingForYou(agents, status) {
   return notices
 }
 
+const UNCLEAR = {
+  tone: 'warning',
+  title: 'The lead may be working already',
+  text: "Orca can't say if it got the task. Look at its tab before you start this again, so that two agents don't change the same files."
+}
+
+/** Claude Code before 2.1.284 has no way to turn it off for one chat. */
+function maybeUltracode({ lead, reviewers }) {
+  const unsure = [{ ...lead, name: 'Lead' }, ...reviewers].filter(({ notOff }) => notOff)
+  if (!unsure.length) return null
+  const text = `Only if your Claude Code settings turn it on for every chat. This Claude Code can't turn it off for one chat, so update it to be sure. ${unsure[0].notOff}`
+  return { tone: 'warning', title: `Ultracode may be on for ${inWords(unsure.map(({ name }) => inText(name)))}`, text }
+}
+
+/** One reviewer alone is only called "Reviewer". */
+const inText = (role) => (role.includes(' ') ? role : `the ${role.toLowerCase()}`)
 const capital = (text) => text[0].toUpperCase() + text.slice(1)
-const inWords = (names) => `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+const inWords = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0])
 
 function shortTarget(run, round) {
   const commits = commitsOf(run, round).map(({ repo, id }) => `${id.slice(0, 7)}${repo && ` in ${repo}`}`)
