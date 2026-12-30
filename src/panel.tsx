@@ -48,6 +48,14 @@ const isOpeningRefiner = atom(false)
 const isChoosingRefiner = atom(false)
 const problem = atom('')
 
+/** Not while a run is there instead, or before anybody knows which workspace it is. */
+const isFormShown = () => Boolean(read(workspace)?.isOnThisComputer) && (!read(run) || read(run)?.id === read(dismissed))
+
+/** To call after everything that can take the form away. Its fields are new when it comes back, and need their texts again. */
+function forgetHiddenFields() {
+  if (!isFormShown()) set(openFields, [])
+}
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 // ---- Keeping up with Orca and the runs -----------------------------------------------------------
@@ -85,6 +93,7 @@ async function lookUntilDone() {
       if (lookAgain || mine !== visit) continue
       set(workspace, seen.workspace)
       set(run, seen.run)
+      forgetHiddenFields()
       lookAgain = changedMeanwhile.some(isOurs)
       if (seen.run) fetchOpenRounds(seen.run)
       set(hasCommand, seen.hasCommand)
@@ -219,8 +228,8 @@ export function setup({ subscriptions }: PanelContext) {
         states.clear()
         set(workspace, context ? undefined : null)
         set(run, null)
+        forgetHiddenFields()
         set(prompts, null)
-        set(openFields, [])
         set(noModels, {})
         listedFor = ''
         promptsAsked++
@@ -320,6 +329,7 @@ async function start() {
     // The form on screen may belong to another workspace by now.
     if (isStillHere()) {
       set(run, started)
+      forgetHiddenFields()
       // What was written since then is for the next task.
       if (read(form).task === task) set(form, EMPTY_FORM)
       set(otherTask, null)
@@ -407,8 +417,12 @@ function toggleRound({ id }: View, { number }: Round, open: boolean) {
 function newTask({ id, retry }: View) {
   // The form is empty after a start. If it isn't, the person has already changed the task.
   if (retry && !read(form).task.trim()) set(form, retry)
-  set(openFields, [])
   set(dismissed, id)
+}
+
+function showRun() {
+  set(dismissed, '')
+  forgetHiddenFields()
 }
 
 // ---- What it looks like --------------------------------------------------------------------------
@@ -584,17 +598,18 @@ function Form({ last }: { last: View | null }) {
       {last && !last.isOver ? (
         <Callout tone="warning" title="Another task is still going here">
           <Text>Two at once would change the same files.</Text>
-          <Row><Button onPress={() => set(dismissed, '')}>Show it</Button></Row>
+          <Row><Button onPress={showRun}>Show it</Button></Row>
         </Callout>
       ) : null}
-      <Stack gap="xs">
+      <Stack key="task" gap="xs">
         {fields.map((field, index) => (
           <Textarea
             key={index}
             label={index ? `Part ${index + 1} of ${fields.length}` : 'What do you want done?'}
             placeholder={index ? undefined : 'Add a CSV export to the reports page. Keep the current filters.'}
             rows={rowsFor(field)}
-            // One that grew too long keeps what's in it as long as Orca gets no other text for it.
+            // One that grew too long keeps what's in it as long as Orca gets no other text for it. That takes the
+            // same field, so everything around it has a key: a message above it must not make it a new one.
             value={field.length > LONGEST_TEXT ? undefined : field}
             onChange={(text) => write(index, text)}
             onSubmit={start}
@@ -658,7 +673,7 @@ function Form({ last }: { last: View | null }) {
           </Text>
         </Stack>
       </Collapsible>
-      {last?.isOver ? <Button onPress={() => set(dismissed, '')}>Back to the last task</Button> : null}
+      {last?.isOver ? <Button onPress={showRun}>Back to the last task</Button> : null}
     </Stack>
   )
 }
@@ -753,7 +768,7 @@ export default function Panel() {
           <Row><Button onPress={checkAgain}>{here ? 'OK' : 'Check again'}</Button></Row>
         </Callout>
       ) : null}
-      {here ? view && view.id !== read(dismissed) ? <Progress of={view} /> : <Form last={view} /> : read(problem) ? null : <Skeleton lines={6} />}
+      {isFormShown() ? <Form key="form" last={view} /> : here && view ? <Progress of={view} /> : read(problem) ? null : <Skeleton lines={6} />}
     </Stack>
   )
 }

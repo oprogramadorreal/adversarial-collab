@@ -809,6 +809,60 @@ test('a field that grew too long comes back whole after undoing', async () => {
   isClean()
 })
 
+/**
+ * How Orca tells one field from another: the keys of everything it's in, or its position where there's no key.
+ * In another place, it's a new and empty field.
+ */
+function placeOf(label: string, node: any = panel.tree(), place = ''): string | undefined {
+  if (node.props?.label === label) return place
+  for (const [index, child] of (node.children ?? []).entries()) {
+    const found = typeof child === 'string' ? undefined : placeOf(label, child, `${place}/${child.key ?? `#${index}`}`)
+    if (found) return found
+  }
+}
+
+test('a field that grew too long stays the same one, whatever shows up above it', async () => {
+  const almost = LONG.slice(0, 15_995)
+  const world: { run: View | null; refuse: string; persisted: object } = { run: running, refuse: 'Codex is busy.', persisted: { workspace: { form: { task: almost, reviewers: '1', goal: 'pr' }, dismissed: running.id } } }
+  await open(world)
+  await panel.type(TEXT, '0123456789')
+  const place = placeOf(TEXT.label)
+  assert.ok(place && sees('Two at once would change the same files.'))
+  const isSame = () => assert.deepEqual([placeOf(TEXT.label), panel.find(TEXT)?.props.value, panel.find(part(2, 2))], [place, undefined, null])
+  await press('Refine prompt')
+  assert.ok(sees('Codex is busy.'))
+  isSame()
+  await press('OK')
+  isSame()
+  world.run = { ...over, id: running.id }
+  await lookAgain()
+  assert.ok(!sees('Two at once would change the same files.'))
+  isSame()
+})
+
+test('a field that grew too long is cut when the form was away', async () => {
+  const almost = LONG.slice(0, 15_995)
+  const grown = `${almost}0123456789`
+  const world: Parameters<typeof open>[0] & object = { run: over, persisted: { workspace: { form: { task: almost, reviewers: '1', goal: 'pr' }, dismissed: over.id } } }
+  await open(world)
+  const isWhole = () => assert.equal([TEXT, part(2, 2)].map((field) => panel.valueOf(field)).join(''), grown)
+  await panel.type(TEXT, '0123456789')
+  await press('Back to the last task')
+  await press('New task')
+  isWhole()
+  // Another task starts from a chat, and takes the place of the form.
+  await panel.unmount()
+  await open(world)
+  await panel.type(TEXT, '0123456789')
+  world.run = { ...running, id: 'from-a-chat' }
+  await lookAgain()
+  assert.equal(panel.find(TEXT), null)
+  world.run = null
+  await lookAgain()
+  isWhole()
+  isClean()
+})
+
 test('a text that Orca would refuse to send says so, and stays', async () => {
   await open({ persisted: { workspace: { form: { task: '日'.repeat(20_001), reviewers: '1', goal: 'pr' } } } })
   for (const button of ['Start', 'Refine prompt']) {
