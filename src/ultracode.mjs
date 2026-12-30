@@ -8,7 +8,14 @@ const COMMAND = '/effort ultracode'
 
 const isCommand = ({ role, text }) => role === 'user' && Boolean(text?.trim().startsWith(COMMAND))
 
-/** Sends the command once, and only comes back when the chat is done with it. It takes a second or two. */
+/** This often, half a second apart, an answer can be missing after the turn is over. */
+const LATE_ANSWERS = 10
+
+/**
+ * Sends the command once, and only comes back when the chat is done with it. It takes a second or two. On has to
+ * be certain. Off can't be in a Claude Code before 2.1.284, which doesn't know that command. The agent can work
+ * anyway, so then this returns what it said instead, for the person to know.
+ */
 export async function switchUltracode(sessionId, isOn, who, orca, seconds = 60) {
   const until = Date.now() + seconds * 1000
   const fail = (why) => {
@@ -27,17 +34,18 @@ export async function switchUltracode(sessionId, isOn, who, orca, seconds = 60) 
   }
   // A chat that can be read exists, and takes messages also while it's still opening.
   await ask(() => orca.read(sessionId))
+  let missing = 0
   const requestId = await orca.send(sessionId, isOn ? COMMAND : `${COMMAND} off`)
   do {
     const secondsLeft = Math.max(1, Math.ceil((until - Date.now()) / 1000))
     const { status, outcome } = await ask(() => orca.wait(requestId, Math.min(30, secondsLeft)))
     if (['fenced', 'refused', 'removed'].includes(status) || (status === 'done' && outcome !== 'success')) fail("Its chat didn't take the command.")
     if (status === 'done') {
-      // Claude Code before 2.1.284 doesn't know "off" and says so. Orca doesn't offer Ultracode there either.
-      if (!isOn) return
       const said = answerIn((await ask(() => orca.read(sessionId))).entries)
-      if (said && /^ultracode (is )?on\b/i.test(said)) return
-      if (said) fail(`Claude Code says: ${said}`)
+      if (said && (isOn ? /^ultracode (is )?on\b/i : /^ultracode (is )?off\b/i).test(said)) return
+      if (said && isOn) fail(`Claude Code says: ${said}`)
+      if (said) return `It said: ${said}`
+      if (!isOn && ++missing > LATE_ANSWERS) return "It didn't answer."
     }
     // The answer can take a moment longer to show up than the end of the turn.
     await sleep(Math.max(0, Math.min(500, until - Date.now())))

@@ -34,6 +34,7 @@ const working: View = {
   startedAt: ago(48),
   isOver: false,
   isApproved: false,
+  mayStillWork: false,
   notices: [],
   chats: ['lead', 'a', 'b'],
   agents: [
@@ -169,6 +170,17 @@ export default defineCheck({
     rounds: [3, 2, 1].map((number) => ({ ...blocked, number, title: `Round ${number}: blocked`, isOpen: number === 3 }))
   }),
   "a review that can't be read": seeing({ ...finished, rounds: [{ ...approved, isOpen: true }] }, { 'collab.reviews': () => { throw new Error('There\'s no run called "csv-1a2b".') } }),
+  'the lead may be working': seeing({
+    ...working,
+    isOver: true,
+    mayStillWork: true,
+    notices: [
+      { tone: 'warning', title: 'The lead may be working already', text: "Orca can't say if it got the task. Look at its tab before you start this again, so that two agents don't change the same files." },
+      { tone: 'warning', title: 'Ultracode may be on for the lead', text: "Only if your Claude Code settings turn it on for every chat. This Claude Code can't turn it off for one chat, so update it to be sure. It said: Invalid argument: ultracode off" }
+    ],
+    pullRequests: [],
+    retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
+  }),
   'could not start': seeing({
     ...finished,
     isApproved: false,

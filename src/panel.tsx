@@ -636,8 +636,8 @@ function Form({ last }: { last: View | null }) {
   const place = !branch ? "each repository's current branch" : branch.length > 25 ? 'this branch' : branch
   return (
     <Stack gap="md">
-      {last && !last.isOver ? (
-        <Callout tone="warning" title="Another task is still going here">
+      {last && (!last.isOver || last.mayStillWork) ? (
+        <Callout tone="warning" title={last.mayStillWork ? 'Another task may still be going here' : 'Another task is still going here'}>
           <Text>Two at once would change the same files.</Text>
           <Row><Button onPress={showRun}>Show it</Button></Row>
         </Callout>
@@ -714,7 +714,7 @@ function Form({ last }: { last: View | null }) {
           </Text>
         </Stack>
       </Collapsible>
-      {last?.isOver ? <Button onPress={showRun}>Back to the last task</Button> : null}
+      {last?.isOver && !last.mayStillWork ? <Button onPress={showRun}>Back to the last task</Button> : null}
     </Stack>
   )
 }
@@ -763,7 +763,7 @@ function RoundReviews({ of: view, round }: { of: View; round: Round }) {
 
 /** First how things are and what to do, then the details. The reviews are only there after the end, and then they say more than the agents. */
 function Progress({ of: view }: { of: View }) {
-  const { title, startedAt, isApproved, notices, rounds, pullRequests, plan, retry } = view
+  const { title, startedAt, isApproved, notices, rounds, pullRequests, plan, retry, mayStillWork } = view
   return (
     <Stack gap="md">
       <Stack gap="xs">
@@ -786,7 +786,7 @@ function Progress({ of: view }: { of: View }) {
         </Stack>
       ) : null}
       <Agents of={view} />
-      {retry
+      {retry && !mayStillWork
         ? <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
         : <Button onPress={() => newTask(view)}>New task</Button>}
     </Stack>

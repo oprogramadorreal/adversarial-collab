@@ -8,7 +8,7 @@ const TEXT = { label: 'What do you want done?' }
 const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThisComputer: true }
 const running: View = {
-  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, notices: [],
+  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, mayStillWork: false, notices: [],
   chats: ['lead-id', 'reviewer-id'],
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', doing: 'Working', tone: 'accent' },
@@ -213,6 +213,18 @@ test('a finished task is one press away', async () => {
   assert.ok(panel.find(TEXT) && !sees('Two at once would change the same files.'))
   await panel.press({ role: 'button', text: 'Back to the last task' })
   assert.ok(sees('By the reviewer.'))
+})
+
+test('a lead that may be working is not started twice by accident', async () => {
+  const run: View = { ...running, isOver: true, mayStillWork: true, retry: { task: 'Add a CSV export', reviewers: '2', goal: 'plan' } }
+  await open({ run })
+  assert.ok(sees('Working') && !sees('Try again'))
+  await panel.press({ role: 'button', text: 'New task' })
+  assert.equal(panel.valueOf(TEXT), 'Add a CSV export', 'the text is not lost')
+  assert.ok(sees('Two at once would change the same files.'))
+  await panel.press({ role: 'button', text: 'Show it' })
+  assert.ok(sees('Working'))
+  isClean()
 })
 
 test('Try again puts the same request back in the form', async () => {

@@ -6,7 +6,7 @@ import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS }
 import { changedRepos, commitToReview, remotesOf, reposIn } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { branchesOf, commitsOf, keepText, loadRun, pullRequestsOf, shortId, updateRun } from './store.mjs'
+import { branchesOf, commitsOf, keepText, leadHasTask, loadRun, pullRequestsOf, shortId, updateRun } from './store.mjs'
 import { readText, shortList } from './text.mjs'
 
 /**
@@ -22,6 +22,7 @@ export async function review(id, { plan, repos, note = '', extraRounds = 0, wait
     deliver(run, round.verdicts, (item) => (item.reminded ? reminderText(round, item) : requestText(run, round, item, target, leftOut)), save, orca)
 
   let round = await updateRun(id, async (run, save) => {
+    leadHasTask(run)
     // One that isn't in this review keeps the link it had.
     run.pullRequests = { ...pullRequestsOf(run), ...target.pullRequests }
     let current = run.rounds.at(-1)

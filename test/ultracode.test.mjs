@@ -3,9 +3,10 @@ import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, test } from 'node:test'
-import { fakeOrca, MODELS, newFolder } from './helpers.mjs'
+import { approve, fakeOrca, MODELS, newFolder, write } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { chooseModel, chosenModels } from '../src/models.mjs'
+import { review } from '../src/review.mjs'
 import { startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
 import { switchUltracode } from '../src/ultracode.mjs'
@@ -26,7 +27,7 @@ test('it is on before the agent gets its task, with the effort that was chosen',
   assert.deepEqual(orca.launched.map(({ agent, model, effort }) => [agent, model, effort]), [['codex', undefined, undefined], ['claude', 'opus', 'high']])
   assert.deepEqual(orca.chats.get('claude-2').entries.map(({ text }) => text.includes('Fix it') || text), [COMMAND, 'Ultracode on (this session only): dynamic workflows on every task. Effort stays high.', true, 'claude-2: my own take.'])
   assert.equal(orca.commands.length, 1, 'Codex has no such thing')
-  assert.deepEqual([run.status, run.lead.sessionId, run.lead.setup, run.lead.isOpening], ['running', 'claude-2', 'Opus 5.6, High, Ultracode', undefined])
+  assert.deepEqual([run.status, run.lead.sessionId, run.lead.setup, run.lead.step], ['running', 'claude-2', 'Opus 5.6, High, Ultracode', undefined])
 })
 
 test('it needs no model of its own', async () => {
@@ -42,9 +43,7 @@ test('one reviewer can have it without the other', async () => {
 test("off is off, also when Claude Code's own settings turn it on", async () => {
   const { run, orca } = await start()
   assert.deepEqual([switched(orca), run.lead.setup, run.status], [[[], ['claude-2']], undefined, 'running'])
-  // Claude Code before 2.1.284 has no "off", and nothing of this plugin turns it on there.
-  const old = saying('Invalid argument: ultracode off')
-  assert.equal((await start({}, old)).run.status, 'running')
+  assert.deepEqual(viewOf(run).notices.filter(({ title }) => /Ultracode/.test(title)), [])
   const refusing = saying({ status: 'refused' })
   await assert.rejects(start({}, refusing), /couldn't be turned off for the lead/)
   assert.equal(refusing.launched[1].prompt, '')
@@ -58,6 +57,68 @@ test("a reviewer's own take is about the task, never about Ultracode", async () 
   const chat = silent.orca.chats.get('claude-1')
   chat.entries = chat.entries.filter(({ text }) => !text.includes('my own take'))
   assert.equal(await ask(silent.run.id, 'Here is my approach', { orca: silent.orca }), '── Reviewer (Claude Code), answering you ──\nFine.')
+})
+
+test('when it may not be off, the task goes on and the person hears about it', async () => {
+  // Claude Code before 2.1.284 has no "off".
+  const said = 'Invalid argument: ultracode off'
+  const { run, notes } = await start({ lead: 'codex', reviewers: 2 }, saying(said))
+  assert.equal(run.status, 'running')
+  assert.deepEqual(notes.map((note) => note.slice(0, 41)), ['Ultracode may be on for Reviewer A, if th', 'Ultracode may be on for Reviewer B, if th'])
+  const warning = (run) => viewOf(run).notices.filter(({ title }) => /Ultracode/.test(title)).map(({ title, text }) => [title, text.includes(`It said: ${said}`)])
+  assert.deepEqual(warning(run), [['Ultracode may be on for Reviewer A and Reviewer B', true]])
+  assert.deepEqual(warning({ ...run, status: 'needs-human' }), [], 'afterwards it no longer matters')
+  assert.deepEqual(warning((await start({}, saying(said))).run), [['Ultracode may be on for the lead', true]])
+  for (const reply of ['Ultracode on', { outcome: 'success' }]) {
+    const { run: other } = await start({}, saying(reply))
+    assert.ok(other.lead.notOff, 'only a clear answer counts as off')
+  }
+})
+
+/** Orca took the task, or not, and its answer got lost. */
+const losing = (arrives, data) => {
+  const orca = fakeOrca()
+  const { send } = orca
+  orca.send = async (id, text) => {
+    if (text.startsWith(COMMAND) || orca.chats.get(id).prompt) return send(id, text)
+    if (arrives) await send(id, text)
+    throw Object.assign(new Error("Orca didn't answer in time."), { code: 'timeout', data })
+  }
+  return orca
+}
+
+test('a task that arrived counts, also when the answer to sending it got lost', async () => {
+  const { run } = await start({}, losing(true))
+  assert.deepEqual([run.status, run.lead.step, run.problem], ['running', undefined, undefined])
+})
+
+test('when nobody knows if the lead got its task, it stays in sight and is not started again', async () => {
+  const orca = losing(false)
+  await assert.rejects(start({}, orca), /didn't answer in time/)
+  const see = (run) => viewOf(run, { chats: [{ orcaSessionId: 'claude-2', state: 'working' }, { orcaSessionId: 'codex-1', state: 'done' }] })
+  const run = listRuns()[0]
+  const { agents, notices, mayStillWork, retry } = see(run)
+  assert.deepEqual([agents.map(({ role, doing }) => [role, doing]), notices.map(({ title }) => title), mayStillWork], [[['Lead', 'Working']], ['The lead may be working already'], true])
+  assert.equal(retry.task, 'Fix it', 'the text is still there')
+  // Whoever was starting it is gone, right at that moment.
+  assert.equal(viewOf({ ...run, status: 'starting', createdAt: 0 }).mayStillWork, true)
+
+  // Its first command says that it has the task.
+  await ask(run.id, 'Here is my approach', { orca })
+  const after = loadRun(run.id)
+  assert.deepEqual([after.status, after.problem, see(after).mayStillWork, see(after).notices], ['running', undefined, false, []])
+
+  await assert.rejects(start({}, orca), /didn't answer in time/)
+  const { id, workspace } = listRuns()[0]
+  orca.answer = approve
+  await review(id, { plan: write(workspace, 'plan.md', '1. Fix it.'), orca })
+  assert.deepEqual([loadRun(id).status, loadRun(id).lead.step, loadRun(id).problem], ['approved', undefined, undefined])
+})
+
+test('a task that certainly did not arrive can be started again', async () => {
+  await assert.rejects(start({}, losing(false, { effectsApplied: false })), /didn't answer in time/)
+  const { agents, notices, mayStillWork } = viewOf(listRuns()[0], { chats: [{ orcaSessionId: 'claude-2', state: 'done' }] })
+  assert.deepEqual([agents, notices.map(({ title }) => title), mayStillWork], [[], ["It couldn't start"], false])
 })
 
 test('without a clear yes, the lead never gets its task', async () => {
@@ -161,7 +222,7 @@ test('until it has its task, an agent is still opening', async () => {
   assert.equal(seen[0][1][1], 'Opening')
 
   const run = { ...listRuns()[0], status: 'starting' }
-  run.lead.isOpening = true
+  run.lead.step = 'opening'
   const { agents, notices } = viewOf(run, { chats: [{ orcaSessionId: run.lead.sessionId, state: 'blocked' }] })
   assert.deepEqual([agents[0].doing, notices[0].title], ['Needs you in its tab', 'The lead needs you'])
 })

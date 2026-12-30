@@ -36,6 +36,8 @@ export type View = {
   isOver: boolean
   /** By every reviewer, and nothing has changed since. */
   isApproved: boolean
+  /** It counts as over, but nobody knows if the lead got its task. */
+  mayStillWork: boolean
   /** Who needs the person, and then how the run ended. */
   notices: { tone: Tone; title: string; text: string }[]
   /** Orca's IDs of all its chats. Any of them can need the person, also after the end. */

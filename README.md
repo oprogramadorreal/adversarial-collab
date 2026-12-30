@@ -56,7 +56,7 @@ The new text then takes the place of yours, so read it before you start. If it's
 
 ### Ultracode
 
-With Ultracode, Claude Code can split its work between many agents of its own. Each Claude Code agent has a switch for it, so you can turn it on for the lead or for a single reviewer. It works with every effort and doesn't change the one you chose. When the switch is off, that agent works without it, also if your Claude Code settings turn it on for every chat.
+With Ultracode, Claude Code can split its work between many agents of its own. Each Claude Code agent has a switch for it, so you can turn it on for the lead or for a single reviewer. It works with every effort and doesn't change the one you chose. When the switch is off, that agent works without it, also if your Claude Code settings turn it on for every chat. (That needs Claude Code 2.1.284 or newer. With an older one, the panel tells you that it may be on.)
 
 Some models don't have it. Then the switch is off and says why, and it comes back on when you choose a model that has it. Claude Code also needs its dynamic workflows, which you can turn on with `/config` in a chat. If Ultracode can't be turned on when a task starts, the task stops there and tells you. The switch is only for how an agent starts: in its chat you can still change it.
 
