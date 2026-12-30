@@ -754,6 +754,72 @@ test('a refined prompt never replaces what was written in the meantime', async (
   assert.ok(!panel.find({ role: 'button', text: 'Use refined' }), 'that was about another task')
 })
 
+const LONG = Array.from({ length: 700 }, (_, number) => `${number}. Keep the filter that is already there.`).join('\n')
+const part = (number: number, of: number) => ({ label: `Part ${number} of ${of}` })
+const taskOf = () => (panel.persisted.workspace.form as { task: string }).task
+
+test('a refined prompt that is too long for one field is in several, and starts as one', async () => {
+  await open({ refined: { state: 'done', text: LONG } })
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  assert.ok(sees("This is long, so it's in 3 fields. The agents get it as one text."))
+  const shown = () => [TEXT, part(2, 3), part(3, 3)].map((field) => panel.valueOf(field)).join('')
+  assert.equal(shown(), LONG)
+  await panel.type(part(2, 3), ' Mine.')
+  await panel.type(part(3, 3), ' Also mine.')
+  const changed = shown()
+  assert.equal(taskOf(), changed)
+  assert.ok(changed.includes(' Mine.') && changed.endsWith(' Also mine.') && changed.length === LONG.length + ' Mine. Also mine.'.length)
+  await press('Undo')
+  assert.deepEqual([panel.valueOf(TEXT), panel.find(part(2, 3))], ['Fix it', null])
+  await press('Use refined')
+  assert.equal(shown(), changed)
+  await panel.submit(part(3, 3))
+  assert.equal(asked('collab.start')[0].input.task, changed)
+  await press('New task')
+  assert.deepEqual([panel.valueOf(TEXT), panel.find(part(2, 3))], ['', null])
+  isClean()
+})
+
+test('a field that grows too long keeps everything, and is cut when the form is drawn again', async () => {
+  // Orca can still send the text of the whole field after the first letter too many.
+  const almost = LONG.slice(0, 15_995)
+  await open({ persisted: { workspace: { form: { task: almost, reviewers: '1', goal: 'pr' } } } })
+  await panel.type(TEXT, '0123456789')
+  assert.equal(taskOf(), `${almost}0123456789`)
+  assert.equal(panel.find(part(2, 2)), null, 'nothing moves while somebody writes')
+  await goTo(elsewhere)
+  await goTo(here)
+  assert.equal([TEXT, part(2, 2)].map((field) => panel.valueOf(field)).join(''), `${almost}0123456789`)
+  await panel.type(TEXT, '', { replace: true })
+  assert.equal(taskOf(), panel.valueOf(part(2, 2)), 'the other field stays where it is')
+  isClean()
+})
+
+test('a field that grew too long comes back whole after undoing', async () => {
+  const almost = LONG.slice(0, 15_995)
+  await open({ refined: { state: 'done', text: almost } })
+  await panel.type(TEXT, 'Fix it')
+  await press('Refine prompt')
+  await panel.type(TEXT, '0123456789')
+  await press('Undo')
+  assert.equal(panel.valueOf(TEXT), 'Fix it')
+  await press('Use refined')
+  assert.equal([TEXT, part(2, 2)].map((field) => panel.valueOf(field)).join(''), `${almost}0123456789`)
+  isClean()
+})
+
+test('a text that Orca would refuse to send says so, and stays', async () => {
+  await open({ persisted: { workspace: { form: { task: '日'.repeat(20_001), reviewers: '1', goal: 'pr' } } } })
+  for (const button of ['Start', 'Refine prompt']) {
+    await press(button)
+    assert.ok(sees(/^This is too long to send/))
+    await press('OK')
+  }
+  assert.deepEqual([asked('collab.start').length, asked('collab.refine').length, taskOf().length], [0, 0, 20_001])
+  isClean()
+})
+
 test('an answer that comes before the chat is known is not missed', async () => {
   await open({ refined: done })
   await panel.type(TEXT, 'Fix it')

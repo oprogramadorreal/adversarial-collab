@@ -1,13 +1,14 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
 import * as realOrca from './orca.mjs'
 import { AGENTS } from './orca.mjs'
+import { LONGEST_TEXT } from './fields.mjs'
 import { lookAt, lookInside, pushCommand, remoteFor, remotesOf } from './git.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
 import { fill, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
-import { fitsInACommand, LONGEST_TEXT, shortList } from './text.mjs'
+import { fitsInACommand, shortList } from './text.mjs'
 
 export const MAX_ROUNDS = 3
 

@@ -52,7 +52,7 @@ The first time in a project, the agents may ask if they can run `collab.mjs`. Th
 
 Press **Refine prompt** below your text. An agent looks at your project and at the official prompting guide for the model that leads, and rewrites your text for it. It's told to keep everything you asked for and not to change any files. It works in a chat tab of its own, and no task starts yet.
 
-The new text then takes the place of yours, so read it before you start. **Undo** brings yours back. With the gear next to the button you choose which agent does this, with which model and effort.
+The new text then takes the place of yours, so read it before you start. If it's long, it's in several fields, and the agents get them as one text. **Undo** brings yours back. With the gear next to the button you choose which agent does this, with which model and effort.
 
 ### Start from a chat
 

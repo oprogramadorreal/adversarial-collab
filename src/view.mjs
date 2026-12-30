@@ -3,7 +3,7 @@ import { isDone } from './delivery.mjs'
 import { AGENTS } from './orca.mjs'
 import { withoutVerdict } from './review.mjs'
 import { branchesOf, commitsOf, pullRequestsOf } from './store.mjs'
-import { LONGEST_TEXT } from './text.mjs'
+import { LONGEST_TEXT } from './fields.mjs'
 
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
 const STILL_OPENING_MS = 5 * 60_000

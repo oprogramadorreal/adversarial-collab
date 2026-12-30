@@ -59,7 +59,7 @@ test('nothing opens for a task that cannot be refined', async () => {
   const orca = newOrca()
   await assert.rejects(ask(orca, { task: ' ' }), /Write what you want done first/)
   await assert.rejects(ask(orca, { agent: 'gemini' }), /no such agent/)
-  await assert.rejects(ask(orca, { task: 'x'.repeat(16_001) }), /too long to refine/)
+  await assert.rejects(ask(orca, { task: 'x'.repeat(28_000) }), /too long to refine/)
   // Windows counts each of these twice.
   await assert.rejects(ask(orca, { task: '"'.repeat(15_000) }), /too long to refine/)
   chooseModel('refiner', 'codex', { model: 'gone', effort: '' })
@@ -127,7 +127,23 @@ test('it says when the refiner works, needs the user, or is gone', async () => {
   assert.equal(await stateOf(answer, { isClosed: true }), 'done', 'a chat with a closed tab can still be read')
   assert.deepEqual(await after(() => ['Let me look.'], { isClosed: true }), { state: 'failed', text: "The refiner's tab was closed before it finished." })
   assert.equal(await stateOf(answer, { isClosed: true, isGone: true }), 'failed')
-  assert.match((await after((mark) => [inTags(mark, 'x'.repeat(16_001))])).text, /too long for this form\. It's in the refiner's tab/)
+})
+
+test('a long prompt comes back whole, and can be refined again', async () => {
+  const long = 'Keep the filters.\n\n'.repeat(1_000).trim()
+  assert.deepEqual(await after((mark) => [inTags(mark, long)]), { state: 'done', text: long })
+  const orca = newOrca()
+  await ask(orca, { task: long })
+  assert.ok(orca.launched[0].prompt.includes(long))
+})
+
+test('only a prompt that could not start a task is too long', async () => {
+  const stateOf = async (text) => (await after((mark) => [inTags(mark, text)])).state
+  assert.equal(await stateOf('x'.repeat(60_000)), 'done')
+  // Orca counts bytes, and these have three each.
+  assert.equal(await stateOf('日'.repeat(20_000)), 'done')
+  assert.equal(await stateOf('日'.repeat(20_001)), 'failed')
+  assert.match((await after((mark) => [inTags(mark, 'x'.repeat(60_001))])).text, /too long for this form\. It's in the refiner's tab/)
 })
 
 test('a refiner that never finished has only a draft', async () => {

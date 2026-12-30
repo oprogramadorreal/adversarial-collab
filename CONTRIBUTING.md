@@ -53,6 +53,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | --- | --- |
 | `orca-plugin.json` | Tells Orca about the panel, the shortcut and the access it needs |
 | `src/panel.tsx`, `src/worker.mjs` | The panel, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
+| `src/fields.mjs` | Cuts a long task into several text fields, because Orca can't show it in one |
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `collab.mjs` | The commands that the agents run: `start`, `ask`, `review`, `status` |
 | `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts, the original ones or a person's own |
