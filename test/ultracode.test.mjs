@@ -115,6 +115,27 @@ test('when nobody knows if the lead got its task, it stays in sight and is not s
   assert.deepEqual([loadRun(id).status, loadRun(id).lead.step, loadRun(id).problem], ['approved', undefined, undefined])
 })
 
+test('what the lead has done already stays, whatever Orca says about its task afterwards', async () => {
+  for (const isLost of [false, true]) {
+    const orca = fakeOrca()
+    orca.answer = approve
+    const { send, read } = orca
+    orca.send = async (id, text) => {
+      if (id !== 'claude-2' || text.startsWith(COMMAND)) return send(id, text)
+      const run = listRuns()[0]
+      await review(run.id, { plan: write(run.workspace, 'plan.md', '1. Do it.'), orca })
+      if (!isLost) return send(id, text)
+      orca.read = async (chat) => (chat === id ? { entries: [] } : read(chat))
+      throw Object.assign(new Error("Orca didn't answer in time."), { code: 'timeout' })
+    }
+    const starting = start({}, orca)
+    if (isLost) await assert.rejects(starting, /didn't answer in time/)
+    else await starting
+    const run = listRuns()[0]
+    assert.deepEqual([run.status, run.problem, viewOf(run).retry], ['approved', undefined, null])
+  }
+})
+
 test('a task that certainly did not arrive can be started again', async () => {
   await assert.rejects(start({}, losing(false, { effectsApplied: false })), /didn't answer in time/)
   const { agents, notices, mayStillWork } = viewOf(listRuns()[0], { chats: [{ orcaSessionId: 'claude-2', state: 'done' }] })
@@ -183,18 +204,26 @@ test('from a chat, what is saved counts where the model has it, and never blocks
   chooseModel('lead', 'codex', { model: '', effort: '', ultracode: true })
   const { run, orca, notes } = await start({ lead: 'codex', reviewers: 2, leadChat: 'my-chat' })
   assert.deepEqual(switched(orca), [['claude-1'], ['claude-2']])
-  assert.deepEqual(notes, ["Ultracode is saved as on for Reviewer B, but it's off in this task. It isn't available with Haiku 4.5 now."])
+  assert.deepEqual(notes, ["Ultracode is saved as on for Reviewer B, but it can't be turned on in this task. It isn't available with Haiku 4.5 now."])
   assert.deepEqual(run.reviewers.map(({ setup }) => setup), ['Ultracode', 'Haiku 4.5'])
   const unlisted = Object.assign(fakeOrca(), { models: async () => { throw new Error('Signed out.') } })
   const other = await start({ lead: 'codex', leadChat: 'my-chat' }, unlisted)
   assert.deepEqual([switched(unlisted), other.run.reviewers[0].leftOut], [[[], ['claude-1']], undefined])
-  assert.deepEqual(other.notes, ["Ultracode is saved as on for the reviewer, but it's off in this task. Orca can't list the models of Claude Code now: Signed out."])
+  assert.deepEqual(other.notes, ["Ultracode is saved as on for the reviewer, but it can't be turned on in this task. Orca can't list the models of Claude Code now: Signed out."])
 })
 
 test('a lead that is already open keeps what it has', async () => {
   chooseModel('lead', 'claude', { model: 'opus', effort: 'high', ultracode: true })
   const { run, orca } = await start({ leadChat: 'my-chat' })
   assert.deepEqual([orca.commands.length, run.lead.setup, run.status], [0, undefined, 'running'])
+})
+
+test('what the person hears about one agent fits together', async () => {
+  chooseModel('A', 'claude', { model: '', effort: '', ultracode: true })
+  const orca = Object.assign(saying('Invalid argument: ultracode off'), { models: async () => { throw new Error('Signed out.') } })
+  const { notes } = await start({ lead: 'codex', leadChat: 'my-chat' }, orca)
+  assert.equal(notes.length, 2)
+  assert.ok(notes[0].includes("can't be turned on in this task") && notes[1].includes('may be on') && !notes.join().includes("it's off"))
 })
 
 test('it is remembered without a model, and gone when it is off', () => {

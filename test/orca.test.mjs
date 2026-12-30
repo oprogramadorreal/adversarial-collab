@@ -102,6 +102,13 @@ test('a lost answer is looked up, never sent again', async () => {
   assert.ok(called()[3].includes('--retry-request=request-7'))
 })
 
+test('a failed look-up says nothing about the first send', async () => {
+  reply(failed('runtime_timeout', 'lost', { orchestrationRequestId: 'request-7' }), failed('retry_not_replayable', 'No receipt.', { effectsApplied: false }))
+  await assert.rejects(orca.send('chat-1', 'Hi'), (error) => error.code === 'retry_not_replayable' && error.data.effectsApplied === undefined)
+  reply(failed('agent_session_unsupported', 'Not here.', { orchestrationRequestId: 'request-8', effectsApplied: false }))
+  await assert.rejects(orca.send('chat-1', 'Hi'), (error) => error.data.effectsApplied === false)
+})
+
 test('a clear refusal is not retried', async () => {
   reply(failed('agent_session_unsupported', 'Not here.'))
   await assert.rejects(orca.send('chat-1', 'Hi'), { code: 'agent_session_unsupported', message: 'Not here.' })

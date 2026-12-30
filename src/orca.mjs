@@ -134,7 +134,12 @@ export async function send(sessionId, text) {
     // Same idea: this ID replays the first send and can't send twice.
     const requestId = error.data?.orchestrationRequestId
     if (!requestId || error.data.effectsApplied === false) throw error
-    return (await call([...args, `--retry-request=${requestId}`], 60_000)).receipt.requestId
+    try {
+      return (await call([...args, `--retry-request=${requestId}`], 60_000)).receipt.requestId
+    } catch (failed) {
+      // It only says that the replay did nothing. The first send can have arrived all the same.
+      throw new OrcaError(failed.code, failed.message, { ...failed.data, effectsApplied: undefined })
+    }
   }
 }
 

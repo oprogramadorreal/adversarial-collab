@@ -72,7 +72,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   onCreated(run)
 
   const seats = ['lead', ...reviewers.map(({ letter }) => letter)]
-  const notes = setups.flatMap(({ leftOut }, index) => (leftOut ? [`Ultracode is saved as on for ${nameOf[seats[index]]}, but it's off in this task. ${leftOut}`] : []))
+  const notes = setups.flatMap(({ leftOut }, index) => (leftOut ? [`Ultracode is saved as on for ${nameOf[seats[index]]}, but it can't be turned on in this task. ${leftOut}`] : []))
 
   /** `memberIn` finds the agent in a saved run. */
   const open = async ({ agent, model, effort, ultracode, letter = 'lead' }, { name, text }, focus, memberIn) => {
@@ -83,7 +83,8 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     const save = (step, more) =>
       updateRun(run.id, (saved) => {
         Object.assign(memberIn(saved), { sessionId, step, ...more })
-        if (letter === 'lead' && !step) saved.status = 'running'
+        // A quick lead can be further already: its first command, or even its review, can come before Orca's answer.
+        if (letter === 'lead' && !step && saved.status === 'starting') saved.status = 'running'
       })
     await save(hasSwitch ? 'opening' : undefined)
     // A plain tab name is only cosmetic.
@@ -129,7 +130,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   } catch (error) {
     await updateRun(run.id, (saved) => {
       // The lead has its task after all, and already runs commands.
-      if (saved.status === 'running') return
+      if (saved.status !== 'starting') return
       saved.status = 'failed'
       saved.problem = error.message
     })
