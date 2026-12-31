@@ -74,6 +74,39 @@ const seeing = (run: View | null, more = {}) => ({
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 
+const before: Before = { id: working.id, title: working.title, goal: 'pr', branch: 'csv-export' }
+const inQueue: View = {
+  ...working, id: 'xlsx-5e6f', title: 'Add an Excel export next to it', startedAt: ago(3), state: { text: 'Next', tone: 'accent' }, chats: [], agents: [], pullRequests: [], isFromQueue: true,
+  queued: {
+    before,
+    waiting: '"Add a CSV export to the reports page" is approved, but the lead is still working.',
+    choices: [
+      { label: 'It can start', value: 'When "Add a CSV export to the reports page" is finished' }, { label: 'It starts from', value: 'The branch of "Add a CSV export to the reports page"' },
+      { label: 'It finishes with', value: 'A pull request into that branch' }, { label: 'Lead', value: 'Claude Code, Opus 5.6, High, Ultracode' }, { label: 'Reviewer A', value: 'Antigravity' }, { label: 'Reviewer B', value: 'Codex, GPT-6-Luna' }
+    ]
+  }
+}
+const tasks: TaskLine[] = [
+  { id: 'login-3c4d', title: 'Fix the login page on small screens', text: 'Approved', tone: 'success', isQueued: false, note: null, chats: [] },
+  { id: working.id, title: working.title, text: 'Working', tone: 'accent', isQueued: false, note: null, chats: [] },
+  { id: inQueue.id, title: inQueue.title, text: 'Next', tone: 'accent', isQueued: true, note: inQueue.queued!.waiting, chats: [] },
+  { id: 'docs-7a8b', title: 'Describe both exports in the user guide', text: 'Queued', tone: 'neutral', isQueued: true, note: 'Waits for "Add an Excel export next to it", which waits too.', chats: [] }
+]
+/** The form for the queue, for a new task or for one that's there. */
+const queueing = (more = {}, id = 'new', seen = {}) => ({
+  ...seeing(null, { 'collab.look': looking({ run: id === 'new' ? working : inQueue, last: before, tasks, ...seen }) }),
+  persisted: {
+    workspace: {
+      queueing: id, ...(id === 'new' ? {} : { shown: id }),
+      queued: { [id]: { task: 'Add an Excel export next to it.', reviewers: '2', goal: 'pr', lead: 'claude', chosen: { reviewers: { A: 'antigravity', B: 'codex' } }, texts: {}, drafts: {}, otherTask: null, when: 'finished', from: 'default', merge: false, deleteBranch: false, ...more } }
+    }
+  }
+})
+const failedInQueue: View = {
+  ...finished, id: inQueue.id, title: inQueue.title, state: { text: "Didn't start", tone: 'danger' }, isApproved: false, isFromQueue: true, chats: [], finished: '', rounds: [], pullRequests: [],
+  notices: [{ tone: 'danger', title: "It couldn't start", text: "Orca can't open Codex." }], retry: { task: 'Add an Excel export', lead: 'claude', reviewers: ['antigravity', 'codex'], goal: 'pr' }
+}
+
 const refining = (more = {}) => ({
   ...seeing(null, { 'collab.refined': { state: 'working', text: '' }, ...more }),
   persisted: { workspace: { ...twoReviewers, refining: { sessionId: 'refiner', mark: 'tag', model: 'Opus 5.6', agent: 'codex', task: twoReviewers.form.task, state: 'working' } } }
@@ -203,6 +236,17 @@ export default defineCheck({
     pullRequests: [],
     retry: { task: 'Add a CSV export', lead: 'claude', reviewers: ['antigravity', 'codex'], goal: 'pr' }
   }),
+  'queue a task': queueing(),
+  'queue a task on top of the one before': queueing({ from: 'previous' }),
+  'queue a task after a merge': queueing({ when: 'merged', merge: true, deleteBranch: true }),
+  'queue commits after a plan': queueing({ goal: 'current-branch' }, 'new', { last: { ...before, goal: 'plan', branch: 'a-branch-with-a-name-that-is-too-long-for-a-line' } }),
+  'change a task in the queue': queueing({ from: 'previous', texts: { lead: prompts[0].text } }, inQueue.id),
+  'change a task that has started': queueing({}, inQueue.id, { run: { ...working, id: inQueue.id, isFromQueue: true } }),
+  'several tasks': seeing(working, { 'collab.look': looking({ run: working, tasks, last: before }) }),
+  'a task in the queue': seeing(null, { 'collab.look': looking({ run: inQueue, tasks, last: before }) }),
+  'a pull request on top of another one': seeing({ ...finished, builtOn: [{ text: 'Built on csv-export, the branch of "Add a CSV export to the reports page", so it depends on that pull request.', url: 'https://github.com/example/my-app/pull/12' }] }),
+  'a task from the queue could not start': seeing(failedInQueue),
+  'the lead of a task from the queue may be working': seeing({ ...failedInQueue, mayStillWork: true, notices: [{ tone: 'warning', title: 'The lead may be working already', text: "Orca can't say if it got the task. Look at its tab before you start this again, so that two agents don't change the same files." }] }),
   'another computer': {
     requests: { 'collab.look': looking({ workspace: { ...workspace, isOnThisComputer: false } }) },
     events: [{ event: 'workspace.changed' as const, payload: { context } }]

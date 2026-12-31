@@ -4,7 +4,7 @@ import { deactivate, workerWith } from '../src/worker.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { commit, fakeOrca, folderWith, newFolder, newProject, withAntigravity, withoutPrograms, work, write } from './helpers.mjs'
+import { commit, fakeOrca, folderWith, git, newFolder, newProject, withAntigravity, withoutPrograms, work, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -12,13 +12,8 @@ let worker: TestWorker
 afterEach(() => worker?.deactivate())
 
 /** A worker, and one workspace for each folder. The first one is in front. */
-async function open(paths: string[], { hostId = 'local', ids = paths.map((_, index) => `identity:${index}`) } = {}) {
-  const chats = fakeOrca()
-  const cli = Object.assign(chats, {
-    panelsOpened: 0,
-    openPanel: async () => void cli.panelsOpened++,
-    agents: async () => [...chats.chats.values()].map(({ id, state }) => ({ orcaSessionId: id, state }))
-  })
+async function open(paths: string[], { hostId = 'local', ids = paths.map((_, index) => `identity:${index}`), chats = fakeOrca() } = {}) {
+  const cli = Object.assign(chats, { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++ })
   const workspaces = paths.map((path, index) => ({ id: ids[index], kind: 'worktree', name: `app-${index}`, path, branch: 'main', hostId }))
   const host = mockHost({
     results: {
@@ -26,7 +21,7 @@ async function open(paths: string[], { hostId = 'local', ids = paths.map((_, ind
       'workspace.readContext': { workspaceId: ids[0], branch: 'main', displayName: 'app-0', terminals: [] }
     }
   })
-  worker = await mountWorker({ default: workerWith(cli), deactivate }, { host })
+  worker = await mountWorker({ default: workerWith(cli, { everyMs: 200, quietMs: 0 }), deactivate }, { host })
   return cli
 }
 const request = { task: 'Add a CSV export', lead: 'claude' as const, reviewers: ['codex' as const], goal: 'plan', ultracode: [] }
@@ -383,4 +378,130 @@ test('the shortcut opens the panel', async () => {
   const cli = await open([newFolder()])
   await worker.command('open')
   assert.equal(cli.panelsOpened, 1)
+})
+
+// ---- The queue -----------------------------------------------------------------------------------
+
+const queued = { task: 'The next thing', lead: 'claude' as const, reviewers: ['codex' as const], goal: 'plan', when: 'finished' as const, from: 'previous' as const, merge: false, deleteBranch: false, chosen: {}, texts: {}, ultracode: [], workspaceId: 'identity:0' }
+/** As its review leaves it. */
+const approve = (id: string) => updateRun(id, (run: any) => {
+  run.status = 'approved'
+  run.rounds.push({ number: 1, target: 'ab12', plan: '1. Do it.', result: 'approved', approvedAt: 0, verdicts: { A: { verdict: 'APPROVE' } } })
+})
+const isRunning = (id: string) => loadRun(id).status === 'running'
+
+test('a task in the queue starts on its own when the one before is over, in its own chats', async () => {
+  const cli = await open([newFolder()])
+  const first = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await until(() => isRunning(first.id))
+  const { last } = await worker.request('collab.look', {})
+  assert.deepEqual(last, { id: first.id, title: 'Add a CSV export', goal: 'plan', branch: null })
+  const { id } = await worker.request('collab.queue', { ...queued, after: first.id })
+  await until(() => loadRun(id).queue.waiting !== null)
+
+  const seen = await worker.request('collab.look', { runId: id })
+  assert.deepEqual(seen.tasks.map(({ title, text, isQueued }) => [title, text, isQueued]), [['Add a CSV export', 'Stopped', false], ['The next thing', 'Next', true]])
+  assert.match(seen.run?.queued?.waiting ?? '', /lead of "Add a CSV export" stopped before an approval/)
+  assert.equal(seen.run?.queued?.before?.id, first.id)
+  assert.equal(seen.last?.id, id, 'the next one would come after that')
+  assert.equal((await worker.request('collab.look', {})).run?.id, first.id, 'what waits is never the newest one')
+
+  await approve(first.id)
+  await until(() => isRunning(id))
+  assert.equal(cli.launched.length, 4)
+  assert.deepEqual(cli.launched.map(({ focus }) => focus), [false, true, false, false])
+  assert.deepEqual([...cli.chats.values()].map(({ state }) => state), ['done', 'done', 'done', 'done'], 'every tab is still there')
+  assert.equal((await worker.request('collab.look', {})).run?.id, id)
+  assert.equal((await worker.request('collab.look', { runId: first.id })).run?.title, 'Add a CSV export')
+})
+
+test('a worker that starts again goes on with the queue, and never starts anything twice', async () => {
+  const folder = newFolder()
+  const cli = await open([folder])
+  const first = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await until(() => isRunning(first.id))
+  const { id } = await worker.request('collab.queue', { ...queued, after: first.id })
+  await worker.deactivate()
+  await approve(first.id)
+  await sleep(300)
+  assert.equal(loadRun(id).status, 'queued', 'nobody is there to start it')
+
+  await open([folder], { chats: cli })
+  await until(() => isRunning(id))
+  await worker.deactivate()
+  await open([folder], { chats: cli })
+  await sleep(300)
+  assert.equal(cli.launched.length, 4)
+})
+
+test('it looks again on its own, because nobody hears about a merge or a check', async () => {
+  const cli = await open([newFolder()])
+  const first = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await until(() => isRunning(first.id))
+  const { id } = await worker.request('collab.queue', { ...queued, after: first.id })
+  await approve(first.id)
+  await until(() => isRunning(id))
+  const { id: third } = await worker.request('collab.queue', { ...queued, task: 'The third thing', after: id })
+  cli.chats.get(loadRun(id).lead.sessionId).state = 'working'
+  await approve(id)
+  await until(() => /still working/.test(loadRun(third).queue.waiting ?? ''))
+  // Only its chat changes now, and no file.
+  cli.chats.get(loadRun(id).lead.sessionId).state = 'done'
+  await until(() => isRunning(third))
+})
+
+test('a task in the queue can be seen, changed and taken out through the panel', async () => {
+  await open([newFolder()])
+  const first = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await until(() => isRunning(first.id))
+  const { id } = await worker.request('collab.queue', { ...queued, after: first.id })
+  await worker.request('collab.queue', { ...queued, runId: id, after: first.id, task: 'Something better', texts: { reviewer: 'Mine: {{task}} {{rules}}' } })
+  const form = await worker.request('collab.queued', { runId: id })
+  assert.deepEqual([form.task, form.texts.reviewer, form.texts.lead, form.from], ['Something better', 'Mine: {{task}} {{rules}}', null, 'previous'])
+  const [lead, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: ['codex'], goal: 'plan', workspaceId: 'identity:0', queue: { when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: first.id, chosen: {}, texts: form.texts } })
+  assert.deepEqual([lead.isOwn, reviewer.isOwn], [false, true])
+  assert.match(reviewer.results[0].text, /^Mine: .*This task waited in a queue behind another one, "Add a CSV export"/s)
+
+  assert.equal(await worker.request('collab.checkPrompt', { role: 'reviewer', text: `${reviewer.original}\r\n` }), null)
+  await assert.rejects(worker.request('collab.checkPrompt', { role: 'reviewer', text: 'Mine' }), /task/)
+  await worker.request('collab.cancel', { runId: id })
+  const { tasks, run } = await worker.request('collab.look', { runId: id })
+  assert.deepEqual([tasks.length, run?.id], [1, first.id])
+  await assert.rejects(worker.request('collab.queued', { runId: id }), /was cancelled already/)
+})
+
+test('a workspace that is not open in Orca keeps its queue for later', async () => {
+  const [folder, other] = [newFolder(), newFolder()]
+  const cli = await open([folder])
+  const first = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await until(() => isRunning(first.id))
+  const { id } = await worker.request('collab.queue', { ...queued, after: first.id })
+  await worker.deactivate()
+  await approve(first.id)
+  await open([other], { chats: cli })
+  await sleep(300)
+  assert.equal(loadRun(id).status, 'queued')
+  await worker.deactivate()
+  await open([other, folder], { chats: cli })
+  await until(() => isRunning(id))
+})
+
+test('a branch that the next task goes on with is no reason to doubt the approval', async () => {
+  const folder = newProject()
+  git(folder, 'switch', '-qc', 'feature')
+  await open([folder])
+  const first = await worker.request('collab.start', { ...request, goal: 'current-branch', workspaceId: 'identity:0' })
+  await until(() => isRunning(first.id))
+  const { id } = await worker.request('collab.queue', { ...queued, goal: 'current-branch', after: first.id })
+  const target = commit(folder, 'one.js', 'export {}\n')
+  git(folder, 'push', '-q', 'origin', 'feature')
+  await updateRun(first.id, (run: any) => {
+    run.status = 'approved'
+    run.rounds.push({ number: 1, commits: [{ repo: '', id: target, branch: 'feature', base: run.start.head, isPushed: true }], target, result: 'approved', approvedAt: 0, verdicts: { A: { verdict: 'APPROVE' } } })
+  })
+  await until(() => isRunning(id) || !/just been approved|stopped|null/.test(String(loadRun(id).queue.waiting)))
+  assert.equal(loadRun(id).status, 'running', loadRun(id).queue.waiting)
+  commit(folder, 'two.js', 'export {}\n')
+  const { run } = await worker.request('collab.look', { runId: first.id })
+  assert.equal(run?.notices.at(-1)?.title, 'Approved')
 })

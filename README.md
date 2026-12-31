@@ -50,6 +50,27 @@ Every agent opens in its own chat tab: the lead in front, the reviewers behind i
 
 The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow that command.
 
+### Queue the next tasks
+
+While a task runs, press **Queue a new task**, next to **New task**. It's the same form, but nothing starts yet: the task waits for the one before it. You can queue as many as you like. They start on their own, in that order, and never two at once. For each one you also choose:
+
+- **Start it:** when the task before is finished, or only when its pull request is merged too.
+- **Start from:** the latest default branch, or the branch of the task before.
+
+| Finish with | From the default branch | From the branch of the task before |
+| --- | --- | --- |
+| **A pull request** | A new branch and a pull request, as always | A new branch on top of that one, and a pull request into it. That way several pull requests can build on each other, and nothing is merged |
+| **Commits on this branch** | Commits on the default branch itself | More commits on that same branch, and in its pull request if it has one |
+| **A plan only** | A plan about the project without that work | A plan about the project with that work |
+
+A task counts as **finished** when every reviewer has approved its last commit, that commit is still the last one, the checks have passed, its agents are done, and its pull request is marked as ready. For a plan, the approval is enough. If anything is missing, the next task waits, and the panel says why.
+
+**Merging is still up to you.** If the next task waits for the merge, anybody can do it, also on GitHub. Or turn on **Merge it for me**. Then the plugin asks GitHub to merge exactly the commit that was approved, the way your repository usually does it, and never against its rules. **Delete its branch after that** is a switch of its own, and only works for a branch that the task before made for itself. Both are off until you turn them on.
+
+With more than one task, the panel lists them all under **Tasks**. Press one to see how it's going, or what it waits for. Until a task starts, you can edit it or remove it. What you choose for one, also its models and the prompts you edit, is only for that one. And the chat tabs of every task stay open, so you can go back to any of them.
+
+The tasks work one after the other in the folder that's open, so the plugin switches branches there. It never does that while there are uncommitted changes that are new since the task before started. Orca has to be running. After you restart it, open the panel once, and the queue goes on.
+
 ### Stop a reviewer
 
 If you stop a reviewer in its chat tab while it works on something from the lead, it stays stopped. The lead can't send it anything or ask for another review until you press **Let it go on** in the panel. The same goes for when you clear its chat or remove a message that's waiting there. No approval counts in the meantime. If you've started another task since, you find the button under **Paused tasks**.
@@ -89,7 +110,7 @@ The original texts always fit who leads, who reviews and how many they are. Your
 1. Each reviewer writes its own take on the task before it sees the lead's plan.
 2. The lead makes all the changes on a new branch and opens a draft pull request.
 3. Each reviewer approves or blocks the exact commit, and says why. A new commit needs a new review.
-4. When all of them approve, the lead marks the pull request as ready. **It never merges. That's up to you.**
+4. When all of them approve, the lead marks the pull request as ready. **It never merges. That's up to you**, also when you [queue the next tasks](#queue-the-next-tasks).
 5. If a reviewer blocks, the lead fixes it or answers with evidence, and asks again, until all of them approve. They only stop for something that you have to decide or do.
 
 To go on with a branch you already have, choose **Commits on this branch**. The lead then commits and pushes there as it works, also when it's your main branch, together with any commits you hadn't pushed yet. The commits go to the branch with the same name on the remote. The reviewers look at what's new since the task started. If the branch has an open pull request, it's updated and stays a draft or ready, as it was. If it has none, you don't get one.
@@ -100,7 +121,8 @@ If your project has no remote, you get a local branch. If it's a folder with sev
 
 - **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less, and Ultracode uses a lot more. There's no limit on how often they go back and forth, so tell the lead to stop when it's enough.
 - **An approval isn't a guarantee.** It means the reviewers tried to break the work and couldn't. Take a look before you merge.
-- **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository.
+- **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository. For a queue it also switches branches there, and asks GitHub about the pull requests.
+- **What the queue can't do:** in a folder with several repositories, you merge the pull requests yourself. If GitHub is set to delete branches after a merge, it does that whatever you choose here.
 - **Where your data goes:** the agents you choose get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.
 
 ## Update

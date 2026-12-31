@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { pauseOf, reviewsOf, viewOf } from '../src/view.mjs'
+import { pauseOf, queuedViewOf, reviewsOf, viewOf } from '../src/view.mjs'
 
 const NOW = 1_000_000_000
 const COMMIT = '4f1c2ab9d0e14f1c2ab9d0e14f1c2ab9d0e14f1c'
@@ -234,5 +234,51 @@ describe('what the panel says about the run', () => {
     const stuck = see(starting, {}, { now: NOW + 6 * 60_000 })
     assert.match(stuck.notices[0].text, /Orca closed while the chats were opening/)
     assert.deepEqual([stuck.isOver, stuck.retry.reviewers], [true, ['codex', 'codex']])
+  })
+})
+
+describe('tasks in a queue', () => {
+  const state = (...args) => see(...args).state.text
+  test('how each task is, in a word or two', () => {
+    assert.equal(state(), 'Working')
+    assert.equal(state({}, { lead: 'done', a: 'done' }), 'Stopped')
+    assert.equal(state({}, { lead: 'done', a: 'working' }), 'Working', 'the lead can be waiting for it')
+    assert.equal(state({}, { lead: 'blocked', a: 'done' }), 'Needs you')
+    assert.equal(state({}, { a: 'done' }), 'Tab closed')
+    assert.equal(state({ status: 'starting' }), 'Opening')
+    assert.equal(state({ status: 'failed' }), "Didn't start")
+    assert.equal(state({ status: 'failed', lead: { agent: 'codex', sessionId: null, step: 'sending' } }), 'Unclear')
+    assert.equal(state({ sent: [{ mark: 'r1a', letter: 'A', stopped: true }] }), 'Paused')
+    const approved = { status: 'approved', rounds: [round(1, 'approved', { branch: 'feature' })] }
+    assert.equal(state(approved, { lead: 'done', a: 'done' }), 'Approved')
+    assert.equal(state(approved, { lead: 'working', a: 'done' }), 'Finishing up')
+    assert.equal(state(approved, { lead: 'done', a: 'done' }, { tips: [LATER] }), 'New commits')
+    assert.deepEqual(see().queued, null)
+    assert.deepEqual([see().isFromQueue, see({ queue: {} }).isFromQueue], [false, true])
+  })
+
+  test('which branch and pull request a task depends on', () => {
+    const before = { title: 'The first thing' }
+    const onto = { branch: 'a', name: 'a', pullRequest: 'https://github.com/a/b/pull/1' }
+    assert.deepEqual(see().builtOn, [])
+    assert.deepEqual(see({ before, start: { onto } }).builtOn, [{ text: 'Built on a, the branch of "The first thing", so it depends on that pull request.', url: onto.pullRequest }])
+    assert.deepEqual(see({ before, start: { onto: { ...onto, pullRequest: null } } }).builtOn, [{ text: 'Built on a, the branch of "The first thing".', url: null }])
+    assert.deepEqual(see({ before, start: { repos: { api: { onto }, docs: {} } } }).builtOn.map(({ text }) => text), ['In api: Built on a, the branch of "The first thing", so it depends on that pull request.'])
+  })
+
+  test('what was chosen for a task that waits, and why it waits', () => {
+    const queue = { when: 'finished', from: 'default', merge: false, deleteBranch: false, waiting: null }
+    const viewFor = (goal, more, isNext = true) => queuedViewOf(run({ status: 'queued', goal, queue: { ...queue, ...more } }), { previous: run({ id: 'one', title: 'One' }), isNext, main: 'trunk' })
+    const choices = (...args) => viewFor(...args).queued.choices.slice(0, 3).map(({ value }) => value)
+    assert.deepEqual(choices('pr'), ['When "One" is finished', 'The latest trunk', 'A pull request'])
+    assert.deepEqual(choices('pr', { from: 'previous' }), ['When "One" is finished', 'The branch of "One"', 'A pull request into that branch'])
+    assert.deepEqual(choices('current-branch'), ['When "One" is finished', 'The latest trunk', 'Commits on trunk itself'])
+    assert.deepEqual(choices('current-branch', { from: 'previous' }), ['When "One" is finished', 'The branch of "One"', 'Commits on that branch'])
+    assert.deepEqual(choices('plan', { when: 'merged' }), ['When somebody has merged the pull request of "One"', 'The latest trunk', 'A plan only'])
+    assert.equal(choices('pr', { when: 'merged', merge: true })[0], 'When "One" is finished and its pull request is merged for you')
+    assert.equal(choices('pr', { when: 'merged', merge: true, deleteBranch: true })[0], 'When "One" is finished and its pull request is merged for you, and its branch deleted')
+    assert.equal(viewFor('pr', { waiting: 'Because.' }).queued.waiting, 'Because.')
+    assert.equal(viewFor('pr', { waiting: 'Old.' }, false).queued.waiting, 'Waits for "One", which waits too.')
+    assert.deepEqual([viewFor('pr').state.text, viewFor('pr', {}, false).state.text], ['Next', 'Queued'])
   })
 })

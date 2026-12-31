@@ -18,6 +18,8 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 | The slash command | [prompts/command.md](prompts/command.md) |
 | The panel | [src/panel.tsx](src/panel.tsx), and [src/view.mjs](src/view.mjs) for what it says about a run |
 | Which agents there are, and who can review whom | [src/agents.mjs](src/agents.mjs) |
+| What the agents hear about the task before theirs in the queue | [src/handover.mjs](src/handover.mjs) |
+| What a task in the queue can wait for and start from | [src/follow.mjs](src/follow.mjs) |
 
 In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files and, when the work stays on this branch, how to commit and push. Nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
 
@@ -36,7 +38,7 @@ orca plugin test .
 orca plugin check .
 ```
 
-The first runs all the tests. They use a stand-in for Orca and temporary Git repositories, so they open no chats. The second draws every state of the panel and reports anything that Orca would refuse. On Linux the command is `orca-ide`.
+The first runs all the tests. They use stand-ins for Orca and GitHub and temporary Git repositories, so they open no chats and merge nothing. To run a single file that ends in `.mjs`, use `node --test test/queue.test.mjs`. The second draws every state of the panel and reports anything that Orca would refuse. On Linux the command is `orca-ide`.
 
 ## Release it
 
@@ -65,7 +67,13 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/ultracode.mjs` | Turns Ultracode on or off in a Claude Code chat, before it gets its task |
 | `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
 | `src/delivery.mjs` | Sends each message once and waits for the answers. Sends nothing to a reviewer that the user stopped |
+| `src/queue.mjs` | The tasks that wait: adding, changing and removing them, and starting each one when it's time. `src/worker.mjs` has it look again and again |
+| `src/follow.mjs` | Which choices go together for a task in the queue. The panel and Node both use it |
+| `src/finish.mjs` | Whether a task is really over, from what Git, GitHub and Orca say |
+| `src/place.mjs` | Switches to where the next task starts, and deletes a merged branch. Refuses when something could get lost |
+| `src/github.mjs` | What GitHub says about a pull request, and the merge |
+| `src/handover.mjs` | What the agents hear about the task before theirs |
 | `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed. It also finds the repositories in a folder that has several |
 | `src/orca.mjs` | Every call to Orca's command line. If an Orca update breaks something, look here first |
 | `src/install.mjs` | What it keeps outside its own folder: the file that the agents run, and the slash command |
-| `src/store.mjs` | One folder for each run, in `~/.adversarial-collab/runs` |
+| `src/store.mjs` | One folder for each run, in `~/.adversarial-collab/runs`. A task in the queue is a run too, only without chats. It also has the locks, so that nothing starts or changes twice |

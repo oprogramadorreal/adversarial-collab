@@ -122,3 +122,60 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     assert.deepEqual(loadRun(second).rounds[0].commits.map(({ repo, base }) => [repo, base]), [['api', heads.api], ['site', heads.site]])
   })
 })
+
+describe('the review of work that builds on another task', { concurrency: 6 }, () => {
+  /** A second task that started on top of the first one's branch. */
+  async function onTop() {
+    const world = await newQueue()
+    const id = await world.add({ from: 'previous' })
+    const a = await world.approved(world.first, 'a')
+    world.hub.set('a', { isDraft: false })
+    await world.started(id)
+    const { folder, hub, orca } = world
+    return {
+      ...world, a, id, check: () => review(id, { orca }),
+      push: (branch, base) => {
+        const head = commit(folder, `${branch}.js`, 'export {}\n')
+        git(folder, 'push', '-qu', 'origin', 'HEAD')
+        if (base) hub.open(branch, base)
+        return head
+      }
+    }
+  }
+
+  test('it needs its own branch, with everything from the one below', async () => {
+    const { folder, orca, id, check, push } = await onTop()
+    commit(folder, 'more.js', 'export {}\n')
+    await assert.rejects(check(), /You're on a, which belongs to the task before this one\. Move your work to its own branch, made from there\./)
+    git(folder, 'reset', '-q', '--hard', 'HEAD~1')
+    git(folder, 'switch', '-qc', 'b', 'origin/main')
+    push('b', 'a')
+    await assert.rejects(check(), /a has commits that your branch doesn't have, so nobody can review yours on top of it\. Bring them in first\./)
+    git(folder, 'merge', '-q', '--no-edit', 'a')
+    git(folder, 'push', '-q', 'origin', 'b')
+    assert.match(await check(), /^APPROVED/)
+    assert.match(orca.sent.at(-1).text, /On top of: a, from https:/)
+    assert.equal(loadRun(id).status, 'approved')
+  })
+
+  test('its pull request has to go where the user wants it', async () => {
+    const { folder, hub, a, id, check, push } = await onTop()
+    git(folder, 'switch', '-qc', 'b')
+    push('b', 'main')
+    await assert.rejects(check(), /Your pull request goes into main, but the user wants it to go into a\. Change that first: gh pr edit https:\S+ --base a/)
+    hub.set('b', { base: 'a' })
+    assert.match(await check(), /^APPROVED/)
+    assert.equal(loadRun(id).rounds.at(-1).commits[0].base, a)
+  })
+
+  test('a branch below that is gone says so, unless it was merged', async () => {
+    const { folder, hub, a, check, push } = await onTop()
+    git(folder, 'switch', '-qc', 'b')
+    push('b', 'main')
+    hub.git('update-ref', '-d', 'refs/heads/a')
+    hub.set('a', { headRefOid: a, state: 'CLOSED' })
+    await assert.rejects(check(), /a, the branch that this builds on, is no longer on origin, and it wasn't merged\. Tell the user\./)
+    hub.set('a', { state: 'MERGED' })
+    assert.match(await check(), /^APPROVED/, 'then it can go into the default branch')
+  })
+})
