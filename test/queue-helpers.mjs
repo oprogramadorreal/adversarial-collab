@@ -1,0 +1,112 @@
+// For the tests of the queue: a stand-in for GitHub where pull requests are between real branches, and a project
+// with a first task and everything that the user and the agents do from there.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { approve, commit, fakeOrca, git, newFolder, newProject, write } from './helpers.mjs'
+import { addTask, changeTask, goThrough, lastIn } from '../src/queue.mjs'
+import { review } from '../src/review.mjs'
+import { startRun } from '../src/start.mjs'
+import { loadRun } from '../src/store.mjs'
+
+let isThere = false
+function useStandIn() {
+  if (isThere) return
+  isThere = true
+  const script = join(newFolder(), 'gh.cjs')
+  copyFileSync(fileURLToPath(new URL('gh.cjs', import.meta.url)), script)
+  Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(script.replaceAll('\\', '/'))}` })
+}
+
+/** Puts a project on GitHub. */
+export function newHub(folder) {
+  useStandIn()
+  const bare = git(folder, 'remote', 'get-url', 'origin')
+  const file = `${bare}/hub.json`
+  write(folder, '.git/hub', bare)
+  const load = () => JSON.parse(readFileSync(file, 'utf8'))
+  const save = (now) => writeFileSync(file, JSON.stringify(now))
+  save({ pulls: [], asked: [], method: 'MERGE', refuses: '', isQueue: false, deletesBranches: false, trouble: '' })
+  const find = (now, head) => now.pulls.findLast((pull) => pull.head === head)
+  const hub = {
+    /** What GitHub does, like the merge method, or what it `refuses` a merge with. */
+    change: (more) => save({ ...load(), ...more }),
+    /** Every time it was asked to merge something, with the options. */
+    asked: () => load().asked,
+    pulls: () => load().pulls,
+    open(head, base, more = {}) {
+      const now = load()
+      const number = now.pulls.length + 1
+      const url = `https://github.com/${bare.split('/').slice(-2).join('/')}/pull/${number}`
+      save({ ...now, pulls: [...now.pulls, { number, url, head, base, state: 'OPEN', isDraft: true, checks: [], ...more }] })
+      return url
+    },
+    set(head, more) {
+      const now = load()
+      Object.assign(find(now, head), more)
+      save(now)
+    },
+    /** As somebody does it in the browser. */
+    merge(head, ...options) {
+      const { asked } = load()
+      execFileSync(process.execPath, ['pr', 'merge', find(load(), head).url, ...options], { cwd: folder })
+      hub.change({ asked })
+    },
+    tip: (branch) => git(bare, 'for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`) || null,
+    git: (...args) => git(bare, ...args)
+  }
+  return hub
+}
+
+/** What's checked out. No branch when it's only a commit. */
+export const isOn = (folder) => ({ branch: git(folder, 'branch', '--show-current') || null, head: git(folder, 'rev-parse', 'HEAD') })
+
+/** A project with a first task that has started, and what can happen from there. `hub` is null for one that isn't on GitHub. */
+export async function newQueue({ goal = 'pr', task = 'The first thing', folder = newProject(), hub = newHub(folder), orca = fakeOrca(approve), ...rest } = {}) {
+  const { id: first } = await startRun({ task, lead: 'claude', reviewers: 1, goal, workspace: folder, ...rest }, { orca })
+  const look = (more) => goThrough({ orca, workspaces: [{ path: folder, selector: 'here' }], quietMs: 0, ...more })
+  const request = { task: 'The next thing', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, ultracode: [], workspace: folder }
+  const chatOf = (id, letter = 'lead') => orca.chats.get((letter === 'lead' ? loadRun(id).lead : loadRun(id).reviewers.find((reviewer) => reviewer.letter === letter)).sessionId)
+  return {
+    folder, hub, orca, first, look, chatOf,
+    add: async (more) => (await addTask({ ...request, after: lastIn(folder).id, ...more }, { orca })).id,
+    change: (id, more) => changeTask(id, { ...request, ...loadRun(id).queue, ...more }, { orca }),
+    /** Why this task still waits after a look. */
+    waiting: async (id, more) => {
+      await look(more)
+      const { status, queue } = loadRun(id)
+      assert.equal(status, 'queued', 'it started')
+      return queue.waiting
+    },
+    /** Starts it, or fails with why it waits. */
+    started: async (id, more) => {
+      await look(more)
+      const { status, queue, problem } = loadRun(id)
+      assert.equal(status, 'running', queue.waiting ?? problem)
+      return loadRun(id)
+    },
+    /** What the lead of a pull request does up to the approval: its own branch, a commit, a draft and a review. */
+    approved: async (id, branch, base = 'main') => {
+      git(folder, 'switch', '-qc', branch)
+      const head = commit(folder, `${branch}.js`, `export const ${branch} = 1\n`)
+      if (hub) {
+        git(folder, 'push', '-qu', 'origin', branch)
+        hub.open(branch, base)
+      }
+      assert.match(await review(id, { orca }), /^APPROVED/)
+      return head
+    },
+    /** The same for commits on the branch that's checked out. */
+    committed: async (id, file) => {
+      const head = commit(folder, file, 'export {}\n')
+      if (hub) git(folder, 'push', '-q', 'origin', 'HEAD')
+      assert.match(await review(id, { orca }), /^APPROVED/)
+      return head
+    },
+    planned: async (id) => assert.match(await review(id, { orca, plan: write(newFolder(), 'plan.md', '1. Do it.\n') }), /^APPROVED/),
+    /** What an agent got when its chat opened. */
+    textFor: (id, letter = 'lead') => chatOf(id, letter).prompt
+  }
+}

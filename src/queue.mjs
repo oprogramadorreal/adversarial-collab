@@ -5,7 +5,7 @@
 import { join } from 'node:path'
 import { endOf } from './finish.mjs'
 import { fitting, isAboutTheOneBefore } from './follow.mjs'
-import { contains, knownMainBranch, lookAt, lookInside, mainBranchOf, remotesOf } from './git.mjs'
+import { contains, knownMainBranch, lookAt, lookInside, mainBranchOf, remotesOf, reposIn } from './git.mjs'
 import { merge, whyNotMergeable } from './github.mjs'
 import { updateFiles } from './install.mjs'
 import { branchAsItIs, deleteBranch, latestMain, wayTo } from './place.mjs'
@@ -74,12 +74,16 @@ async function queueFor(request, previous, { chosen, texts }) {
   const isRepo = (await lookAt(workspace)) !== null
   if (when === 'merged' && isRepo && !(await remotesOf(workspace)).length) throw new Problem("This project has no remote, so there's no pull request that could be merged.")
   if (choices.merge && !isRepo) throw new Problem("In a folder with several repositories, merging is up to you. If only some of the pull requests could be merged, there'd be no way back.")
-  if (from === 'default' && previous.goal === 'plan' && !isRepo) throw new Problem(WHICH_REPOS)
+  if (!isRepo) await refuseUnlessClear(workspace, from, previous)
   const own = Object.fromEntries(Object.entries(texts).map(([role, { text, isOwn }]) => [role, isOwn ? text : null]))
   return { after: previous.id, afterGoal: kindOf(previous.goal), ...choices, ultracode, settings: { chosen, texts: own }, waiting: null }
 }
 
-const WHICH_REPOS = "This folder has several repositories, and a plan doesn't say which ones the next task needs. Start it from what the plan was about."
+/** The next task only touches the repositories that the ones before changed. A folder without any is fine: a plan needs none. */
+async function refuseUnlessClear(folder, from, previous) {
+  if (from !== 'default' || previous.goal !== 'plan' || !(await reposIn(folder)).length) return
+  throw new Problem("This folder has several repositories, and a plan doesn't say which ones the next task needs. Start it from what the plan was about.")
+}
 
 /** Adds a task behind the last one. It's checked like one that starts now, as far as that's possible already. */
 export async function addTask(request, { orca }) {
@@ -103,10 +107,11 @@ export async function changeTask(id, request, { orca }) {
   })
 }
 
+/** Also one that couldn't start, because the others wait for it. */
 export const cancelTask = (id) =>
   lockWorkspace(loadRun(id).workspace, () =>
     updateRun(id, (run) => {
-      refuseIfStarted(run, 'cancelled')
+      if (!run.queue || run.status !== 'failed' || mayStillWork(run)) refuseIfStarted(run, 'cancelled')
       run.status = 'cancelled'
     })
   )
@@ -198,15 +203,15 @@ export async function placeLater({ workspace, goal, after, when, from }) {
 
 /**
  * Looks at the first task of every queue, and starts those whose turn it is. Answers whether any task is waiting.
- * `workspaces` are those that are open in Orca, as { path, selector }, and `checkNode` throws when the agents
- * couldn't run their commands. `isStarting(path)` says that the user is starting a task there right now.
+ * `workspaces` are those that are open in Orca, as { path, selector }, because chats can only open there.
+ * `checkNode` throws when the agents couldn't run their commands. `isStarting(path)` says that the user is
+ * starting a task there right now.
  */
 export async function goThrough({ orca, workspaces, checkNode = async () => {}, isStarting = () => false, quietMs }) {
   const runs = allRuns()
-  const waiting = runs.filter(({ status }) => status === 'queued')
-  const first = waiting.filter((run) => queueIn(run.workspace, runs)[0] === run)
-  await Promise.all(first.map((run) => goOn(run.id, { orca, workspaces, checkNode, isStarting, quietMs })))
-  return waiting.length > 0
+  const first = workspaces.flatMap(({ path, selector }) => queueIn(path, runs).slice(0, 1).map(({ id }) => ({ id, selector })))
+  await Promise.all(first.map(({ id, selector }) => goOn(id, { orca, selector, checkNode, isStarting, quietMs })))
+  return first.length > 0
 }
 
 async function goOn(id, context) {
@@ -235,9 +240,8 @@ const keepReason = async (id, error) => {
 }
 
 /** Throws why this task can't start now. Otherwise it's what the one before left behind. Changes nothing. */
-async function lookBefore(run, { orca, workspaces, isStarting, quietMs }) {
+async function lookBefore(run, { orca, isStarting, quietMs }) {
   const { queue, workspace } = run
-  if (!workspaces.some(({ path }) => isIn(path)(run))) throw new Problem("This workspace isn't open in Orca now.")
   const { previous, isAnother } = oneBefore(run)
   if (!previous) throw new Problem('The task before this one is gone, so nobody can tell if it was finished. Cancel this one, and add it again.')
   if (isAboutTheOneBefore(queue) && (isAnother || kindOf(previous.goal) !== queue.afterGoal)) {
@@ -300,7 +304,7 @@ async function isStillGoing({ lead: { sessionId } }, { chats, orca }) {
  * cancels a task here waits for this, so it looks at everything again first: the choices can be new.
  */
 async function claim(id, context) {
-  const { orca, workspaces, checkNode } = context
+  const { orca, selector, checkNode } = context
   const run = loadRun(id)
   if (run.status !== 'queued') return null
   const { previous, ends } = await lookBefore(run, context)
@@ -311,7 +315,6 @@ async function claim(id, context) {
   }
   // Whatever could keep it from starting comes before anything is switched or deleted.
   await checkNode()
-  const { selector } = workspaces.find(({ path }) => isIn(path)(run))
   const request = { task, goal, workspace, selector, lead: run.lead.agent, reviewers: run.reviewers.map(({ agent }) => agent), ultracode: queue.ultracode }
   const team = await teamFor(request, { orca, settings: settingsOf(queue.settings) })
   const places = await placesFor(run, previous, ends)
@@ -368,7 +371,7 @@ function reposBefore(run) {
 async function placesFor(run, previous, ends) {
   const { workspace, queue } = run
   const isRepo = (await lookAt(workspace)) !== null
-  if (!isRepo && queue.from === 'default' && previous.goal === 'plan') throw new Problem(WHICH_REPOS)
+  if (!isRepo) await refuseUnlessClear(workspace, queue.from, previous)
   const repos = isRepo ? [''] : queue.from === 'default' ? reposBefore(run) : ends.map(({ repo }) => repo)
   const places = []
   for (const repo of repos) {

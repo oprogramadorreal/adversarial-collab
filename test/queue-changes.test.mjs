@@ -1,0 +1,249 @@
+// Adding, changing and removing tasks in the queue, and what happens after a restart or a start that went wrong.
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import { approve, fakeOrca, newFolder, user, withAntigravity } from './helpers.mjs'
+import { newQueue } from './queue-helpers.mjs'
+import { chooseModel, chooseReviewers } from '../src/models.mjs'
+import { addTask, cancelTask, formOf, lastIn, oneBefore, queueAgain, queueIn, tasksIn } from '../src/queue.mjs'
+import { changePrompt, resetPrompts, startRun } from '../src/start.mjs'
+import { allRuns, listRuns, loadRun, updateRun } from '../src/store.mjs'
+import { queuedViewOf, viewOf } from '../src/view.mjs'
+
+const titles = (runs) => runs.map(({ title }) => title)
+/** A first plan, and what else is in the queue. Plans need no repository, so they're the quick way. */
+const plans = (more) => newQueue({ goal: 'plan', folder: newFolder(), hub: null, ...more })
+
+describe('changing the queue', { concurrency: 6 }, () => {
+  test('tasks keep their order, and one that was removed is left out', async () => {
+    const { folder, first, add, waiting, started, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan' })
+    const third = await add({ task: 'Three', goal: 'plan' })
+    const fourth = await add({ task: 'Four', goal: 'plan' })
+    assert.deepEqual(titles(queueIn(folder)), ['Two', 'Three', 'Four'])
+    assert.equal(lastIn(folder).title, 'Four')
+    assert.deepEqual(titles(listRuns().filter(({ workspace }) => workspace === folder)), ['The first thing'], 'nothing else counts as started')
+
+    await cancelTask(third)
+    assert.deepEqual(titles(queueIn(folder)), ['Two', 'Four'])
+    assert.equal(oneBefore(loadRun(fourth)).previous.id, second)
+    await assert.rejects(cancelTask(third), /"Three" was cancelled already/)
+    await planned(first)
+    await started(second)
+    await assert.rejects(cancelTask(second), /"Two" has started already, so it can't be cancelled any more\. Tell its lead instead\./)
+    assert.throws(() => formOf(second), /has started already/)
+    assert.match(await waiting(fourth), /"Two"/)
+    await planned(second)
+    await started(fourth)
+    assert.equal(loadRun(third).status, 'cancelled', 'and never started')
+  })
+
+  test('a task that was about the one before asks again when that one is gone', async () => {
+    const { first, add, change, waiting, started, approved, hub } = await newQueue()
+    const second = await add({ task: 'Two' })
+    const third = await add({ task: 'Three', from: 'previous' })
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    await cancelTask(second)
+    assert.equal(await waiting(third), 'The task before this one was cancelled, and this one starts from its branch. Edit this task to choose again.')
+    await change(third, { after: first })
+    await started(third)
+  })
+
+  test('a changed task starts with what was changed, and in its old place', async () => {
+    const { orca, folder, first, add, change, started, planned, textFor } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan' })
+    await add({ task: 'Three', goal: 'plan' })
+    await change(second, { task: 'Another two', lead: 'codex', reviewers: ['claude', 'claude'], goal: 'plan' })
+    assert.deepEqual(titles(queueIn(folder)), ['Another two', 'Three'])
+    const { task, lead, reviewers, goal } = formOf(second)
+    assert.deepEqual({ task, lead, reviewers, goal }, { task: 'Another two', lead: 'codex', reviewers: ['claude', 'claude'], goal: 'plan' })
+    await planned(first)
+    await started(second)
+    assert.match(textFor(second), /^Another two\n/)
+    assert.deepEqual(orca.launched.slice(2).map(({ agent }) => agent), ['claude', 'claude', 'codex'])
+    await assert.rejects(change(second, { task: 'Too late' }), /has started already, so it can't be changed any more/)
+  })
+
+  test('what does not go together is refused', async () => {
+    const { first, add, change, approved } = await newQueue()
+    const together = /Those choices don't go together after "The first thing"/
+    await assert.rejects(add({ when: 'merged', from: 'previous' }), together)
+    await assert.rejects(add({ merge: true }), together)
+    await assert.rejects(add({ deleteBranch: true }), together)
+    await assert.rejects(add({ when: 'merged', goal: 'plan', deleteBranch: true }), together)
+    await assert.rejects(add({ task: '  ' }), /./)
+    await assert.rejects(add({ reviewers: ['claude'] }), /./)
+    const second = await add({ goal: 'plan', task: 'A plan' })
+    await assert.rejects(add({ when: 'merged' }), /don't go together after "A plan"/)
+    await assert.rejects(change(second, { after: second }), /The queue has changed, and this task would come after "The first thing" now/)
+    await approved(first, 'a')
+    await assert.rejects((await plans()).add({ after: 'nothing-1234' }), /The queue has changed/)
+  })
+
+  test('without a task there is nothing to wait for', async () => {
+    const request = { task: 'Alone', lead: 'claude', reviewers: ['codex'], goal: 'plan', when: 'finished', from: 'default', ultracode: [], workspace: newFolder(), after: '' }
+    await assert.rejects(addTask(request, { orca: fakeOrca() }), /There's no task here that this one could wait for\. Start it as a new task\./)
+  })
+
+  test('the tasks to choose from, with how they are', async () => {
+    const { folder, first, add, waiting, started, planned, orca } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan' })
+    const third = await add({ task: 'Three', goal: 'plan', from: 'previous' })
+    const list = async () => {
+      const chats = await orca.agents()
+      return tasksIn(folder, { runs: allRuns(), isGoing: ({ status }) => status === 'running', viewFor: (run) => viewOf(run, { chats }), main: null }).map(({ title, text, isQueued }) => `${title}: ${text}${isQueued ? ' (queued)' : ''}`)
+    }
+    assert.deepEqual(await list(), ['The first thing: Stopped', 'Two: Next (queued)', 'Three: Queued (queued)'])
+    await planned(first)
+    await started(second)
+    assert.deepEqual(await list(), ['The first thing: Approved', 'Two: Stopped', 'Three: Next (queued)'], 'also the ones that are over')
+    await waiting(third)
+    const view = queuedViewOf(loadRun(third), { previous: loadRun(second), isNext: true, main: null })
+    assert.match(view.queued.waiting, /The lead of "Two" stopped before an approval/)
+    assert.deepEqual(view.queued.choices.map(({ label, value }) => `${label}: ${value}`), [
+      'It can start: When "Two" is finished', 'It starts from: The branch that "Two" is about', 'It finishes with: A plan only', 'Lead: Claude Code', 'Reviewer: Codex'
+    ])
+    // A task that somebody starts by hand comes in between, and the queue goes on after it.
+    await planned(second)
+    const { id } = await startRun({ task: 'By hand', lead: 'claude', reviewers: 1, goal: 'plan', workspace: folder }, { orca })
+    assert.match(await waiting(third), /"By hand" is still going here/)
+    assert.deepEqual((await list()).at(-2), 'By hand: Stopped')
+    await planned(id)
+    await started(third)
+  })
+})
+
+describe('when a start goes wrong', { concurrency: 6 }, () => {
+  test('several workers at once start it once', async () => {
+    const { orca, first, add, look, planned } = await plans()
+    const second = await add({ goal: 'plan' })
+    await add({ goal: 'plan', task: 'Three' })
+    await planned(first)
+    await Promise.all([look(), look(), look(), look()])
+    assert.equal(loadRun(second).status, 'running')
+    assert.equal(orca.launched.length, 4)
+  })
+
+  test('a task whose chats could not open waits for the user, and so does the next one', async () => {
+    const { orca, folder, first, add, look, waiting, started, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan' })
+    const third = await add({ task: 'Three', goal: 'plan', from: 'previous' })
+    await planned(first)
+    orca.failToLaunch = 3
+    await look()
+    assert.deepEqual([loadRun(second).status, loadRun(second).problem], ['failed', "codex can't open"])
+    assert.equal(await waiting(third), '"Two" couldn\'t start.')
+    assert.equal(orca.launched.length, 2, 'it does not try again on its own')
+
+    orca.failToLaunch = 0
+    const again = await queueAgain(second, { orca })
+    assert.deepEqual(titles(queueIn(folder)), ['Two', 'Three'])
+    assert.equal(loadRun(second).replacedBy, again.id)
+    await assert.rejects(queueAgain(second, { orca }), /is back in the queue already/)
+    await started(again.id)
+    assert.equal(oneBefore(loadRun(third)).previous.id, again.id)
+    await planned(again.id)
+    await started(third)
+  })
+
+  test('one that could not start can also be taken out', async () => {
+    const { orca, first, add, look, started, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan' })
+    const third = await add({ task: 'Three', goal: 'plan' })
+    await planned(first)
+    orca.failToLaunch = 3
+    await look()
+    orca.failToLaunch = 0
+    await cancelTask(second)
+    await started(third)
+  })
+
+  test('nobody starts a task twice when Orca could not say if the lead got it', async () => {
+    const { orca, first, add, look, waiting, started, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan', lead: 'codex', reviewers: ['claude'] })
+    const third = await add({ task: 'Three', goal: 'plan' })
+    await planned(first)
+    const { launchChat } = orca
+    orca.launchChat = async (request) => {
+      if (request.agent === 'codex') throw Object.assign(new Error('Orca went away.'), { code: 'prompt_unconfirmed' })
+      return launchChat(request)
+    }
+    await look()
+    orca.launchChat = launchChat
+    assert.match(await waiting(third), /Nobody knows if the lead of "Two" got its task\. Look at its tab\./)
+    await assert.rejects(queueAgain(second, { orca }), /Nobody knows if the lead of "Two" got its task\. Look at its tab first\./)
+    await assert.rejects(cancelTask(second), /./)
+
+    // Its chat is there after all, and says so itself.
+    orca.chats.set('codex-lost', { id: 'codex-lost', agent: 'codex', state: 'done', entries: [user(`Two\n\ncollab.mjs ask ${second} <file>`)] })
+    assert.match(await waiting(third), /lead of "Two" stopped before an approval/)
+    assert.equal(loadRun(second).status, 'running')
+    await assert.rejects(queueAgain(second, { orca, isSure: true }), /is going after all/)
+    await planned(second)
+    await started(third)
+  })
+
+  test('after the user looked, it can start again all the same', async () => {
+    const { orca, first, add, started, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan', lead: 'codex', reviewers: ['claude'] })
+    await planned(first)
+    await updateRun(second, (run) => {
+      // As a worker leaves it that Orca stopped while the lead was opening.
+      Object.assign(run, { status: 'starting', startedAt: Date.now() - 6 * 60_000 })
+      run.lead.step = 'sending'
+    })
+    const again = await queueAgain(second, { orca, isSure: true })
+    await started(again.id)
+    assert.equal(orca.launched.filter(({ agent }) => agent === 'codex').length, 2)
+  })
+
+  test('a first task that could not start hands its place to the next try', async () => {
+    const orca = fakeOrca(approve)
+    const folder = newFolder()
+    orca.failToLaunch = 1
+    const request = { lead: 'claude', reviewers: 1, goal: 'plan', workspace: folder }
+    await assert.rejects(startRun({ ...request, task: 'One' }, { orca }), /can't open/)
+    orca.failToLaunch = 0
+    const failed = lastIn(folder).id
+    const next = await addTask({ ...request, task: 'Two', reviewers: ['codex'], when: 'finished', from: 'previous', ultracode: [], after: failed }, { orca })
+    const { id } = await startRun({ ...request, task: 'One, better', insteadOf: failed }, { orca })
+    assert.equal(oneBefore(loadRun(next.id)).previous.id, id)
+    assert.deepEqual(listRuns().filter(({ workspace }) => workspace === folder).map((run) => run.id), [id])
+  })
+})
+
+describe('settings of its own', () => {
+  test('what is chosen for other tasks later does not change one in the queue', async () => {
+    const orca = withAntigravity(fakeOrca(approve))
+    const { first, add, change, started, planned, textFor } = await plans({ orca })
+    chooseModel('lead', 'claude', { model: 'opus', effort: 'high' })
+    chooseModel('A', 'codex', { model: 'luna', effort: 'low' })
+    changePrompt('lead', 'MINE {{task}} {{rules}} {{ask}} {{review}}')
+    const chosen = { lead: { claude: { model: 'opus', effort: 'high', ultracode: true } }, A: { codex: { model: 'luna', effort: 'low' } } }
+    const second = await add({ goal: 'plan', chosen, ultracode: ['lead'] })
+    const third = await add({ goal: 'plan', task: 'Three', chosen: { A: { codex: { model: 'astra', effort: 'high' } } }, texts: { lead: null, reviewer: 'ONLY THIS ONE {{task}} {{rules}}' } })
+
+    chooseModel('lead', 'claude', { model: 'haiku', effort: '' })
+    chooseModel('A', 'codex', { model: 'astra', effort: 'ultra' })
+    chooseReviewers({ A: 'antigravity', B: 'antigravity' })
+    changePrompt('lead', 'NEWER {{task}} {{rules}} {{ask}} {{review}}')
+    changePrompt('reviewer', 'NEWER {{task}} {{rules}}')
+    await change(third, { goal: 'plan', task: 'Three', ...formOf(third) })
+
+    await planned(first)
+    await started(second)
+    const [reviewer, lead] = orca.launched.slice(2)
+    assert.deepEqual([lead.agent, lead.model, lead.effort], ['claude', 'opus', 'high'])
+    assert.deepEqual([reviewer.agent, reviewer.model, reviewer.effort], ['codex', 'luna', 'low'])
+    assert.match(textFor(second), /^MINE The next thing/)
+    assert.doesNotMatch(textFor(second, 'A'), /NEWER/)
+    assert.deepEqual(orca.commands.map(({ text }) => text).filter((text) => text.endsWith('ultracode')).length, 1)
+
+    await planned(second)
+    await started(third)
+    assert.equal(orca.launched.at(-2).model, 'astra')
+    assert.doesNotMatch(textFor(third), /MINE|NEWER/, 'the original, because that was chosen for it')
+    assert.match(textFor(third, 'A'), /^ONLY THIS ONE Three/)
+    resetPrompts(['lead', 'reviewer'])
+  })
+})

@@ -1,0 +1,64 @@
+// Answers like GitHub's command line about the pull requests of a `newHub` in queue-helpers.mjs. Node loads it before it
+// looks at its own arguments, so `node pr view …` works like `gh pr view …`.
+const { execFileSync } = require('node:child_process')
+const { existsSync, readFileSync, writeFileSync, writeSync } = require('node:fs')
+const { basename } = require('node:path')
+
+if (process.argv[1] && existsSync('.git/hub')) {
+  const [command, ...args] = [basename(process.argv[1]), ...process.argv.slice(2)]
+  const bare = readFileSync('.git/hub', 'utf8')
+  const file = `${bare}/hub.json`
+  const hub = JSON.parse(readFileSync(file, 'utf8'))
+  const save = () => writeFileSync(file, JSON.stringify(hub))
+  const git = (...rest) => execFileSync('git', ['-C', bare, ...rest], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  const say = (text) => {
+    writeSync(1, typeof text === 'string' ? text : JSON.stringify(text))
+    process.exit(0)
+  }
+  const fail = (text, said = '') => {
+    if (said) writeSync(1, said)
+    writeSync(2, text)
+    process.exit(1)
+  }
+  const after = (flag) => args[args.indexOf(flag) + 1]
+  const has = (flag) => args.includes(flag)
+  const [owner, name] = bare.split('/').slice(-2)
+  const shown = ({ checks, head, base, ...pull }) => ({
+    mergeStateStatus: 'CLEAN', mergeCommit: null, isCrossRepository: false, headRefOid: pull.state === 'OPEN' ? git('rev-parse', `refs/heads/${head}`) : pull.headRefOid,
+    ...pull, headRefName: head, baseRefName: base, headRepository: { name }, headRepositoryOwner: { login: owner }
+  })
+  const pull = hub.pulls.find(({ url }) => args.includes(url))
+
+  if (hub.trouble) fail(hub.trouble)
+  if (command === 'pr' && args[0] === 'list') {
+    const found = hub.pulls.filter(({ head, base, state }) => (!has('--head') || after('--head') === head) && (!has('--base') || after('--base') === base) && (after('--state') === 'all' || state === 'OPEN'))
+    say(found.map(shown).reverse())
+  }
+  if (command === 'pr' && args[0] === 'view') say(shown(pull))
+  if (command === 'pr' && args[0] === 'checks') {
+    if (!pull.checks.length) fail(`no checks reported on the '${pull.head}' branch`)
+    if (pull.checks.some(({ bucket }) => bucket !== 'pass')) fail('', JSON.stringify(pull.checks))
+    say(pull.checks)
+  }
+  if (command === 'pr' && args[0] === 'merge') {
+    hub.asked.push(args.slice(1).filter((arg) => arg !== pull.url))
+    save()
+    if (hub.refuses) fail(hub.refuses)
+    if (hub.isQueue) say('')
+    const head = git('rev-parse', `refs/heads/${pull.head}`)
+    if (has('--match-head-commit') && after('--match-head-commit') !== head) fail('Head branch was modified. Review and try the merge again.')
+    const base = git('rev-parse', `refs/heads/${pull.base}`)
+    const tree = git('merge-tree', '--write-tree', base, head).split('\n')[0]
+    const parents = (has('--squash') ? [base] : [base, head]).flatMap((id) => ['-p', id])
+    const oid = git('-c', 'user.name=GitHub', '-c', 'user.email=github@example.com', 'commit-tree', tree, ...parents, '-m', `Merge #${pull.number}`)
+    git('update-ref', `refs/heads/${pull.base}`, oid)
+    Object.assign(pull, { state: 'MERGED', headRefOid: head, mergeCommit: { oid } })
+    if (hub.deletesBranches) git('update-ref', '-d', `refs/heads/${pull.head}`)
+    save()
+    say('')
+  }
+  if (command === 'repo') say({ viewerDefaultMergeMethod: hub.method })
+  const compared = args.find((arg) => arg.includes('/compare/'))?.split('/compare/')[1].split('...')
+  if (command === 'api' && compared) say(git('merge-base', decodeURIComponent(compared[0]), compared[1]))
+  fail(`The stand-in for GitHub doesn't know this: ${[command, ...args].join(' ')}`)
+}

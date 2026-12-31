@@ -56,6 +56,7 @@ export const workerWith = (cli, { everyMs = 30_000, quietMs } = {}) => (orca) =>
       isGoing: (other) => (other.status === 'starting' && !isStuck(other)) || (other.status === 'running' && isOpen(other)),
       viewFor: (other) => (other === picked ? run : viewOf(other, { chats }))
     })
+    if (tasks.some(({ isQueued }) => isQueued)) queues.lookSoon()
     return { ...here, run, paused: runs.map(pauseOf).filter(Boolean), tasks, last: shownBefore(lastIn(path, all)), main }
   })
 
@@ -174,43 +175,48 @@ export function deactivate() {
  * minutes, so it's asked something every minute, also while Git is busy. Without a queue, none of this happens.
  */
 function goOnWithQueues(orca, cli, { everyMs, quietMs }) {
-  let going, next, awake
+  let next, awake
+  let isGoing = false
   let again = false
   let isOver = false
-  const isWaiting = () => allRuns().some(({ status }) => status === 'queued')
   const openWorkspaces = async () => {
     const { workspaces } = await orca.host.call('workspace.list')
     return workspaces.filter(isLocal).map((workspace) => ({ id: workspace.id, path: workspace.path, selector: selectorOf(workspace) }))
   }
   const go = async () => {
+    isGoing = true
+    let isWaiting = false
     while (again && !isOver) {
       again = false
-      clearTimeout(next)
-      if (!isWaiting()) break
+      next = clearTimeout(next)
+      isWaiting = allRuns().some(({ status }) => status === 'queued')
+      if (!isWaiting) break
       awake ??= setInterval(() => orca.host.call('workspace.list').catch(() => {}), 60_000)
       try {
         const workspaces = await openWorkspaces()
         const isStarting = (path) => workspaces.some((workspace) => relative(workspace.path, path) === '' && starting.has(workspace.id))
-        await goThrough({ orca: cli, workspaces, checkNode, isStarting, quietMs })
+        isWaiting = await goThrough({ orca: cli, workspaces, checkNode, isStarting, quietMs })
       } catch (error) {
         // Orca can be busy. The next look tries again.
         console.error(error)
       }
-      if (!isOver && isWaiting()) next = setTimeout(wake, everyMs)
+      if (isWaiting && !isOver) next = setTimeout(wake, everyMs)
     }
-    if (isOver || !isWaiting()) awake = clearInterval(awake)
-    going = undefined
+    if (isOver || !isWaiting) awake = clearInterval(awake)
+    isGoing = false
   }
   const wake = () => {
     again = true
-    going ??= go()
+    if (!isGoing) void go()
   }
+  /** Nobody looks while the only queues are in workspaces that aren't open. The panel notices when one is again. */
+  const lookSoon = () => next ?? wake()
   const stop = () => {
     isOver = true
     clearTimeout(next)
     clearInterval(awake)
   }
-  return { wake, stop }
+  return { wake, lookSoon, stop }
 }
 
 async function look(run, all, chats) {

@@ -181,6 +181,8 @@ export function fakeOrca(answer = () => 'Fine.') {
     crash: '',
     isTemporary: (error) => error.code === 'runtime_unavailable',
     isGone: (error) => error.code === 'agent_unknown',
+    /** The open tabs. A test closes one with `isClosed`. */
+    agents: async () => [...chats.values()].filter(({ isClosed }) => !isClosed).map(({ id, agent, state, worktreeId, title }) => ({ orcaSessionId: id, agent, state, worktreeId, title })),
     installedAgents: async () => orca.installed,
     models: async (agent) => MODELS[agent],
     async launchChat({ agent, workspace, prompt, model, effort, focus }) {
