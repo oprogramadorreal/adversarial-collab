@@ -1,6 +1,6 @@
 // Every state of the panel, for `orca plugin check .` and `orca plugin shot . --scenario <name>`.
 import { defineCheck } from 'orca/testing'
-import type { Agent, Model, Prompt, Review, View } from './protocol'
+import type { Agent, Before, Model, Prompt, Review, TaskLine, View } from './protocol'
 
 const context = { workspaceId: 'identity:my-app', branch: 'main', displayName: 'my-app', terminals: [] }
 const workspace = { id: context.workspaceId, name: 'my-app', branch: 'main', isOnThisComputer: true }
@@ -34,6 +34,7 @@ const working: View = {
   id: 'csv-1a2b',
   title: 'Add a CSV export to the reports page',
   startedAt: ago(48),
+  state: { text: 'Working', tone: 'accent' },
   isOver: false,
   isApproved: false,
   stops: [],
@@ -48,12 +49,16 @@ const working: View = {
   finished: '',
   rounds: [],
   pullRequests: [{ url: 'https://github.com/example/my-app/pull/12', label: 'Open the pull request' }],
+  builtOn: [],
+  queued: null,
+  isFromQueue: false,
   plan: null,
   retry: null
 }
 const needsYou = { doing: 'Needs you in its tab', tone: 'danger' as const }
 const finished: View = {
   ...working,
+  state: { text: 'Approved', tone: 'success' },
   isOver: true,
   isApproved: true,
   notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' }],
@@ -63,7 +68,7 @@ const finished: View = {
 }
 
 /** What the panel hears when it looks. */
-const looking = (more = {}) => ({ workspace, run: null as View | null, paused: [], hasCommand: false, chosen: {}, edited: [], ...more })
+const looking = (more = {}) => ({ workspace, run: null as View | null, paused: [], tasks: [] as TaskLine[], last: null as Before | null, main: 'main', hasCommand: false, chosen: {}, edited: [], ...more })
 const seeing = (run: View | null, more = {}) => ({
   requests: { 'collab.look': looking({ run }), 'collab.models': models, 'collab.prompts': prompts, 'collab.reviews': reviews, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]

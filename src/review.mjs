@@ -92,7 +92,10 @@ async function conclude(id, round, { plan, until, orca, isRepeat }) {
     // What was approved stays approved, for when it comes back. It just isn't what's here now.
     if (current.result) changed = moved
     else Object.assign(current, { moved, result: resultOf(current, moved) })
-    if (current.result === 'approved') saved.status = changed ? 'running' : 'approved'
+    if (current.result === 'approved') {
+      saved.status = changed ? 'running' : 'approved'
+      current.approvedAt ??= Date.now()
+    }
     return saved
   })
   if (busy.length) {
@@ -213,6 +216,8 @@ function requestText(run, round, { mark }, target, leftOut) {
       const folder = join(run.workspace, repo).replaceAll('\\', '/')
       if (repo) lines.push(`Repository: ${folder}`)
       lines.push(`Commit: ${id}`, `Branch: ${branch}`, `Everything it changes${run.goal === 'current-branch' ? ' since the task started' : ''}: git ${repo ? `-C "${folder}" ` : ''}diff ${base} ${id}`)
+      const { onto } = startOf(run, repo)
+      if (onto) lines.push(`On top of: ${onto.name}${onto.pullRequest ? `, from ${onto.pullRequest}` : ''}`)
       if (repo) lines.push('')
     }
     if (target.changes.length) lines.push(`Not part of it, the user's own uncommitted files from before: ${shortList(target.changes)}`)

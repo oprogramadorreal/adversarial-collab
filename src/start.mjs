@@ -4,11 +4,12 @@ import { AGENTS, canReview, namesOf, reviewersFor } from './agents.mjs'
 import * as realOrca from './orca.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
 import { lookAt, lookInside, pushCommand, remoteFor, remotesOf } from './git.mjs'
+import { handover } from './handover.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
-import { dropPrompts, fill, hasOwnPrompt, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
-import { createRun, keepText, updateRun } from './store.mjs'
+import { dropPrompts, fill, hasOwnPrompt, keepPrompt, originalPrompt, ownPrompt, tidy } from './prompts.mjs'
+import { createRun, isIn, keepText, listRuns, lockWorkspace, startedAt, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 import { switchUltracode } from './ultracode.mjs'
 
@@ -27,16 +28,35 @@ export const settingsNow = () => ({ chosen: chosenModels(), texts: { lead: textO
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
  * the lead's instructions come back in `leadPrompt` for that chat to read. `notes` is for the user.
  * `ultracode` has the seats where the panel shows it as on, and is left out when nobody used the panel.
+ * `insteadOf` is a task that couldn't start. What waited for that one in the queue waits for this one from now on.
  * `onCreated` gets the run before any chat opens. From then on, a failure is also saved in the run.
  * After `until`, nothing opens any more, because whoever asked has stopped waiting.
  */
 export async function startRun(request, { orca = realOrca, onCreated = () => {}, settings = settingsNow(), until = Infinity } = {}) {
-  const { workspace, selector = `path:${workspace}`, leadChat = null } = request
+  const askedAt = Date.now()
+  const { run, ready } = await lockWorkspace(request.workspace, async () => {
+    const newest = listRuns().find(isIn(request.workspace))
+    if (newest?.queue && startedAt(newest) >= askedAt) throw new Problem(`"${newest.title}" has just started here from the queue. Two at once would change the same files.`)
+    const team = await teamFor(request, { orca, settings })
+    const ready = { ...team, ...(await placeOf(request)) }
+    if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
+    updateFiles(ready.installed)
+    const run = createRun({ version: 1, title: titleOf(ready.task), task: ready.task, createdAt: Date.now(), status: 'starting', workspace: request.workspace, ...detailsOf(ready), asks: [], rounds: [] })
+    if (request.insteadOf) await updateRun(request.insteadOf, (old) => void (['failed', 'starting'].includes(old.status) && (old.replacedBy = run.id)))
+    return { run, ready }
+  })
+  onCreated(run)
+  return openChats(run, ready, { orca })
+}
+
+/** Checks who works on a task and what they start with. It doesn't look at the project, so it's also for a task that starts later. */
+export async function teamFor(request, { orca, settings }) {
+  const { workspace, selector = `path:${workspace}`, leadChat = null, goal } = request
   const task = request.task?.trim()
   if (!task) throw new Problem('Write what you want done first.')
   const { chosen } = settings
   const installed = await orca.installedAgents()
-  const { lead, reviewers, goal, project, repos } = await settle(request, chosen.reviewers, installed)
+  const { lead, reviewers } = settle(request, chosen.reviewers, installed)
   for (const agent of [lead, ...reviewers.map(({ agent }) => agent)]) {
     if (!installed.includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
   }
@@ -53,27 +73,26 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     orca,
     request.ultracode
   )
+  return { task, selector, leadChat, installed, lead, reviewers, texts, nameOf, setups }
+}
+
+/** What a run remembers from `teamFor` and `placeOf`. `before` is only there for a task from the queue. */
+export function detailsOf({ lead, reviewers, setups, leadChat, goal, project, repos, about, before }) {
   const [leadSetup, ...reviewerSetups] = setups.map(({ leftOut, ...setup }) => setup)
-  if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
-
-  updateFiles(installed)
-  const title = titleOf(task)
-  const run = createRun({
-    version: 1,
-    title,
-    task,
-    createdAt: Date.now(),
-    status: 'starting',
-    workspace,
+  return {
     goal,
-    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, changes: project?.changes ?? {} },
+    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, changes: project?.changes ?? {}, onto: project?.onto },
+    // A plan has no commits, but the task after it can go on from the branch that it was about.
+    ...(about && { about }),
+    ...(before && { before }),
     lead: { agent: lead, sessionId: leadChat, ...leadSetup },
-    reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, sessionId: null, ...reviewerSetups[index] })),
-    asks: [],
-    rounds: []
-  })
-  onCreated(run)
+    reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, sessionId: null, ...reviewerSetups[index] }))
+  }
+}
 
+/** Opens the reviewers and then the lead, which only comes to the front when the person has just pressed Start. */
+export async function openChats(run, { texts, selector, leadChat, nameOf, setups, task, project, repos, before }, { orca, focus: isInFront = true }) {
+  const { title, goal, reviewers, lead: { agent: lead } } = run
   const seats = ['lead', ...reviewers.map(({ letter }) => letter)]
   const notes = setups.flatMap(({ leftOut }, index) => (leftOut ? [`Ultracode is saved as on for ${nameOf[seats[index]]}, but it can't be turned on in this task. ${leftOut}`] : []))
 
@@ -81,7 +100,14 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   const open = async ({ agent, model, effort, ultracode, letter = 'lead' }, { name, text }, focus, memberIn) => {
     // Only Claude Code has Ultracode, and it's on or off before the task gets there.
     const hasSwitch = agent === 'claude'
-    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: hasSwitch ? '' : text, model, effort, focus })
+    /** The others get their task as they open. Until Orca answers, nobody knows if the lead already has it. */
+    const isUnsure = !hasSwitch && letter === 'lead'
+    if (isUnsure) await updateRun(run.id, (saved) => void (memberIn(saved).step = 'sending'))
+    const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: hasSwitch ? '' : text, model, effort, focus }).catch(async (error) => {
+      const isOpenPerhaps = error.code === 'prompt_unconfirmed' || orca.isTemporary(error)
+      if (isUnsure && !isOpenPerhaps) await updateRun(run.id, (saved) => void delete memberIn(saved).step)
+      throw error
+    })
     /** Saved at once, so a run that dies right after knows the chat is open, and how far it got. */
     const save = (step, more) =>
       updateRun(run.id, (saved) => {
@@ -108,7 +134,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
 
   try {
     const promptsWith = (task) => {
-      const details = { lead, reviewers, goal, project, repos, run: run.id, task }
+      const details = { lead, reviewers, goal, project, repos, before, run: run.id, task }
       const [forLead] = fillFor('lead', texts.lead, leadChat ? { ...details, task: "The task is the user's request in this chat." } : details)
       const forReviewers = fillFor('reviewer', texts.reviewer, details)
       const areShort = [...forReviewers, ...(leadChat ? [] : [forLead])].every(({ text }) => fitsInACommand(text))
@@ -127,7 +153,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
         saved.status = 'running'
       })
     } else {
-      await open(run.lead, forLead, true, (saved) => saved.lead)
+      await open(run.lead, forLead, isInFront, (saved) => saved.lead)
     }
     return { id: run.id, title, goal, leadPrompt: forLead.text, notes }
   } catch (error) {
@@ -152,8 +178,8 @@ async function hasTask(sessionId, text, orca) {
   }
 }
 
-/** Checks the choices, and turns them into who does what in this project. `picked` are the reviewers for when there's only a count. */
-async function settle({ lead, reviewers = 1, goal, workspace }, picked, installed) {
+/** Checks the choices, and turns them into who does what. `picked` are the reviewers for when there's only a count. */
+function settle({ lead, reviewers = 1, goal }, picked, installed) {
   const known = Object.keys(AGENTS)
   if (!known.includes(lead)) throw new Problem(`The lead must be ${known.slice(0, -1).join(', ')} or ${known.at(-1)}.`)
   const count = Array.isArray(reviewers) ? reviewers.length : Number(reviewers)
@@ -163,15 +189,19 @@ async function settle({ lead, reviewers = 1, goal, workspace }, picked, installe
   if (unknown !== undefined) throw new Problem(`There's no agent called "${unknown}". Choose from ${known.join(', ')}.`)
   if (agents.includes(lead)) throw new Problem(`${AGENTS[lead]} leads this task, so it can't review it too. Choose another agent as the reviewer.`)
   if (!['pr', 'current-branch', 'plan'].includes(goal)) throw new Problem('The goal must be pr, current-branch or plan.')
-  const [project, remotes] = goal === 'plan' ? [null, []] : await Promise.all([lookAt(workspace), remotesOf(workspace)])
-  const repos = goal === 'plan' || project ? null : await lookInside(workspace, goal === 'current-branch')
+  return { lead, reviewers: seatsFor(agents) }
+}
+
+/** What the project is like where this task starts, and what it can finish with there. */
+export async function placeOf({ goal, workspace }) {
+  if (goal === 'plan') return { goal, project: null, repos: null, about: await lookAt(workspace) }
+  const [project, remotes] = await Promise.all([lookAt(workspace), remotesOf(workspace)])
+  const repos = project ? null : await lookInside(workspace, goal === 'current-branch')
   if (goal === 'current-branch' && project) {
     if (!project.branch) throw new Problem("This project isn't on a branch right now, so there's none to stay on. Switch to one first, or finish with a pull request.")
     Object.assign(project, await remoteFor(workspace, project))
   }
   return {
-    lead,
-    reviewers: seatsFor(agents),
     // Without a remote there's nowhere to open a pull request, so the branch is the result. In a folder
     // with several repositories, that's settled for each one when it's reviewed.
     goal: goal === 'pr' && !repos && !(project && remotes.length) ? 'branch' : goal,
@@ -244,8 +274,11 @@ function valuesFor({ lead, reviewers, goal, project, repos, run, task }) {
   }
 }
 
+/** What comes from the queue goes first, because the reviewers' text goes on right after the rules. */
+const rulesFor = (role, details) => [details.before && handover(role, details.goal, details.before), limitsFor(role, details)].filter(Boolean).join('\n\n')
+
 /** Which of the rules apply. Without a repository there's no branch to stay on yet. */
-function rulesFor(role, { goal, project, repos }) {
+function limitsFor(role, { goal, project, repos }) {
   if (goal === 'plan') return RULES[role].plan
   if (goal !== 'current-branch' || !(project || repos)) return RULES[role][repos ? 'inside' : 'work']
   if (!repos) return fill(RULES[role].here, { branch: project.branch, push: project.remote && pushCommand(project) })
@@ -309,9 +342,8 @@ function check(role, text, teams = TEAMS, places = [...PLACES, ...PLACES_ON_THIS
   }
 }
 
-/** The person's own text for a role, or else the original. */
-function textOf(role) {
-  const own = ownPrompt(role)
+/** The person's own text for a role, or else the original. A task in the queue keeps the one it was added with, which is null for the original. */
+export function textOf(role, own = ownPrompt(role)) {
   return { text: own ?? originalPrompt(role), isOwn: own !== null }
 }
 
@@ -331,11 +363,14 @@ function usable(role, { text, isOwn }, { lead, reviewers, goal }) {
   return text
 }
 
-/** Both roles' texts, and what each agent would get with these choices. Opens nothing. */
-export async function seePrompts(request) {
-  const details = { ...(await settle(request, chosenModels().reviewers)), run: 'RUN-NAME', task: '(what you type above)' }
+/**
+ * Both roles' texts, and what each agent would get with these choices. Opens nothing. A task for the queue brings
+ * its own `texts`, and the `place` where it's going to start, as far as anybody knows.
+ */
+export async function seePrompts(request, { texts = {}, place = placeOf } = {}) {
+  const details = { ...settle(request, chosenModels().reviewers), ...(await place(request)), run: 'RUN-NAME', task: '(what you type above)' }
   return ROLES.map((role) => {
-    const { text, isOwn } = textOf(role)
+    const { text, isOwn } = texts[role] ?? textOf(role)
     const about = { role, text, original: originalPrompt(role), isOwn }
     try {
       return { ...about, results: fillFor(role, usable(role, { text, isOwn }, details), details), problem: '' }
@@ -348,9 +383,15 @@ export async function seePrompts(request) {
 
 /** From now on, every new task uses this text. The original text makes it the original again. */
 export function changePrompt(role, text) {
+  checkPrompt(role, text)
+  keepPrompt(role, text)
+}
+
+/** Refuses a text that wouldn't work. Returns it as it's kept, or null when it's the original. */
+export function checkPrompt(role, text) {
   if (!ROLES.includes(role)) throw new Problem("There's no such prompt.")
   check(role, text)
-  keepPrompt(role, text)
+  return tidy(text) === originalPrompt(role) ? null : tidy(text)
 }
 
 /** Whose text the person has changed. */

@@ -40,8 +40,8 @@ function save(chosen) {
 }
 
 /** What the model is called that an agent starts with in this seat. Nothing when Orca can't tell. */
-export async function nameOfModel(seat, agent, workspace, orca) {
-  const { model } = chosenModels()[seat]?.[agent] ?? {}
+export async function nameOfModel(seat, agent, workspace, orca, chosen = chosenModels()) {
+  const { model } = chosen[seat]?.[agent] ?? {}
   const list = await orca.models(agent, workspace).catch(() => [])
   return list.find(({ id, isDefault }) => (model ? id === model : isDefault))?.label ?? model ?? ''
 }

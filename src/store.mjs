@@ -1,8 +1,8 @@
 // One folder per run, outside every project: ~/.adversarial-collab/runs/<run>/run.json
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { join, relative } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Problem } from './problem.mjs'
 
@@ -85,8 +85,18 @@ export const branchesOf = (commits) => [...new Set(commits.map(({ branch }) => b
 /** The link of each repository's pull request, or null when it has none. Up to version 1.1 there was only one. */
 export const pullRequestsOf = (run) => run.pullRequests ?? (run.pullRequest ? { '': run.pullRequest } : {})
 
-/** Newest first. */
-export function listRuns() {
+/** A task in the queue has a run too, from the moment it's added. It gets this when its chats start to open. */
+export const startedAt = (run) => run.startedAt ?? run.createdAt
+const hasStarted = ({ status }) => !['queued', 'cancelled'].includes(status)
+
+/** Those that have started, newest first. One that never got going is left out once another try took its place. */
+export const listRuns = () => allRuns().filter((run) => hasStarted(run) && !run.replacedBy)
+
+/** The runs in one workspace. Paths can be written in more than one way. */
+export const isIn = (path) => (run) => relative(run.workspace, path) === ''
+
+/** Also those that wait in a queue, or were taken out of it. */
+export function allRuns() {
   let ids = []
   try {
     ids = readdirSync(runsFolder())
@@ -101,7 +111,7 @@ export function listRuns() {
         return []
       }
     })
-    .sort((a, b) => b.createdAt - a.createdAt)
+    .sort((a, b) => startedAt(b) - startedAt(a))
 }
 
 /**
@@ -110,7 +120,7 @@ export function listRuns() {
  */
 export async function updateRun(id, change) {
   loadRun(id)
-  const lock = await takeLock(id)
+  const lock = await takeLock(join(runFolder(id), 'lock'), 'this run')
   try {
     const run = loadRun(id)
     const saveIfMine = () => {
@@ -120,6 +130,23 @@ export async function updateRun(id, change) {
     const result = await change(run, saveIfMine)
     saveIfMine()
     return result
+  } finally {
+    lock.release()
+  }
+}
+
+/**
+ * Does something while no task can start in this workspace, and nothing in its queue can change. Whoever also
+ * needs a run's own lock takes this one first.
+ */
+export async function lockWorkspace(path, action) {
+  const folder = join(dataFolder(), 'workspaces')
+  mkdirSync(folder, { recursive: true })
+  const real = realpathSync.native(path)
+  const place = process.platform === 'win32' ? real.toLowerCase() : real
+  const lock = await takeLock(join(folder, createHash('sha256').update(place).digest('hex').slice(0, 16)), 'this workspace')
+  try {
+    return await action()
   } finally {
     lock.release()
   }
@@ -168,12 +195,8 @@ export function replaceFile(file, text) {
   }
 }
 
-/**
- * A lock is only taken over when its process is gone. Two commands that notice that in the same
- * instant could both take it. That needs a crash and split-second timing, so it isn't handled.
- */
-async function takeLock(id) {
-  const file = join(runFolder(id), 'lock')
+/** A lock is only taken over when its process is gone. `what` is what it's for, in words. */
+async function takeLock(file, what) {
   const mine = JSON.stringify({ pid: process.pid, key: shortId() })
   const isMine = () => {
     try {
@@ -190,12 +213,33 @@ async function takeLock(id) {
     } catch (error) {
       if (!['EEXIST', 'EPERM', 'EACCES'].includes(error.code)) throw error
     }
-    if (isAbandoned(file)) rmSync(file, { force: true })
-    else if (Date.now() > giveUpAt) {
-      throw new Problem(`Another collab command is busy with this run. Try again in a minute. If none is running, delete ${file.replaceAll('\\', '/')}`)
+    if (!removeAbandoned(file) && Date.now() > giveUpAt) {
+      throw new Problem(`Another collab command is busy with ${what}. Try again in a minute. If none is running, delete ${file.replaceAll('\\', '/')}`)
     }
     await sleep(100)
   }
+}
+
+/**
+ * Two processes can notice at once that a lock's owner is gone. Only one of them can make the second file, and
+ * only that one looks again and deletes the lock. So nobody deletes a lock that somebody else has just taken.
+ */
+function removeAbandoned(file) {
+  if (!isAbandoned(file)) return false
+  const turn = `${file}.gone`
+  try {
+    writeFileSync(turn, '', { flag: 'wx' })
+  } catch {
+    // One that died right there left this file behind.
+    if (isOlderThan(turn, 60_000)) rmSync(turn, { force: true })
+    return false
+  }
+  try {
+    if (isAbandoned(file)) rmSync(file, { force: true })
+  } finally {
+    rmSync(turn, { force: true })
+  }
+  return true
 }
 
 function isAbandoned(file) {
@@ -204,6 +248,14 @@ function isAbandoned(file) {
     return false
   } catch (error) {
     return error.code === 'ESRCH'
+  }
+}
+
+function isOlderThan(file, ms) {
+  try {
+    return Date.now() - statSync(file).mtimeMs > ms
+  } catch {
+    return false
   }
 }
 

@@ -9,14 +9,14 @@ import { fillPrompt } from './prompts.mjs'
 import { titleOf } from './start.mjs'
 import { fitsInACommand } from './text.mjs'
 
-/** Opens the chat behind the others. `mark` is the tag around its answer, and `model` is who the prompt is for. */
-export async function refine({ task, lead, agent, workspace }, orca = realOrca) {
+/** Opens the chat behind the others. `mark` is the tag around its answer, and `model` is who the prompt is for. A task for the queue has its own `chosen` models. */
+export async function refine({ task, lead, agent, workspace, chosen }, orca = realOrca) {
   if (!task.trim()) throw new Problem('Write what you want done first.')
   if (![lead, agent].every((name) => Object.hasOwn(AGENTS, name))) throw new Problem("There's no such agent.")
   if (!(await orca.installedAgents()).includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
   const [[{ model, effort }], leadModel] = await Promise.all([
     setupsFor([{ seat: 'refiner', agent, who: 'the refiner' }], chosenModels(), workspace, orca),
-    nameOfModel('lead', lead, workspace, orca)
+    nameOfModel('lead', lead, workspace, orca, chosen)
   ])
   // A task can be about a tag like this one. Otherwise it's a plain one, because small models get others wrong.
   let mark = 'improved_prompt'

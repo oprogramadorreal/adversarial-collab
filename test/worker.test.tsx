@@ -38,7 +38,7 @@ async function until(isTrue: () => boolean) {
 
 test('a run shows up at once, and then as its chats open', async () => {
   const cli = await open([newFolder()])
-  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, paused: [], hasCommand: false, chosen: {}, edited: [] })
+  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, paused: [], tasks: [], last: null, main: null, hasCommand: false, chosen: {}, edited: [] })
   const view = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   assert.deepEqual(view.agents.map(({ doing }) => doing), ['Opening', 'Opening'])
   await until(() => loadRun(view.id).status === 'running')

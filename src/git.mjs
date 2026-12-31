@@ -8,7 +8,7 @@ import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
 
 /** Runs a command, and says how it ended instead of failing. */
-function run(command, args, cwd, timeoutMs) {
+export function run(command, args, cwd, timeoutMs) {
   return new Promise((resolve) => {
     const options = {
       cwd,
@@ -23,10 +23,18 @@ function run(command, args, cwd, timeoutMs) {
 }
 
 /** What Git answers, or null when it can't. */
-async function git(cwd, ...args) {
+export async function git(cwd, ...args) {
   const { error, stdout } = await run('git', args, cwd, 60_000)
   return error ? null : stdout
 }
+
+/** Has Git change something. Checking out a big project can take minutes. If it refuses, what it says comes after `what`. */
+export async function changeGit(cwd, what, ...args) {
+  const { error, stderr } = await run('git', args, cwd, 10 * 60_000)
+  if (error) throw new Problem(`${what} ${(stderr || error.message).trim().split('\n').slice(0, 6).join('\n').replace(/^(error|fatal): /, 'Git says: ')}`)
+}
+
+export const ghProgram = () => process.env.GH_PATH || 'gh'
 
 /** GitHub's command line says one of these about a repository that isn't on GitHub, or that it can't see. */
 const NOT_THERE = /gh auth login|Could not resolve to a Repository/
@@ -35,11 +43,11 @@ const NOT_THERE = /gh auth login|Could not resolve to a Repository/
  * What GitHub answers. When `isOptional`, null means that its command line isn't installed or can't
  * see this repository.
  */
-async function gitHub(cwd, isOptional, ...args) {
-  const { error, stdout, stderr } = await run(process.env.GH_PATH || 'gh', args, cwd, 20_000)
+export async function gitHub(cwd, isOptional, ...args) {
+  const { error, stdout, stderr } = await run(ghProgram(), args, cwd, 20_000)
   if (!error) return stdout
   if (isOptional && (error.code === 'ENOENT' || NOT_THERE.test(stderr))) return null
-  const reason = (stderr || error.message).split('\n', 1)[0]
+  const reason = error.code === 'ENOENT' ? "Its command line, gh, isn't installed." : (stderr || error.message).split('\n', 1)[0]
   throw new Problem(`Couldn't ask GitHub about the pull request. Try again. ${reason}`, { isTemporary: true })
 }
 
@@ -205,7 +213,14 @@ function inAShell(name) {
   return `'${name}'`
 }
 
-async function mainBranchOf(folder, remote) {
+/** The default branch's name, if this folder knows it without asking anybody. */
+export async function knownMainBranch(folder) {
+  const remote = (await remotesOf(folder))[0]?.name
+  if (!remote) return mainBranchOf(folder)
+  return (await git(folder, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`))?.slice(remote.length + 1) || null
+}
+
+export async function mainBranchOf(folder, remote) {
   if (remote) {
     const known = await git(folder, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`)
     if (known) return known.slice(remote.length + 1)
@@ -242,13 +257,18 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
   if (branch === mainBranch && start.head) throw new Problem(`You're on ${branch}. Move your work to its own branch first.`)
   refuseLooseChanges(changes, start.changes)
 
+  const { onto } = start
+  if (onto?.branch === branch) throw new Problem(`You're on ${branch}, which belongs to the task before this one. Move your work to its own branch, made from there.`)
+
   let pullRequest = null
   if (goal === 'pr') {
     const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
     pullRequest = await openPullRequest(workspace, pushedAs, head, known)
   }
+  const parent = onto && (await lookAtParent(workspace, { onto, commit: head, into: pullRequest?.into, remote, mainBranch }))
+  if (parent?.trouble) throw new Problem(stackTrouble(parent.trouble, onto, pullRequest))
   // What counts is what the pull request changes, and only GitHub knows that for sure.
-  const base = pullRequest?.base ?? (await baseOf(workspace, remote, mainBranch, start))
+  const base = pullRequest?.base ?? parent?.tip ?? (await baseOf(workspace, remote, mainBranch, start))
   if (base === head) throw new Problem(`${branch} has no commits of its own yet.`)
   return { id: head, base, branch, changes, pullRequest: pullRequest?.url ?? null }
 }
@@ -306,6 +326,45 @@ async function pullRequestFrom({ workspace, addresses, branch, commit, known }) 
   throw new Problem(`${own[0].url} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
 }
 
+const stackTrouble = (trouble, { name, remote }, pullRequest) =>
+  ({
+    behind: `${name} has commits that your branch doesn't have, so nobody can review yours on top of it. Bring them in first.`,
+    elsewhere: `Your pull request goes into ${pullRequest?.into}, but the user wants it to go into ${name}. Change that first: gh pr edit ${pullRequest?.url} --base ${inAShell(name)}`,
+    gone: `${name}, the branch that this builds on, is no longer ${remote ? `on ${remote}` : 'there'}, and it wasn't merged. Tell the user.`
+  })[trouble]
+
+/**
+ * Whether this commit still builds on the branch it was made from, which is another task's. `tip` is that
+ * branch's newest commit when it does. Once that branch was merged, the main one takes its place, so a pull
+ * request can go there. Otherwise `trouble` says what's wrong. `into` is where the pull request goes, if there is one.
+ */
+export async function lookAtParent(folder, { onto, commit, into, remote, mainBranch }) {
+  const tip = onto.remote ? await tipOnRemote(folder, onto.remote, onto.name) : await tipOf(folder, onto.branch)
+  const isOnTop = Boolean(tip) && (await contains(folder, commit, tip))
+  if (isOnTop && (!into || into === onto.name)) return { tip }
+  if (await wasMerged(folder, onto, remote, mainBranch)) return !into || [onto.name, mainBranch].includes(into) ? { tip: null } : { trouble: 'elsewhere' }
+  return { trouble: !tip ? 'gone' : isOnTop ? 'elsewhere' : 'behind' }
+}
+
+async function wasMerged(folder, { pullRequest, commit }, remote, mainBranch) {
+  if (pullRequest) return JSON.parse(await gitHub(folder, false, 'pr', 'view', pullRequest, '--json', 'state')).state === 'MERGED'
+  if (remote) await git(folder, 'fetch', '--quiet', remote, trackingSpec(remote, mainBranch))
+  return contains(folder, remote ? `refs/remotes/${remote}/${mainBranch}` : `refs/heads/${mainBranch}`, commit)
+}
+
+/** What a fetch of one branch leaves behind, also in a project that usually fetches something else. */
+export const trackingSpec = (remote, branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`
+
+/** Whether `commit` has `other` in its history. Also no when this folder doesn't have one of them. */
+export const contains = async (folder, commit, other) => (await git(folder, 'merge-base', '--is-ancestor', other, commit)) !== null
+
+/** The newest commit of a branch on a remote right now, or null when it isn't there. */
+export async function tipOnRemote(folder, remote, branch) {
+  const listed = await git(folder, 'ls-remote', remote, `refs/heads/${branch}`)
+  if (listed === null) throw new Problem(`Couldn't reach ${remote} to look at ${branch}. Try again.`, { isTemporary: true })
+  return listed.split('\t')[0] || null
+}
+
 /** Where the branch left the main one, or the commit this run started from. */
 async function baseOf(workspace, remote, mainBranch, start) {
   if (!start.head) return EMPTY_TREE
@@ -347,10 +406,15 @@ async function openPullRequest(workspace, branch, commit, known) {
     if (!open.some(({ url }) => url === known)) return null
     throw new Problem(`${known} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
   }
-  const { hostname, pathname } = new URL(pullRequest.url)
+  const { url, baseRefName: into } = pullRequest
+  return { url, into, base: await mergeBaseOf(workspace, url, into, commit) }
+}
+
+/** Where this commit left the branch that its pull request goes into. */
+export function mergeBaseOf(folder, url, into, commit) {
+  const { hostname, pathname } = new URL(url)
   const [, owner, repo] = pathname.split('/')
-  const compare = `repos/${owner}/${repo}/compare/${encodeURIComponent(pullRequest.baseRefName)}...${commit}`
-  return { url: pullRequest.url, base: await gitHub(workspace, false, 'api', '--hostname', hostname, compare, '--jq', '.merge_base_commit.sha') }
+  return gitHub(folder, false, 'api', '--hostname', hostname, `repos/${owner}/${repo}/compare/${encodeURIComponent(into)}...${commit}`, '--jq', '.merge_base_commit.sha')
 }
 
 /**

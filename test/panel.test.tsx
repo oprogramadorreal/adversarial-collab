@@ -1,20 +1,20 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { Agent, ChosenModels, ModelChoice, Pause, Prompt, Refined, Review, Role, View } from '../src/protocol'
+import type { Agent, Before, ChosenModels, ModelChoice, Pause, Prompt, QueuedForm, Refined, Review, Role, TaskLine, View } from '../src/protocol'
 import { MODELS } from './helpers.mjs'
 
 const TEXT = { label: 'What do you want done?' }
 const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThisComputer: true }
 const running: View = {
-  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, mayStillWork: false, notices: [], stops: [],
+  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, state: { text: 'Working', tone: 'accent' }, isOver: false, isApproved: false, mayStillWork: false, notices: [], stops: [],
   chats: ['lead-id', 'reviewer-id'],
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', doing: 'Working', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer', setup: null, doing: 'Writing its own take', tone: 'accent' }
   ],
-  finished: '', rounds: [], pullRequests: [], plan: null, retry: null
+  finished: '', rounds: [], pullRequests: [], builtOn: [], queued: null, isFromQueue: false, plan: null, retry: null
 }
 const roundOf = (number: number, more = {}): View['rounds'][number] =>
   ({ number, title: `Round ${number}: blocked`, summary: '', detail: 'Commit 4f1c2ab.', startedAt: Date.now() - 4 * 60_000, isOpen: false, ...more })
@@ -26,16 +26,18 @@ afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. Antigravity is only there with `hasAntigravity`. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; texts?: Partial<Record<Role, string>>; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; paused?: Pause[]; branch?: string | null; hasAntigravity?: boolean } = {}) {
+  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; texts?: Partial<Record<Role, string>>; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; paused?: Pause[]; branch?: string | null; hasAntigravity?: boolean
+  tasks?: TaskLine[]; last?: Before; runs?: Record<string, View>; queue?: (input: any) => { id: string }; form?: QueuedForm; cancel?: (runId: string) => void; again?: (input: any) => { id: string }; checked?: string | null } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
     ({ role, text: world.texts?.[role] ?? `${role} {{task}}`, original: `${role} {{task}}`, isOwn: world.texts?.[role] !== undefined, results, problem: '' })
   const host = mockHost({
     requests: {
-      'collab.look': async ({ workspaceId }) => {
+      'collab.look': async ({ workspaceId, runId }) => {
         await world.before?.('look', workspaceId)
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
-        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.run ?? null), paused: isElsewhere ? [] : (world.paused ?? []), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {}, edited: Object.keys(world.texts ?? {}) as Role[] }
+        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.runs?.[runId ?? ''] ?? world.run ?? null), paused: isElsewhere ? [] : (world.paused ?? []),
+          tasks: isElsewhere ? [] : (world.tasks ?? []), last: isElsewhere ? null : (world.last ?? null), main: 'main', hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {}, edited: Object.keys(world.texts ?? {}) as Role[] }
       },
       'collab.models': async ({ workspaceId }) => {
         await world.before?.('models', workspaceId)
@@ -81,6 +83,26 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
       'collab.reviews': async (input) => {
         await world.before?.('reviews', input)
         return world.reviews ?? []
+      },
+      'collab.queue': async (input) => {
+        if (world.refuse) throw new Error(world.refuse)
+        return world.queue?.(input) ?? { id: 'queued-1' }
+      },
+      'collab.queued': () => {
+        if (!world.form) throw new Error('It has started already.')
+        return world.form
+      },
+      'collab.cancel': ({ runId }) => {
+        world.cancel?.(runId)
+        return null
+      },
+      'collab.again': (input) => {
+        if (world.refuse) throw new Error(world.refuse)
+        return world.again?.(input) ?? { id: 'again-1' }
+      },
+      'collab.checkPrompt': ({ text }) => {
+        if (world.refuse) throw new Error(world.refuse)
+        return world.checked === undefined ? text : world.checked
       },
       'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
       'collab.prompts': async ({ lead, reviewers }) => {

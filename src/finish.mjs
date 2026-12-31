@@ -1,0 +1,149 @@
+// Whether a task is really over, so that the next one in the queue can start. An approval isn't enough: after it,
+// the lead still has to see that the checks pass and mark the pull request ready. All of that shows in Git and on
+// GitHub, so nobody has to take the lead's word for it.
+import { join } from 'node:path'
+import { lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, tipOnRemote } from './git.mjs'
+import { checksOf, findPullRequest, lookAtPullRequest } from './github.mjs'
+import { Problem } from './problem.mjs'
+import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
+import { shortList } from './text.mjs'
+import { approvedRound, isStuck, mayStillWork } from './view.mjs'
+
+/** A review can run in the background. Then the lead is idle when the approval comes, and wakes up a moment later. */
+export const QUIET_MS = 20_000
+
+/** The chats of a run, the lead first. */
+export const chatsOf = (run) => [{ ...run.lead, letter: 'lead', name: 'the lead' }, ...run.reviewers].filter(({ sessionId }) => sessionId)
+
+/**
+ * What a finished task left behind, as { repo, branch, commit, remote, name, isFork, pullRequest, isMerged } for each
+ * repository. `name` is what the branch is called on that remote. A plan leaves nothing. When the task isn't
+ * over, or nobody can tell, it throws the reason in words for the user. `chats` is Orca's list of open agents.
+ */
+export async function endOf(run, { chats, quietMs = QUIET_MS, now = Date.now() }) {
+  refuseUnlessApproved(run, chats, now)
+  refuseWhileBusy(run, chats)
+  const round = approvedRound(run)
+  if (now - (round.approvedAt ?? 0) < quietMs) throw new Problem(`"${run.title}" has just been approved, and its lead may still have something to do.`)
+  const ends = []
+  for (const commit of commitsOf(run, round)) {
+    try {
+      ends.push(await endIn(run, commit))
+    } catch (error) {
+      if (commit.repo && error instanceof Problem) throw new Problem(`In ${commit.repo}: ${error.message}`, error)
+      throw error
+    }
+  }
+  return ends
+}
+
+function refuseUnlessApproved(run, chats, now) {
+  const refuse = (text) => {
+    throw new Problem(text)
+  }
+  const name = `"${run.title}"`
+  if (mayStillWork(run, now)) refuse(`Nobody knows if the lead of ${name} got its task. Look at its tab.`)
+  if (run.status === 'failed' || isStuck(run, now)) refuse(`${name} couldn't start.`)
+  if (run.status === 'starting') refuse(`${name} is still opening its chats.`)
+  if (stopsOf(run).length) refuse(`${name} is paused, because a reviewer was stopped. Let it go on first.`)
+  if (run.status === 'approved') return
+  if (run.status === 'needs-human') refuse(`${name} ended without an approval. Ask its lead for another review.`)
+  const stateOf = ({ sessionId }) => chats.find(({ orcaSessionId }) => orcaSessionId === sessionId)?.state
+  const states = chatsOf(run).map(stateOf)
+  if (states.some((state) => ['blocked', 'waiting'].includes(state))) refuse(`${name} needs you in one of its tabs.`)
+  if (!states[0]) refuse(`${name} isn't approved yet, and its lead's tab is closed. Open that chat again and tell it to go on.`)
+  if (!states.includes('working')) refuse(`The lead of ${name} stopped before an approval. Its tab shows why.`)
+  refuse(`${name} is still going.`)
+}
+
+function refuseWhileBusy(run, chats) {
+  for (const { sessionId, name } of chatsOf(run)) {
+    const state = chats.find(({ orcaSessionId }) => orcaSessionId === sessionId)?.state
+    const who = name === 'Reviewer' ? 'the reviewer' : name
+    if (state === 'working') throw new Problem(`"${run.title}" is approved, but ${who} is still working.`)
+    if (['blocked', 'waiting'].includes(state)) throw new Problem(`"${run.title}" is approved, but ${who} needs you in its tab.`)
+  }
+}
+
+async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
+  const folder = join(run.workspace, repo)
+  const title = `"${run.title}"`
+  const start = repo ? (run.start.repos[repo] ?? {}) : run.start
+  const end = { repo, branch, commit, base, remote: null, name: branch, isFork: false, pullRequest: null, isMerged: false }
+  const isPullRequest = isPushed && run.goal !== 'current-branch'
+
+  if (isPushed) {
+    const known = pullRequestsOf(run)[repo]
+    const url = known ?? (await findPullRequest(folder, branch, commit).catch((error) => {
+      // Work on the user's branch often has none. Only what is waited for has to be seen.
+      if (isPullRequest) throw error
+      return null
+    }))
+    if (!url && isPullRequest) throw new Problem(`${title} has no pull request yet.`)
+    if (url) end.pullRequest = await lookAtPullRequest(folder, url)
+    // One that the user's branch had before says nothing about this commit once it's closed.
+    const { state, headRefOid } = end.pullRequest ?? {}
+    if (!isPullRequest && (state === 'CLOSED' || (state === 'MERGED' && headRefOid !== commit))) end.pullRequest = null
+  }
+
+  const { pullRequest } = end
+  if (pullRequest?.state === 'MERGED') {
+    if (pullRequest.headRefOid !== commit) throw new Problem(`The pull request of ${title} was merged with commits that nobody approved. The approval was for ${short(commit)}.`)
+    end.isMerged = true
+  } else {
+    await refuseIfMoved(folder, { title, branch, commit })
+    if (pullRequest) await refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine: !isPullRequest, onto: start.onto })
+    else if (start.onto && run.goal !== 'current-branch') await refuseUnlessOnTop(folder, start.onto, { title, commit })
+  }
+
+  if (isPushed) {
+    end.isFork = Boolean(isPullRequest && pullRequest.isCrossRepository)
+    if (isPullRequest) end.name = pullRequest.headRefName
+    end.remote = isPullRequest ? await remoteOf(folder, end.isFork ? null : pullRequest.url) : (start.remote ?? (await remoteOf(folder)))
+    if (!isPullRequest && !end.isMerged && (await tipOnRemote(folder, end.remote, branch)) !== commit) {
+      throw new Problem(`${branch} on ${end.remote} is no longer the commit of ${title} that was approved, ${short(commit)}.`)
+    }
+  }
+  return end
+}
+
+const short = (commit) => commit.slice(0, 7)
+const AGAIN = 'Ask its lead to run the review again.'
+
+async function refuseIfMoved(folder, { title, branch, commit }) {
+  const tip = await tipOf(folder, branch)
+  // Somebody can have deleted it here. For a pull request, what counts is on GitHub.
+  if (tip && tip !== commit) throw new Problem(`${branch} has new commits since the approval of ${title}, which was for ${short(commit)}. ${AGAIN}`)
+}
+
+async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine, onto }) {
+  const its = `The pull request of ${title}`
+  const { url, state, isDraft, headRefOid, baseRefName } = pullRequest
+  if (state === 'CLOSED') throw new Problem(`${its} was closed without being merged.`)
+  if (headRefOid !== commit) throw new Problem(`${its} has other commits than the one that was approved, ${short(commit)}. ${AGAIN}`)
+  const { failed, pending } = await checksOf(folder, url)
+  if (failed.length) throw new Problem(`${its} has checks that didn't pass: ${shortList(failed)}.`)
+  if (pending.length) throw new Problem(`${its} has checks that aren't done: ${shortList(pending)}.`)
+  // The user's own pull request can stay a draft, and can have a lot from before this task.
+  if (isDraftFine) return
+  if (isDraft) throw new Problem(`${its} is still a draft. Its lead marks it ready when everything is done.`)
+  if (onto) await refuseUnlessOnTop(folder, onto, { title, commit, into: baseRefName })
+  if ((await mergeBaseOf(folder, url, baseRefName, commit)) !== base) throw new Problem(`${its} is compared with something else since the approval, because the branch it goes into changed. ${AGAIN}`)
+}
+
+/** A task that was built on another one's branch has to be on top of it, as long as that one isn't merged. */
+async function refuseUnlessOnTop(folder, onto, { title, commit, into }) {
+  const remote = (await remotesOf(folder))[0]?.name
+  const { trouble } = await lookAtParent(folder, { onto, commit, into, remote, mainBranch: await mainBranchOf(folder, remote) })
+  if (trouble === 'behind') throw new Problem(`${onto.name} has new commits, and ${title}, which is built on it, doesn't have them. Ask its lead to bring them in and run the review again.`)
+  if (trouble === 'elsewhere') throw new Problem(`The pull request of ${title} goes into ${into} now, and not into ${onto.name}, which isn't merged.`)
+  if (trouble) throw new Problem(`${onto.name}, which ${title} is built on, is gone, and it wasn't merged.`)
+}
+
+/** The remote that has this pull request's repository, or else the first one. */
+export async function remoteOf(folder, url) {
+  const remotes = await remotesOf(folder)
+  const wanted = url && new URL(url).pathname.split('/').slice(1, 3).join('/').toLowerCase()
+  const nameOf = (address) => address.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/').toLowerCase()
+  return (remotes.find((remote) => wanted && nameOf(remote.url) === wanted) ?? remotes[0])?.name ?? null
+}

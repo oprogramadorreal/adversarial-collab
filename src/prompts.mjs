@@ -39,7 +39,7 @@ export function fill(template, values, source = '') {
   return out + text.slice(from)
 }
 
-const tidy = (text) => text.replaceAll('\r\n', '\n').trim()
+export const tidy = (text) => text.replaceAll('\r\n', '\n').trim()
 const read = (file) => tidy(readFileSync(file, 'utf8'))
 
 export const originalPrompt = (name) => read(new URL(`../prompts/${name}.md`, import.meta.url))
