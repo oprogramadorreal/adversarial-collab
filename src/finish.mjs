@@ -12,15 +12,20 @@ import { approvedRound, isStuck, mayStillWork } from './view.mjs'
 /** A review can run in the background. Then the lead is idle when the approval comes, and wakes up a moment later. */
 export const QUIET_MS = 20_000
 
-/** What a chat is doing: working, blocked, waiting or done. Orca's list only has open tabs, but one that was closed can still be working. */
+/**
+ * What a chat is doing: working, blocked, waiting or done. Orca's list only has open tabs, but one that was closed can
+ * still be working. Without a state, Orca doesn't know, like when the last thing in there was a /compact.
+ */
 export async function stateOf(sessionId, { chats, orca }) {
   const open = chats.find(({ orcaSessionId }) => orcaSessionId === sessionId)
-  if (open) return open.state
+  if (open) return open.state ?? 'unknown'
   const { state } = await orca.read(sessionId, 1).catch((error) => {
-    if (orca.isGone(error)) return {}
+    // There's no such chat any more, so nobody works in it.
+    if (orca.isGone(error)) return { state: 'done' }
+    if (orca.isNoChat(error)) return {}
     throw error
   })
-  return ['working', 'blocked', 'waiting'].includes(state) ? state : 'closed'
+  return state === 'done' ? 'closed' : (state ?? 'unknown')
 }
 
 /**
@@ -28,15 +33,9 @@ export async function stateOf(sessionId, { chats, orca }) {
  * repository. `name` is what the branch is called on that remote. A plan leaves nothing. When the task isn't
  * over, or nobody can tell, it throws the reason in words for the user. `chats` is Orca's list of open agents.
  */
-export async function endOf(run, { chats, orca, quietMs = QUIET_MS, now = Date.now() }) {
-  const agents = [{ ...run.lead, name: 'the lead' }, ...run.reviewers].filter(({ sessionId }) => sessionId)
-  const states = await Promise.all(agents.map(({ sessionId }) => stateOf(sessionId, { chats, orca })))
-  refuseUnlessApproved(run, states, now)
-  refuseWhileBusy(run, agents, states)
-  const round = approvedRound(run)
-  if (now - (round.approvedAt ?? 0) < quietMs) throw new Problem(`"${run.title}" has just been approved, and its lead may still have something to do.`)
+export async function endOf(run, context) {
   const ends = []
-  for (const commit of commitsOf(run, round)) {
+  for (const commit of commitsOf(run, await lastRoundOf(run, context))) {
     try {
       ends.push(await endIn(run, commit))
     } catch (error) {
@@ -45,6 +44,17 @@ export async function endOf(run, { chats, orca, quietMs = QUIET_MS, now = Date.n
     }
   }
   return ends
+}
+
+/** The approval that a task ended with, when nobody works on it any more. Otherwise it throws why not. It only asks Orca, so it's quick. */
+export async function lastRoundOf(run, { chats, orca, quietMs = QUIET_MS, now = Date.now() }) {
+  const agents = [{ ...run.lead, name: 'the lead' }, ...run.reviewers]
+  const states = await Promise.all(agents.map(({ sessionId }) => (sessionId ? stateOf(sessionId, { chats, orca }) : 'unknown')))
+  refuseUnlessApproved(run, states, now)
+  refuseWhileBusy(run, agents, states)
+  const round = approvedRound(run)
+  if (now - (round.approvedAt ?? 0) < quietMs) throw new Problem(`"${run.title}" has just been approved, and its lead may still have something to do.`)
+  return round
 }
 
 function refuseUnlessApproved(run, states, now) {
@@ -59,7 +69,7 @@ function refuseUnlessApproved(run, states, now) {
   if (run.status === 'approved') return
   if (run.status === 'needs-human') refuse(`${name} ended without an approval. Ask its lead for another review.`)
   if (states.some((state) => ['blocked', 'waiting'].includes(state))) refuse(`${name} needs you in one of its tabs.`)
-  if (states[0] === 'closed') refuse(`${name} isn't approved yet, and its lead's tab is closed. Open that chat again and tell it to go on.`)
+  if (['closed', 'unknown'].includes(states[0])) refuse(`${name} isn't approved yet, and its lead's tab is closed. Open that chat again and tell it to go on.`)
   if (!states.includes('working')) refuse(`The lead of ${name} stopped before an approval. Its tab shows why.`)
   refuse(`${name} is still going.`)
 }
@@ -70,6 +80,7 @@ function refuseWhileBusy(run, agents, states) {
     const who = name === 'Reviewer' ? 'the reviewer' : name
     if (state === 'working') throw new Problem(`"${run.title}" is approved, but ${who} is still working.`)
     if (['blocked', 'waiting'].includes(state)) throw new Problem(`"${run.title}" is approved, but ${who} needs you in its tab.`)
+    if (state === 'unknown') throw new Problem(`"${run.title}" is approved, but nobody can tell if ${who} is still working. If its tab is closed, open that chat again.`)
   }
 }
 

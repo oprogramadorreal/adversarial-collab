@@ -89,6 +89,9 @@ export const mayHaveOpened = (error) => isTemporary(error) || ['agent_session_op
 /** The chat no longer exists. One with a closed tab still does. */
 export const isGone = (error) => error?.code === 'agent_unknown'
 
+/** It never was one in Orca, like when somebody runs the commands in another terminal. */
+export const isNoChat = (error) => error?.code === 'agent_invalid_id'
+
 /** Orca also says that about a chat that's fine, when it can't open its records. So it has to say it three times. */
 async function callChat(args, timeoutMs) {
   for (let triesLeft = 2; ; triesLeft--) {

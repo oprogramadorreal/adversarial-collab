@@ -9,11 +9,11 @@ import { addCommand, hasCommand, removeCommand } from './install.mjs'
 import { chooseModel, chooseReviewers, chosenModels } from './models.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { addTask, cancelTask, changeTask, formOf, goThrough, lastIn, oneBefore, placeLater, queueAgain, queueIn, settingsOf, tasksIn } from './queue.mjs'
+import { addTask, cancelTask, changeTask, formOf, goThrough, lastIn, placeLater, queueAgain, queueIn, queuedView, settingsOf, tasksIn } from './queue.mjs'
 import { refine, refined } from './refine.mjs'
 import { changePrompt, checkPrompt, editedPrompts, resetPrompts, seePrompts, settingsNow, startRun } from './start.mjs'
 import { allRuns, commitsOf, isIn, listRuns, loadRun, resume, runsFolder } from './store.mjs'
-import { approvedRound, isStuck, pauseOf, queuedViewOf, reviewsOf, shownBefore, viewOf } from './view.mjs'
+import { approvedRound, isStuck, pauseOf, reviewsOf, shownBefore, viewOf } from './view.mjs'
 
 let watcher
 let queues
@@ -47,7 +47,7 @@ export const workerWith = (cli, { everyMs = 30_000, quietMs } = {}) => (orca) =>
     const picked = all.find((run) => run.id === runId && run.status !== 'cancelled' && !run.replacedBy) ?? runs[0]
     const [chats, main] = await Promise.all([cli.agents(), knownMainBranch(path)])
     const run = picked.status === 'queued'
-      ? queuedViewOf(picked, { previous: oneBefore(picked, all).previous, isNext: queueIn(path, all)[0] === picked, main })
+      ? queuedView(picked, all, { isNext: queueIn(path, all)[0] === picked, main })
       : await look(picked, all, chats)
     const isOpen = ({ lead }) => chats.some(({ orcaSessionId }) => orcaSessionId === lead.sessionId)
     const tasks = tasksIn(path, {

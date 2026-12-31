@@ -51,6 +51,32 @@ describe('changing the queue', { concurrency: 6 }, () => {
     await started(third)
   })
 
+  test('whoever lets one task be merged has not said that about what it is changed to', async () => {
+    const { folder, hub, first, add, change, waiting, started, approved } = await newQueue()
+    const second = await add({ task: 'Fix a typo in the docs' })
+    const third = await add({ task: 'Three', when: 'merged', merge: true, deleteBranch: true })
+    const fourth = await add({ task: 'Four', from: 'previous' })
+    await change(third, { task: 'Three, better', after: second })
+    await change(second, { task: 'Remove a feature', after: first })
+    const says = () => tasksIn(folder, { runs: allRuns(), isGoing: () => false, viewFor: (run) => viewOf(run), main: null }).filter(({ isQueued }) => isQueued).map(({ note }) => note)
+    const again = '"Remove a feature" has another text now, and this one merges it. Edit this task to choose again.'
+    assert.deepEqual(says(), ['Waits for "The first thing".', again, 'Waits for "Three, better", which waits too.'], 'long before its turn, and only there')
+    assert.equal(formOf(third).after, '')
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    await started(second)
+    await approved(second, 'b')
+    hub.set('b', { isDraft: false })
+    assert.equal(await waiting(third), again)
+    assert.deepEqual([hub.asked(), Boolean(hub.tip('b'))], [[], true])
+
+    await change(third, { task: 'Three, better', after: second })
+    assert.equal(formOf(third).after, second)
+    await started(third)
+    assert.deepEqual([hub.asked().length, hub.tip('b')], [1, null])
+    assert.equal(loadRun(fourth).status, 'queued')
+  })
+
   test('a changed task starts with what was changed, and in its old place', async () => {
     const { orca, folder, first, add, change, started, planned, textFor } = await plans()
     const second = await add({ task: 'Two', goal: 'plan' })
@@ -212,7 +238,7 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     assert.equal(oneBefore(loadRun(next.id)).previous.id, id)
     assert.deepEqual(listRuns().filter(({ workspace }) => workspace === folder).map((run) => run.id), [id])
     assert.equal(oneBefore(loadRun(next.id)).lost, 'was started again with another text', 'what was chosen about the first one is not about this one')
-    assert.equal(formOf(next.id).after, failed)
+    assert.equal(formOf(next.id).after, '')
   })
 
   /** A second task whose first chat takes so long to open that it looks as if Orca was gone. `meanwhile` happens before that chat is there. */

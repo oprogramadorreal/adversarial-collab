@@ -183,6 +183,7 @@ export function fakeOrca(answer = () => 'Fine.') {
     isTemporary: (error) => error.code === 'runtime_unavailable',
     mayHaveOpened,
     isGone: (error) => error.code === 'agent_unknown',
+    isNoChat: (error) => error.code === 'agent_invalid_id',
     /** The open tabs. A test closes one with `isClosed`. */
     agents: async () => [...chats.values()].filter(({ isClosed }) => !isClosed).map(({ id, agent, state, worktreeId, title }) => ({ orcaSessionId: id, agent, state, worktreeId, title })),
     installedAgents: async () => orca.installed,
@@ -240,6 +241,7 @@ export function fakeOrca(answer = () => 'Fine.') {
       return request.ended
     },
     async read(id) {
+      if (!chats.has(id)) throw Object.assign(new Error('This is not an Orca session ID.'), { code: 'agent_invalid_id' })
       const { entries, state, limited, isGone } = chats.get(id)
       if (isGone) throw gone()
       return { entries: entries.slice(-100), state, limited: limited || entries.length > 100 }

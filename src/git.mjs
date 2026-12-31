@@ -263,7 +263,7 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
   let pullRequest = null
   if (goal === 'pr') {
     const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
-    pullRequest = await openPullRequest(workspace, pushedAs, head, known)
+    pullRequest = await openPullRequest(workspace, { ...pushedAs, commit: head, known })
   }
   const parent = onto && (await lookAtParent(workspace, { onto, commit: head, into: pullRequest?.into, remote, mainBranch }))
   if (parent?.trouble) throw new Problem(stackTrouble(parent, onto, pullRequest))
@@ -310,6 +310,11 @@ async function pullRequestFrom({ workspace, addresses, branch, commit, known }) 
 export async function pullRequestsFrom({ workspace, addresses, branch, state = 'open', isOptional }) {
   const fields = 'url,state,headRefOid,headRepository,headRepositoryOwner'
   const all = JSON.parse((await gitHub(workspace, isOptional, 'pr', 'list', '--head', branch, '--state', state, '--limit', '1000', '--json', fields)) ?? '[]')
+  return comingFrom(workspace, addresses, all)
+}
+
+/** Those of these pull requests whose branch is in the repository at one of these addresses. */
+async function comingFrom(workspace, addresses, all) {
   if (!all.length) return []
   const from = (repos) => {
     const names = repos.map((repo) => repo?.toLowerCase())
@@ -343,27 +348,31 @@ export async function lookAtParent(folder, { onto, commit, into, remote, mainBra
   const tip = onto.remote ? await tipOnRemote(folder, onto.remote, onto.name) : await tipOf(folder, onto.branch)
   const isOnTop = Boolean(tip) && (await contains(folder, commit, tip))
   if (isOnTop && (!into || into === onto.name)) return { tip }
-  const took = await whoTookIt(folder, onto, remote, mainBranch)
+  const took = (await whoTookIt(folder, onto, remote, mainBranch)).map(({ branch }) => branch)
   if (!took.length) return { trouble: !tip ? 'gone' : isOnTop ? 'elsewhere' : 'behind', target: onto.name }
   return !into || [onto.name, ...took].includes(into) ? { tip: null } : { trouble: 'elsewhere', target: took.at(-1) }
 }
 
-/** The branches that this one was merged into, one after the other. In a stack that isn't the main one at once. */
+/** The commit that brought a pull request in. There's none of its own when somebody just pushed the work there. */
+const mergedAs = ({ mergeCommit, headRefOid }) => mergeCommit?.oid ?? headRefOid
+
+/** The branches that this one was merged into, one after the other, each with the commit that brought it in. In a stack that isn't the main one at once. */
 export async function whoTookIt(folder, { pullRequest, commit }, remote, mainBranch) {
   if (!pullRequest) {
     if (remote) await git(folder, 'fetch', '--quiet', remote, trackingSpec(remote, mainBranch))
-    return (await contains(folder, remote ? `refs/remotes/${remote}/${mainBranch}` : `refs/heads/${mainBranch}`, commit)) ? [mainBranch] : []
+    return (await contains(folder, remote ? `refs/remotes/${remote}/${mainBranch}` : `refs/heads/${mainBranch}`, commit)) ? [{ branch: mainBranch, commit }] : []
   }
   const branches = []
   const fields = 'url,state,baseRefName,headRefOid,mergeCommit,isCrossRepository'
   let found = JSON.parse(await gitHub(folder, false, 'pr', 'view', pullRequest, '--json', fields))
-  while (found?.state === 'MERGED' && !branches.includes(found.baseRefName)) {
-    const { baseRefName, mergeCommit } = found
-    branches.push(baseRefName)
+  while (found?.state === 'MERGED' && !branches.some(({ branch }) => branch === found.baseRefName)) {
+    const { baseRefName } = found
+    const commit = mergedAs(found)
+    branches.push({ branch: baseRefName, commit })
     // That branch can have been merged since then, with this work in it.
     const next = JSON.parse(await gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(pullRequest), '--head', baseRefName, '--state', 'merged', '--json', fields))
     found = null
-    for (const one of next) if (!found && !one.isCrossRepository && (await mergeBaseOf(folder, one.url, mergeCommit.oid, one.headRefOid)) === mergeCommit.oid) found = one
+    for (const one of next) if (!found && !one.isCrossRepository && (await mergeBaseOf(folder, one.url, commit, one.headRefOid)) === commit) found = one
   }
   return branches
 }
@@ -400,7 +409,7 @@ async function baseOf(workspace, remote, mainBranch, start) {
   return (mainBranch && (await git(workspace, 'merge-base', main, 'HEAD'))) || start.head
 }
 
-/** The branch's name on the remote, where its newest commit has to be. */
+/** What the branch is called on the remote, where its newest commit has to be, as { remote, branch }. */
 async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch }) {
   // Usually origin, under the same name. If the branch follows another one there, or a fork, that one
   // counts, except for the main branch, which is only where it came from.
@@ -413,7 +422,7 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
   if (listed === null) {
     throw new Problem(`Couldn't reach ${pushedTo} to check that your commit is pushed. Try again.`, { isTemporary: true })
   }
-  if (listed.split('\t')[0] === head) return name
+  if (listed.split('\t')[0] === head) return { remote: pushedTo, branch: name }
   const push = `git push -u ${pushedTo} ${branch}`
   throw new Problem(
     `Your latest commit, ${head.slice(0, 12)}, isn't on ${isElsewhere
@@ -424,12 +433,16 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
 
 /**
  * The open pull request that ends in this commit, and where its work left the branch it goes into.
- * Once a run knows its pull request, no longer seeing the repository isn't an answer.
+ * Once a run knows its pull request, no longer seeing the repository isn't an answer. A fork can have one from a
+ * branch with the same name and even the same commit, so it only counts when that's where this was pushed.
  */
-async function openPullRequest(workspace, branch, commit, known) {
-  const found = await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName')
+async function openPullRequest(workspace, { remote, branch, commit, known }) {
+  const found = await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName,isCrossRepository,headRepository,headRepositoryOwner')
   const open = JSON.parse(found ?? '[]')
-  const pullRequest = open.find(({ headRefOid }) => headRefOid === commit)
+  const complete = open.filter(({ headRefOid }) => headRefOid === commit)
+  const isClear = complete.length === 1 && !complete[0].isCrossRepository
+  const own = isClear ? complete : await comingFrom(workspace, (await wherePushed(workspace, remote, branch)).addresses, complete)
+  const pullRequest = own.find(({ url }) => url === known) ?? own[0] ?? complete.find(({ isCrossRepository }) => !isCrossRepository)
   if (!pullRequest) {
     if (!open.some(({ url }) => url === known)) return null
     throw new Problem(`${known} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })

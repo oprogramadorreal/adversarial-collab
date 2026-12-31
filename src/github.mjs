@@ -4,7 +4,7 @@
 import { ghProgram, gitHub, pullRequestsFrom, repositoryOf, run } from './git.mjs'
 import { Problem } from './problem.mjs'
 
-const FIELDS = 'url,state,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeStateStatus'
+const FIELDS = 'url,state,isDraft,headRefOid,headRefName,headRepository,headRepositoryOwner,baseRefName,isCrossRepository,mergeCommit,mergeStateStatus'
 
 export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(folder, false, 'pr', 'view', url, '--json', FIELDS))
 
@@ -26,10 +26,12 @@ export async function findPullRequest(folder, { addresses, branch, commit }) {
 /** The one that ends in this commit: an open one, or else one that was merged. */
 const withCommit = (all, commit) => ['OPEN', 'MERGED'].map((wanted) => all.find(({ state, headRefOid }) => state === wanted && headRefOid === commit)).find(Boolean)
 
-/** The pull request that took the place of this one, with the same branch and the same commit. */
-export async function findReplacement(folder, { url, headRefName, isCrossRepository }, commit) {
+/** The pull request that took the place of this one, with the same branch in the same repository, and the same commit. */
+export async function findReplacement(folder, old, commit) {
+  const { url, headRefName } = old
+  const placeOf = ({ isCrossRepository, headRepository, headRepositoryOwner }) => (isCrossRepository ? `${headRepositoryOwner?.login}/${headRepository?.name}` : 'the same')
   const all = JSON.parse(await gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(url), '--head', headRefName, '--state', 'all', '--json', FIELDS))
-  return withCommit(all.filter((one) => one.isCrossRepository === isCrossRepository), commit) ?? null
+  return withCommit(all.filter((one) => placeOf(one) === placeOf(old)), commit) ?? null
 }
 
 /** What its repository is like right now: its ID, its default branch, and how it usually merges. */
@@ -96,8 +98,9 @@ export async function deleteOnGitHub(folder, url, branch, commit) {
   if (await tipOnGitHub(folder, url, branch)) throw new Problem(`GitHub was asked to delete ${branch}, but it's still there.`)
 }
 
-/** The open pull requests that would lose something without this branch: they come from it, or go into it. */
+/** The open pull requests that would lose something without this branch: they come from it, or go into it. A fork has its own one with that name. */
 export async function openPullRequestsWith(folder, url, branch) {
-  const lists = await Promise.all(['--head', '--base'].map((side) => gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(url), side, branch, '--state', 'open', '--json', 'url')))
-  return [...new Set(lists.flatMap((list) => JSON.parse(list)).map(({ url }) => url))]
+  const lists = await Promise.all(['--head', '--base'].map((side) => gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(url), side, branch, '--state', 'open', '--json', 'url,isCrossRepository')))
+  const [from, into] = lists.map((list) => JSON.parse(list))
+  return [...new Set([...from.filter(({ isCrossRepository }) => !isCrossRepository), ...into].map(({ url }) => url))]
 }

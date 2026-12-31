@@ -24,7 +24,7 @@ export type OwnSettings = { chosen: ChosenModels; texts: Partial<Record<Role, st
 export type Before = { id: string; title: string; goal: string; branch: string | null }
 /** `after` is the task that the user saw as the one before. */
 export type QueueRequest = Choices & QueueChoices & OwnSettings & { workspaceId: string; runId?: string; after: string; task: string; ultracode: Seat[] }
-/** Here, `after` is the task that the start was chosen for, so it can be one that was removed. */
+/** Here, `after` is empty when the start has to be chosen again, because it was about another task or another text. */
 export type QueuedForm = Choices & QueueChoices & OwnSettings & { after: string; task: string }
 /** A line in the list of tasks. `note` says why a task in the queue is waiting. */
 export type TaskLine = { id: string; title: string; text: string; tone: Tone; isQueued: boolean; note: string | null; chats: string[] }

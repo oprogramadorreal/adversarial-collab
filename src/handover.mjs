@@ -24,7 +24,7 @@ const LEAD_ENDS = {
   plan: "What I want in the end is a plan, in a file outside the repo. It's done when `review` has approved it."
 }
 const REVIEWER_KNOWS = {
-  pr: 'The user wants a PR in the end. An approval counts for exactly the commit that was reviewed.',
+  pr: 'The user wants a PR in the end, which is a draft until the work is approved. An approval counts for exactly the commit that was reviewed.',
   branch: 'The user wants a branch with the commits in the end. An approval counts for exactly the commit that was reviewed.',
   'current-branch': 'The user wants the commits on that branch in the end. An approval counts for exactly the commit that was reviewed.',
   plan: 'The user wants a plan in the end. An approval counts for exactly the text that was reviewed.'

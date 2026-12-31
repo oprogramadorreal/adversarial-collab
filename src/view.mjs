@@ -101,10 +101,10 @@ function inShort({ status, isUnclear, isPaused, agents, ending }) {
 }
 
 /**
- * A task that waits in the queue. `previous` is the one before it, `isNext` says that it's the first one, and
- * `main` is the name of the default branch, if that's known.
+ * A task that waits in the queue. `previous` is the one before it, `again` why the user has to choose its start again,
+ * `isNext` says that it's the first one, and `main` is the name of the default branch, if that's known.
  */
-export function queuedViewOf(run, { previous, isNext, main }) {
+export function queuedViewOf(run, { previous, again, isNext, main }) {
   const { queue } = run
   const agentLine = ({ agent, setup }) => (setup ? `${AGENTS[agent]}, ${setup}` : AGENTS[agent])
   const before = previous ? `"${previous.title}"` : 'the task before'
@@ -116,7 +116,7 @@ export function queuedViewOf(run, { previous, isNext, main }) {
     state: isNext ? { text: 'Next', tone: 'accent' } : { text: 'Queued', tone: 'neutral' },
     queued: {
       before: shownBefore(previous),
-      waiting: isNext ? (queue.waiting ?? `Waits for ${before}.`) : `Waits for ${before}, which waits too.`,
+      waiting: again || (isNext ? (queue.waiting ?? `Waits for ${before}.`) : `Waits for ${before}, which waits too.`),
       choices: [
         { label: 'It can start', value: whenInWords(queue, before) },
         { label: 'It starts from', value: fromInWords(queue, before, previous, main) },

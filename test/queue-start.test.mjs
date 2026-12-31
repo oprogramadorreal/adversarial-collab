@@ -6,7 +6,7 @@ import { describe, test } from 'node:test'
 import { commit, folderWith, git, newProject, write } from './helpers.mjs'
 import { isOn, newHub, newQueue } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
-import { loadRun } from '../src/store.mjs'
+import { loadRun, updateRun } from '../src/store.mjs'
 
 describe('where the next one starts', { concurrency: 6 }, () => {
   test('from the newest default branch, whatever it is called, and nothing happens to the task before', async () => {
@@ -153,12 +153,39 @@ describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
     const second = await add({ from: 'previous', goal: 'current-branch' })
     await planned(first)
     git(inRepo('api'), 'switch', '-qc', 'unrelated')
-    assert.equal(await waiting(second), 'In api: "The first thing" was about feature, and unrelated is checked out now. Switch back to it first.')
+    assert.equal(await waiting(second), 'In api: "The first thing" was about feature, and unrelated is checked out now. Switch to feature first.')
     git(inRepo('api'), 'switch', '-q', 'feature')
     await started(second)
     assert.match(textFor(second), new RegExp(`- In api: The plan was about \`feature\`, which is at commit ${head.slice(0, 12)} now\\.`))
     assert.doesNotMatch(textFor(second), /- In site/)
     assert.equal(hub.tip('feature'), head)
+  })
+
+  test('what a plan was about is what it was told, and not what happened to be checked out', async () => {
+    const folder = folderWith({ api: newProject(), site: newProject() })
+    const inRepo = (name) => join(folder, name)
+    const hub = newHub(inRepo('api'))
+    newHub(inRepo('site'))
+    const { orca, first, add, waiting, started, planned, textFor } = await newQueue({ goal: 'current-branch', folder, hub: null })
+    git(inRepo('api'), 'switch', '-qc', 'feature')
+    await updateRun(first, (run) => void (run.start.repos.api.branch = 'feature'))
+    const second = await add({ task: 'Two', goal: 'plan' })
+    const third = await add({ task: 'Three', goal: 'plan', from: 'previous' })
+    const fourth = await add({ task: 'Four', goal: 'current-branch', from: 'previous' })
+    commit(inRepo('api'), 'feature.js', 'export {}\n')
+    git(inRepo('api'), 'push', '-qu', 'origin', 'feature')
+    assert.match(await review(first, { orca, repos: ['api'] }), /^APPROVED/)
+
+    await started(second)
+    assert.deepEqual([loadRun(second).about.repos.api.branch, loadRun(second).about.repos.api.head], ['main', hub.tip('main')])
+    await planned(second)
+    await started(third)
+    assert.match(textFor(third), /- In api: This plan is about the latest `main`, commit [0-9a-f]{12}\. Something else is checked out now, so read the project at that commit/)
+    assert.doesNotMatch(textFor(third), /- In site/)
+    await planned(third)
+    assert.equal(await waiting(fourth), 'In api: "Three" was about main, and feature is checked out now. Switch to main first.')
+    git(inRepo('api'), 'switch', '-q', 'main')
+    await started(fourth)
   })
 
   test('only what the task before changed has to be merged', async () => {

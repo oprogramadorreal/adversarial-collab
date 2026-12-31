@@ -291,9 +291,9 @@ function valuesFor({ lead, reviewers, goal, project, repos, run, task }) {
   }
 }
 
-/** What comes from the queue goes first, because the reviewers' text goes on right after the rules. The originals say already what a task ends with, but a person's own text can leave that out. */
+/** What comes from the queue goes first, because the reviewers' text goes on right after the rules. The original for the lead says already what a task ends with. The reviewers' one doesn't, and a person's own text can leave it out. */
 const rulesFor = (role, details, isOriginal) =>
-  [details.before && [handover(role, details.goal, details.before), isOriginal ? '' : endingFor(role, details.goal)].filter(Boolean).join('\n'), limitsFor(role, details)].filter(Boolean).join('\n\n')
+  [details.before && [handover(role, details.goal, details.before), isOriginal && role === 'lead' ? '' : endingFor(role, details.goal)].filter(Boolean).join('\n'), limitsFor(role, details)].filter(Boolean).join('\n\n')
 
 /** Which of the rules apply. Without a repository there's no branch to stay on yet. */
 function limitsFor(role, { goal, project, repos }) {

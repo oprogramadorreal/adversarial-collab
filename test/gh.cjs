@@ -25,7 +25,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
   const [owner, name] = bare.split('/').slice(-2)
   const shown = ({ checks, head, base, ...pull }) => ({
     mergeStateStatus: 'CLEAN', mergeCommit: null, isCrossRepository: false, headRefOid: pull.state === 'OPEN' ? git('rev-parse', `refs/heads/${head}`) : pull.headRefOid,
-    ...pull, headRefName: head, baseRefName: base, headRepository: { name }, headRepositoryOwner: { login: owner }
+    headRepository: { name }, headRepositoryOwner: { login: owner }, ...pull, headRefName: head, baseRefName: base
   })
   const pull = hub.pulls.find(({ url }) => args.includes(url))
 
@@ -75,6 +75,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
     git('update-ref', '-d', ref, from)
     say({ data: { updateRefs: { clientMutationId: null } } })
   }
+  if (command === 'api' && args.includes(`repos/${owner}/${name}`)) say(`${owner}/${name}`)
   const compared = args.find((arg) => arg.includes('/compare/'))?.split('/compare/')[1].split('...')
   if (command === 'api' && compared) say(git('merge-base', decodeURIComponent(compared[0]), compared[1]))
   fail(`The stand-in for GitHub doesn't know this: ${[command, ...args].join(' ')}`)

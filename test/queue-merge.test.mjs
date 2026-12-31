@@ -1,9 +1,12 @@
 // Waiting for a merge, and having it merged. Nothing of that happens unless the user chose it.
 import assert from 'node:assert/strict'
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { git } from './helpers.mjs'
+import { commit, git, write } from './helpers.mjs'
 import { isOn, newQueue, waitingForMerge } from './queue-helpers.mjs'
-import { loadRun, updateRun } from '../src/store.mjs'
+import { review } from '../src/review.mjs'
+import { loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
 
 const asLongAgo = (id) => updateRun(id, ({ queue }) => void (queue.asked.at -= 6 * 60_000))
@@ -129,12 +132,68 @@ describe('merging it from here', { concurrency: 6 }, () => {
     await started(second)
     await approved(second, 'b', 'a')
     hub.set('b', { isDraft: false })
-    const third = await add({ when: 'merged' })
+    const third = await add({ when: 'merged', deleteBranch: true })
+    const old = hub.tip('main')
     hub.merge('b', '--squash')
     assert.match(await waiting(third), /was merged into a, but main doesn't have it yet/)
     hub.merge('a', '--squash')
+    // Somebody takes it out of the default branch again.
+    const merged = hub.tip('main')
+    hub.git('update-ref', 'refs/heads/main', old)
+    assert.match(await waiting(third), /was merged into a, but main doesn't have it yet/)
+    assert.ok(hub.tip('b'), 'and what is not in there is not deleted')
+    hub.git('update-ref', 'refs/heads/main', merged)
     await started(third)
     assert.equal(isOn(folder).head, hub.tip('main'))
+  })
+
+  test('a merge that was taken out again does not count, and its branch stays', async () => {
+    const { folder, hub, second, a, waiting, started } = await waitingForMerge({ deleteBranch: true })
+    const old = hub.tip('main')
+    hub.merge('a', '--squash')
+    const merged = hub.tip('main')
+    hub.git('update-ref', 'refs/heads/main', old)
+    assert.equal(await waiting(second), '"The first thing" was merged into main, but main doesn\'t have it any more.')
+    assert.deepEqual([hub.tip('a'), isOn(folder).branch], [a, 'a'])
+    hub.git('update-ref', 'refs/heads/main', merged)
+    await started(second)
+  })
+
+  test('a fork can have a pull request with the same name and the same commit, but it is not the one', async () => {
+    const { folder, hub, orca, first, add, waiting, started } = await newQueue()
+    const second = await add({ when: 'merged', merge: true, deleteBranch: true })
+    git(folder, 'switch', '-qc', 'a')
+    commit(folder, 'a.js', 'export {}\n')
+    git(folder, 'push', '-qu', 'origin', 'a')
+    const ofFork = () => hub.open('a', 'main', { isDraft: false, isCrossRepository: true, headRepositoryOwner: { login: 'somebody' } })
+    const old = ofFork()
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.match(await waiting(second), /has no pull request yet/)
+    const own = hub.open('a', 'main', { isDraft: false, checks: [{ name: 'build', bucket: 'fail' }] })
+    const other = ofFork()
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.deepEqual(loadRun(first).pullRequests, { '': own })
+    assert.match(await waiting(second), /has checks that didn't pass: build/)
+    assert.deepEqual(hub.asked(), [])
+    // Nor is it what takes the place of a closed one.
+    hub.set(own, { state: 'CLOSED', headRefOid: hub.tip('a') })
+    assert.match(await waiting(second), /was closed without being merged/)
+    hub.set(own, { state: 'OPEN', headRefOid: undefined, checks: [] })
+    await started(second)
+    assert.deepEqual(hub.pulls().map(({ url, state }) => [url, state]), [[old, 'OPEN'], [own, 'MERGED'], [other, 'OPEN']])
+    assert.equal(hub.tip('a'), null, 'the fork has a branch of its own')
+  })
+
+  test('while something else keeps it waiting, no file changes, so the worker can rest', async () => {
+    const { folder, hub, first, second, waiting } = await waitingForMerge()
+    hub.merge('a', '--merge')
+    write(folder, 'a.js', 'mine\n')
+    assert.match(await waiting(second), /changes that aren't committed: a\.js/)
+    const saved = () => [first, second].map((id) => statSync(join(runFolder(id), 'run.json')).mtimeMs)
+    const before = saved()
+    await waiting(second)
+    assert.deepEqual(saved(), before)
+    assert.equal(loadRun(first).isMerged, true)
   })
 
   test('the task that was merged says so', async () => {

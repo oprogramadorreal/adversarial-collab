@@ -8,6 +8,7 @@ import { seePrompts } from '../src/start.mjs'
 import { loadRun } from '../src/store.mjs'
 
 const TASK = 'Add a CSV export to the reports page.'
+const ENDS = { pr: /^The user wants a PR in the end, which is a draft until the work is approved\. An approval counts for exactly the commit that was reviewed\.$/, 'current-branch': /^The user wants the commits on that branch in the end\. /, plan: /^The user wants a plan in the end\. / }
 const REQUIRED = { pr: 'open a draft PR for the review', 'current-branch': 'Commit and push as you go, with exactly this command', plan: 'Write the plan to a file outside the repo' }
 
 /** A first task that's ready with its pull request from `a`, and one that started after it. */
@@ -44,8 +45,10 @@ describe('what the agents of a task in the queue get', { concurrency: 6 }, () =>
         // One paragraph with facts is everything that the queue adds. All the rest is as in any other task.
         const added = await addedTo(world, goal)
         const [url] = hub.pulls().map(({ url }) => url)
-        for (const lines of added) {
-          assert.equal(lines.length, 1, lines.join('\n'))
+        for (const [index, lines] of added.entries()) {
+          // The reviewers' own text doesn't say what the user wants to have in the end.
+          assert.equal(lines.length, index ? 2 : 1, lines.join('\n'))
+          if (index) assert.match(lines[1], ENDS[goal])
           assert.match(lines[0], /^This task waited in a queue behind another one, "The first thing", which is finished\. /)
           assert.ok(lines[0].includes(url) && lines[0].includes(`commit ${(from === 'default' ? hub.tip('main') : a).slice(0, 12)}`), lines[0])
           assert.ok(lines[0].length < 520, 'and it is short')
@@ -60,7 +63,7 @@ describe('what the agents of a task in the queue get', { concurrency: 6 }, () =>
   test('texts of your own, with the limits that nobody can take out', async () => {
     const { id, textFor } = await second({ goal: 'pr', from: 'previous' }, { lead: 'MY LEAD {{task}}\n{{rules}}\n{{ask}} {{review}}', reviewer: 'MY {{reviewer_name}} {{task}}\n{{rules}}' })
     assert.match(textFor(id), new RegExp(`^MY LEAD ${TASK}\nThis task waited in a queue[^\n]*Your PR has to go into \`a\`, not into \`main\`[^\n]*\nWhat I want in the end is a PR\\. It's a draft for the review\\. It's done when \`review\` has approved your latest commit, the checks pass and the PR is marked ready\\. Merging is up to me\\.\n\nYou make all the changes\\. Reviewers don't touch the repo\\.\n`))
-    assert.match(textFor(id, 'B'), new RegExp(`^MY Reviewer B ${TASK}\nThis task waited in a queue[^\n]*\nThe user wants a PR in the end\\. An approval counts for exactly the commit that was reviewed\\.\\n\\n`))
+    assert.match(textFor(id, 'B'), new RegExp(`^MY Reviewer B ${TASK}\nThis task waited in a queue[^\n]*\nThe user wants a PR in the end, which is a draft until the work is approved\\. An approval counts for exactly the commit that was reviewed\\.\\n\\n`))
     assert.doesNotMatch(textFor(id), /Brainstorm/)
   })
 

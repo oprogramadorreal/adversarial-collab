@@ -27,7 +27,8 @@ async function open(paths: string[], { hostId = 'local', ids = paths.map((_, ind
 const request = { task: 'Add a CSV export', lead: 'claude' as const, reviewers: ['codex' as const], goal: 'plan', ultracode: [] }
 
 async function until(isTrue: () => boolean) {
-  for (let i = 0; i < 100 && !isTrue(); i++) await sleep(20)
+  // Git can take seconds when the computer has a lot to do.
+  for (let i = 0; i < 1000 && !isTrue(); i++) await sleep(20)
   assert.ok(isTrue(), 'it never happened')
 }
 

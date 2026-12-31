@@ -29,7 +29,8 @@ export function newHub(folder) {
   const load = () => JSON.parse(readFileSync(file, 'utf8'))
   const save = (now) => writeFileSync(file, JSON.stringify(now))
   save({ pulls: [], asked: [], method: 'MERGE', refuses: '', isQueue: false, deletesBranches: false, trouble: '' })
-  const find = (now, head) => now.pulls.findLast((pull) => pull.head === head)
+  /** By its branch, or by its link when there are more. */
+  const find = (now, which) => now.pulls.findLast(({ head, url }) => [head, url].includes(which))
   const hub = {
     /** What GitHub does, like the merge method, or what it `refuses` a merge with. */
     change: (more) => save({ ...load(), ...more }),

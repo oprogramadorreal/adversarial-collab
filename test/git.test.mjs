@@ -177,6 +177,13 @@ describe('the commit to review', { concurrency: 4 }, () => {
     assert.deepEqual(await found(other), [main, null])
     assert.deepEqual(await found(other, {}), [release, link])
 
+    // A fork can even have the same commit. Then it's about where the branch was pushed.
+    const [owner, name] = git(folder, 'remote', 'get-url', 'origin').split(/[/\\]/).slice(-2).map((part) => part.replace(/\.git$/, ''))
+    const from = (login, more) => ({ isCrossRepository: true, headRepository: { name }, headRepositoryOwner: { login }, ...more })
+    const fork = from('somebody', { url: `${link}3`, baseRefName: 'main' })
+    assert.deepEqual(await found(fork, from(owner, { isCrossRepository: false })), [release, link])
+    assert.deepEqual(await found(fork, from(owner)), [release, link], 'also when this is a fork too')
+
     // Right after a push, GitHub can still show the commit before.
     has({ headRefOid: main })
     await assert.rejects(commitToReview({ ...run, pullRequest: link }), { message: /pull\/1 doesn't have your latest commit, [0-9a-f]{12}, yet.*Try again/, isTemporary: true })
