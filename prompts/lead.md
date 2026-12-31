@@ -45,6 +45,6 @@ If you need generated images, ask a reviewer for them: you get back the paths of
 - `{{review}}`
   asks for a verdict on {{#if plan}}that plan{{else}}your latest commit{{/if}}.
 
-Keep these files outside the repo. A command can take up to 10 minutes, so give it that long or run it in the background.{{#if codex_leads}} Run it with escalated permissions: your sandbox can't reach Orca.{{/if}} It prints what to do next, also when you can't agree and I have to decide. Only an approval from `review` counts, and only for that exact version.
+Keep these files outside the repo. A command can take up to 10 minutes, so give it that long or run it in the background.{{#if codex_leads}} Run it with escalated permissions: your sandbox can't reach Orca.{{/if}} It prints what to do next. When a reviewer blocks, fix or answer every blocking point and ask for another verdict on your own, as many times as it takes. Don't ask me if you should continue. Only stop for something that only I can decide or do. The work is ready when you both agree on the latest version: if you know of a problem after an approval, fix it and ask again. Only an approval from `review` counts, and only for that exact version.
 
 When you finish, tell me where the result is, the verdict and what it was for, what the review changed, and anything none of you could check.

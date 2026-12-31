@@ -7,14 +7,14 @@ import { agents, OrcaError } from './src/orca.mjs'
 import { Problem } from './src/problem.mjs'
 import { review } from './src/review.mjs'
 import { startRun } from './src/start.mjs'
-import { listRuns, loadRun } from './src/store.mjs'
+import { listRuns, loadRun, stopsOf } from './src/store.mjs'
 import { readText } from './src/text.mjs'
 
 const HELP = `Adversarial Collab
 
 For the lead of a run:
   node collab.mjs ask <run> <message file> [--to A|B]
-  node collab.mjs review <run> [<plan file> | <repo folder>...] [--note <file>] [--extra-rounds <n>]
+  node collab.mjs review <run> [<plan file> | <repo folder>...] [--note <file>]
   node collab.mjs status [<run>]
 
 To start one from an open chat (the slash command does this):
@@ -30,16 +30,16 @@ async function runAsk([id, file], { to, wait }) {
   return ask(id, readText(file), { to, waitSeconds: wait })
 }
 
-async function runReview([id, ...named], { note, wait, 'extra-rounds': extra }) {
+async function runReview([id, ...named], { note, wait }) {
   if (!id) throw new Problem('Usage: review <run>')
-  return review(id, { plan: named[0], repos: named, note: note && readText(note), extraRounds: extra ?? 0, waitSeconds: wait })
+  return review(id, { plan: named[0], repos: named, note: note && readText(note), waitSeconds: wait })
 }
 
 async function runStatus([id]) {
   const run = id ? loadRun(id) : listRuns()[0]
   if (!run) return 'There are no runs yet.'
   const rounds = run.rounds.map((round) => `  round ${round.number}: ${round.result ?? 'waiting'}, ${round.target.slice(0, 12)}`)
-  return [`${run.id}: ${run.title}`, `  ${run.status}${run.problem ? `, ${run.problem}` : ''}`, ...rounds].join('\n')
+  return [`${run.id}: ${run.title}`, `  ${stopsOf(run).length ? 'paused until the user lets a stopped reviewer go on' : run.status}${run.problem ? `, ${run.problem}` : ''}`, ...rounds].join('\n')
 }
 
 /** The chat that runs this becomes the lead, so only the reviewers open. */
@@ -94,7 +94,9 @@ async function main() {
     parsed = parseArgs({
       allowPositionals: true,
       options: {
-        to: text, note: text, wait: text, 'extra-rounds': text,
+        to: text, note: text, wait: text,
+        // Does nothing any more, but chats from before version 1.9 were told to use it.
+        'extra-rounds': text,
         lead: text, brief: text, reviewers: text, goal: text,
         remove: { type: 'boolean' }, help: { type: 'boolean' }
       }
@@ -105,7 +107,7 @@ async function main() {
   const { values, positionals: [command, ...rest] } = parsed
   if (values.help || !command || command === 'help') return HELP
   if (!Object.hasOwn(COMMANDS, command)) throw new Problem(`There's no command "${command}".\n\n${HELP}`)
-  for (const name of ['wait', 'extra-rounds']) values[name] = number(name, values[name])
+  values.wait = number('wait', values.wait)
   return COMMANDS[command](rest, values)
 }
 

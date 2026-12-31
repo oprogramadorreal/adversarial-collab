@@ -31,6 +31,8 @@ test('every combination gives clean prompts for the right agents', async () => {
           assert.equal(/generated images/.test(made.lead), lead === 'claude', `${name}: images only when Claude leads`)
           assert.equal(/images/.test(made.reviewers[0]), lead === 'claude', name)
           assert.equal(/escalated permissions/.test(made.lead), lead === 'codex', name)
+          assert.match(made.lead, /ask for another verdict on your own, as many times as it takes\. Don't ask me if you should continue/, name)
+          assert.doesNotMatch(made.lead + made.reviewers, /\b(two|three|\d) rounds/, name)
           assert.match(made.lead, lead === 'claude' ? /Codex agent/ : /Claude Code agent/, name)
           assert.match(made.reviewers[0], lead === 'claude' ? /Claude Code agent leads/ : /Codex agent leads/, name)
           assert.equal(/draft PR/.test(made.lead), goal === 'pr' && place === 'remote', `${name}: PR only with a remote`)

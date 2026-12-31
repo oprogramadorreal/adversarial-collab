@@ -5,7 +5,7 @@ import {
   RadioGroup, read, RelativeTime, Row, Select, set, shell, Skeleton, Spinner, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
 import { fieldsOf, fitsInTheForm, LONGEST_TEXT } from './fields.mjs'
-import type { Agent, ChosenModels, Model, ModelChoice, Prompt, Refined, Refiner, Review, Role, Seat, View, Workspace } from './protocol'
+import type { Agent, ChosenModels, Model, ModelChoice, Pause, Prompt, Refined, Refiner, Review, Role, Seat, View, Workspace } from './protocol'
 
 const NAMES = { claude: 'Claude Code', codex: 'Codex' }
 /** The choice in a list that takes the choice back. */
@@ -29,6 +29,8 @@ const dismissed = atom('dismissed', '', { persist: 'workspace' })
 /** Undefined until the first look. */
 const workspace = atom<Workspace | null | undefined>(undefined)
 const run = atom<View | null>(null)
+/** Every paused task here, also those that the panel doesn't show any more. */
+const paused = atom<Pause[]>([])
 /** Rounds that somebody opened or closed, by `keyOf`. The others are as the run says. */
 const toggled = atom<Record<string, boolean>>({})
 /** What the reviewers wrote in the rounds that were opened, or why that can't be shown. */
@@ -45,6 +47,7 @@ const isListing = atom(false)
 const chosen = atom<ChosenModels>({})
 const hasCommand = atom(false)
 const isStarting = atom(false)
+const isResuming = atom(false)
 const isOpeningRefiner = atom(false)
 const isChoosingRefiner = atom(false)
 const problem = atom('')
@@ -94,6 +97,7 @@ async function lookUntilDone() {
       if (lookAgain || mine !== visit) continue
       set(workspace, seen.workspace)
       set(run, seen.run)
+      set(paused, seen.paused)
       forgetHiddenFields()
       lookAgain = changedMeanwhile.some(isOurs)
       if (seen.run) fetchOpenRounds(seen.run)
@@ -443,6 +447,17 @@ function toggleRound({ id }: View, { number }: Round, open: boolean) {
   if (open) void fetchReviews(id, number)
 }
 
+/** The only way to end a pause. `stops` are the ones the person saw, so one that came later still counts. */
+async function letGoOn(runId: string, stops: string[]) {
+  if (read(isResuming)) return
+  set(isResuming, true)
+  const failed = await plugin.request('collab.resume', { runId, stops }).then(() => '', message)
+  await look()
+  set(isResuming, false)
+  // After the look, which takes older problems away.
+  if (failed) set(problem, failed)
+}
+
 function newTask({ id, retry }: View) {
   // The form is empty after a start. If it isn't, the person has already changed the task.
   if (retry && !read(form).task.trim()) set(form, retry)
@@ -763,7 +778,7 @@ function RoundReviews({ of: view, round }: { of: View; round: Round }) {
 
 /** First how things are and what to do, then the details. The reviews are only there after the end, and then they say more than the agents. */
 function Progress({ of: view }: { of: View }) {
-  const { title, startedAt, isApproved, notices, rounds, pullRequests, plan, retry, mayStillWork } = view
+  const { id, title, startedAt, isApproved, notices, stops, rounds, pullRequests, plan, retry, mayStillWork } = view
   return (
     <Stack gap="md">
       <Stack gap="xs">
@@ -774,6 +789,7 @@ function Progress({ of: view }: { of: View }) {
         // Orca's own icon for a success is a light bulb.
         <Callout key={title} tone={tone} title={title} icon={tone === 'success' ? 'check' : undefined}><Text>{text}</Text></Callout>
       ))}
+      {stops.length ? <Button variant="solid" tone="accent" disabled={read(isResuming)} onPress={() => letGoOn(id, stops)}>Let it go on</Button> : null}
       {pullRequests.map(({ url, label }) => (
         // Until it's approved, it's something to look at and not the next step.
         <Button key={url} variant={isApproved ? 'solid' : 'outline'} tone={isApproved ? 'accent' : 'neutral'} icon="open-external" onPress={() => shell.openExternal(url)}>{label}</Button>
@@ -789,6 +805,26 @@ function Progress({ of: view }: { of: View }) {
       {retry && !mayStillWork
         ? <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
         : <Button onPress={() => newTask(view)}>New task</Button>}
+    </Stack>
+  )
+}
+
+/** A new task takes the panel, but the ones before it can still wait for the person. */
+function OtherPauses({ shown }: { shown?: string }) {
+  const others = read(paused).filter(({ id }) => id !== shown)
+  if (!others.length) return null
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>Paused tasks</Heading>
+      <List label="Paused tasks">
+        {others.map(({ id, title, who, stops }) => (
+          <ListItem key={id}>
+            <Text>{title}</Text>
+            <Text muted size="xs">{`${who}. Task ${id}`}</Text>
+            <Row><Button disabled={read(isResuming)} onPress={() => letGoOn(id, stops)}>Let it go on</Button></Row>
+          </ListItem>
+        ))}
+      </List>
     </Stack>
   )
 }
@@ -810,6 +846,7 @@ export default function Panel() {
         </Callout>
       ) : null}
       {isFormShown() ? <Form key="form" last={view} /> : here && view ? <Progress of={view} /> : read(problem) ? null : <Skeleton lines={6} />}
+      {here ? <OtherPauses shown={isFormShown() ? undefined : view?.id} /> : null}
     </Stack>
   )
 }

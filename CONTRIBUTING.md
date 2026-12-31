@@ -17,7 +17,6 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 | What the agent that refines a prompt is told | [prompts/refiner.md](prompts/refiner.md) |
 | The slash command | [prompts/command.md](prompts/command.md) |
 | The panel | [src/panel.tsx](src/panel.tsx), and [src/view.mjs](src/view.mjs) for what it says about a run |
-| How many rounds they get | `MAX_ROUNDS` in [src/start.mjs](src/start.mjs) |
 
 In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files and, when the work stays on this branch, how to commit and push. Nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
 
@@ -61,7 +60,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/models.mjs` | The model, effort and Ultracode chosen for each agent |
 | `src/ultracode.mjs` | Turns Ultracode on or off in a Claude Code chat, before it gets its task |
 | `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
-| `src/delivery.mjs` | Sends each message once and waits for the answers |
+| `src/delivery.mjs` | Sends each message once and waits for the answers. Sends nothing to a reviewer that the user stopped |
 | `src/git.mjs` | Which commit is being reviewed, and whether it's complete and pushed. It also finds the repositories in a folder that has several |
 | `src/orca.mjs` | Every call to Orca's command line. If an Orca update breaks something, look here first |
 | `src/install.mjs` | What it keeps outside its own folder: the file that the agents run, and the slash command |

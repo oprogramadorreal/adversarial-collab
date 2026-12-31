@@ -48,6 +48,10 @@ Every agent opens in its own chat tab: the lead in front, the reviewers behind i
 
 The first time in a project, the agents may ask if they can run `collab.mjs`. That's how they talk to each other, so you can always allow that command.
 
+### Stop a reviewer
+
+If you stop a reviewer in its chat tab while it works on something from the lead, it stays stopped. The lead can't send it anything or ask for another review until you press **Let it go on** in the panel. The same goes for when you clear its chat or remove a message that's waiting there. No approval counts in the meantime. If you've started another task since, you find the button under **Paused tasks**.
+
 ### Refine the prompt
 
 Press **Refine prompt** below your text. An agent looks at your project and at the official prompting guide for the model that leads, and rewrites your text for it. It's told to keep everything you asked for and not to change any files. It works in a chat tab of its own, and no task starts yet.
@@ -82,7 +86,7 @@ Words like `{{task}}` are filled in when a task starts. If you take out one that
 2. The lead makes all the changes on a new branch and opens a draft pull request.
 3. Each reviewer approves or blocks the exact commit, and says why. A new commit needs a new review.
 4. When all of them approve, the lead marks the pull request as ready. **It never merges. That's up to you.**
-5. If they still disagree after three rounds, they stop and you get both sides.
+5. If a reviewer blocks, the lead fixes it or answers with evidence, and asks again, until all of them approve. They only stop for something that you have to decide or do.
 
 To go on with a branch you already have, choose **Commits on this branch**. The lead then commits and pushes there as it works, also when it's your main branch, together with any commits you hadn't pushed yet. The commits go to the branch with the same name on the remote. The reviewers look at what's new since the task started. If the branch has an open pull request, it's updated and stays a draft or ready, as it was. If it has none, you don't get one.
 
@@ -90,7 +94,7 @@ If your project has no remote, you get a local branch. If it's a folder with sev
 
 ## Good to know
 
-- **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less, and Ultracode uses a lot more.
+- **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less, and Ultracode uses a lot more. There's no limit on how often they go back and forth, so tell the lead to stop when it's enough.
 - **An approval isn't a guarantee.** It means the other agent tried to break the work and couldn't. Take a look before you merge.
 - **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository.
 - **Where your data goes:** Claude and Codex get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.

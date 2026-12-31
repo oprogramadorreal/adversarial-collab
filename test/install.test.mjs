@@ -49,6 +49,10 @@ test('agents of an installed plugin always run the version that is installed now
   for (const file of commandFiles(home)) assert.ok(readFileSync(file, 'utf8').includes(`node "${command.replaceAll('\\', '/')}" start --brief`))
   assert.deepEqual(await run(home, command, 'status'), { code: 0, text: 'There are no runs yet.' })
 
+  // Open chats from before version 1.9 were told to use this.
+  assert.match((await run(home, command, 'review', 'csv-1a2b', '--extra-rounds', '2')).text, /^There's no run called "csv-1a2b"/)
+  assert.doesNotMatch((await run(home, command, 'help')).text, /extra-rounds/)
+
   const second = orca.install('b')
   writeFileSync(second, 'console.log("second version:", ...process.argv.slice(2))')
   assert.equal((await run(home, command, 'review', 'csv-1a2b')).text, 'second version: review csv-1a2b')

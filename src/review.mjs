@@ -2,11 +2,12 @@
 // from the reviewer's own chat, never from the lead.
 import { createHash } from 'node:crypto'
 import { join, relative, resolve } from 'node:path'
-import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { collect, deliver, isDone, label, noAnswer, pausedText, refuseIfStopped, stillWorking, WAIT_SECONDS } from './delivery.mjs'
 import { changedRepos, commitToReview, remotesOf, reposIn } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { branchesOf, commitsOf, keepText, leadHasTask, loadRun, pullRequestsOf, shortId, updateRun } from './store.mjs'
+import { branchesOf, commitsOf, keepText, leadHasTask, loadRun, pullRequestsOf, shortId, stopsOf, updateRun } from './store.mjs'
 import { readText, shortList } from './text.mjs'
 
 /**
@@ -14,7 +15,7 @@ import { readText, shortList } from './text.mjs'
  * call stopped, and shows a finished round again instead of starting another. `repos` are the folders
  * to review when the workspace has several repositories.
  */
-export async function review(id, { plan, repos, note = '', extraRounds = 0, waitSeconds = WAIT_SECONDS, orca = realOrca } = {}) {
+export async function review(id, { plan, repos, note = '', waitSeconds = WAIT_SECONDS, orca = realOrca } = {}) {
   const until = Date.now() + waitSeconds * 1000
   const target = await targetOf(loadRun(id), { plan, repos })
   const leftOut = await changedButLeftOut(loadRun(id), target)
@@ -28,21 +29,18 @@ export async function review(id, { plan, repos, note = '', extraRounds = 0, wait
     let current = run.rounds.at(-1)
     // Leaving out the note on a repeated command still means the same review.
     const isSame = current && isAbout(run, current, target) && (!note || note === current.note)
-    if (current && !current.result && !isSame) Object.assign(current, { result: 'outdated', moved: 'A newer review replaced it.' })
-    if (extraRounds && current?.result && run.rounds.length >= run.maxRounds) {
-      run.maxRounds = run.rounds.length + extraRounds
-      if (run.status === 'needs-human') run.status = 'running'
-    }
     if (isSame && ['approved', 'blocked'].includes(current.result)) {
-      if (current.result === 'approved') run.status = 'approved'
+      if (current.result === 'blocked') run.status = 'running'
       return current
     }
-    if (!current || current.result) {
-      if (run.rounds.length >= run.maxRounds) {
-        run.status = 'needs-human'
-        save()
-        throw new Problem(`NEEDS HUMAN: all ${run.maxRounds} rounds are used.\n${whenOver(run)}`)
-      }
+    // An older approval isn't about what's here now, also when the new review can't start.
+    if (!isSame && run.status === 'approved') {
+      run.status = 'running'
+      save()
+    }
+    if (!isSame || current.result) {
+      await refuseIfStopped(run, lettersOf(run), save, orca)
+      if (current && !current.result) Object.assign(current, { result: 'outdated', moved: 'A newer review replaced it.' })
       current = newRound(run, target, note)
       run.rounds.push(current)
       run.status = 'running'
@@ -51,7 +49,7 @@ export async function review(id, { plan, repos, note = '', extraRounds = 0, wait
     await send(run, current, save)
     return current
   })
-  if (round.result) return roundText(loadRun(id), round, { isRepeat: true })
+  if (round.result) return conclude(id, round, { plan, until, orca, isRepeat: true })
 
   const isAnswer = (text, { mark }) => verdictIn(text, mark, round.target) !== null
   for (;;) {
@@ -64,25 +62,49 @@ export async function review(id, { plan, repos, note = '', extraRounds = 0, wait
       await send(run, current, save)
       return current
     })
-    if (round.result) return roundText(loadRun(id), round)
+    if (round.result) return conclude(id, round, { plan, until, orca })
     if (Object.values(round.verdicts).every(isDone)) break
     if (Date.now() >= until) return stillWorking(loadRun(id), round.verdicts, needs)
   }
 
-  const { moved, pullRequests } = await lookAgain(id, round, plan)
-  const run = await updateRun(id, (saved) => {
-    const current = sameRound(saved, round)
-    if (current.result) return saved
-    for (const item of Object.values(current.verdicts)) item.verdict = verdictOf(item, current)
-    Object.assign(current, { moved, result: resultOf(current, moved) })
-    saved.pullRequests = { ...pullRequestsOf(saved), ...pullRequests }
-    if (current.result === 'approved') saved.status = 'approved'
-    else if (saved.rounds.length >= saved.maxRounds) saved.status = 'needs-human'
-    return saved
-  })
-  return roundText(run, sameRound(run, round))
+  return conclude(id, round, { plan, until, orca })
 }
 
+/**
+ * Settles a round when everybody has answered, and says how it ended. Every approval leaves through here, also
+ * an older one: while a command waited, the user can have stopped a reviewer, or the work can have changed.
+ */
+async function conclude(id, round, { plan, until, orca, isRepeat }) {
+  let changed = null
+  let busy = []
+  const run = await updateRun(id, async (saved, save) => {
+    const current = sameRound(saved, round)
+    const isNewest = current === saved.rounds.at(-1)
+    if (current.result && (current.result !== 'approved' || !isNewest)) return saved
+    if (!current.result) for (const item of Object.values(current.verdicts)) item.verdict = verdictOf(item, current)
+    // The round stays open. Once the user lets them go on, the same command gives this approval. It also waits
+    // for earlier messages: with none left, and no new ones while this has the lock, nobody can be stopped any more.
+    busy = (current.result ?? resultOf(current)) === 'approved' ? await refuseIfStopped(saved, lettersOf(saved), save, orca) : []
+    if (busy.length) return saved
+    // Last, because everything before it can take a while.
+    const { moved, pullRequests } = await lookAgain(id, current, plan)
+    saved.pullRequests = { ...pullRequestsOf(saved), ...pullRequests }
+    // What was approved stays approved, for when it comes back. It just isn't what's here now.
+    if (current.result) changed = moved
+    else Object.assign(current, { moved, result: resultOf(current, moved) })
+    if (current.result === 'approved') saved.status = changed ? 'running' : 'approved'
+    return saved
+  })
+  if (busy.length) {
+    if (Date.now() >= until) return `STILL WORKING. ${busy.map((letter) => label(run, letter)).join(' and ')} is still busy with an earlier message from you, so there's no result yet. Run the same command again to keep waiting. If its tab needs the user, tell them.`
+    await sleep(1000)
+    return conclude(id, round, { plan, until, orca, isRepeat })
+  }
+  const settled = sameRound(run, round)
+  return roundText(run, changed ? { ...settled, result: 'outdated', moved: changed } : settled, { isRepeat: isRepeat && !changed })
+}
+
+const lettersOf = (run) => run.reviewers.map(({ letter }) => letter)
 const sameRound = (run, { number }) => run.rounds.find((round) => round.number === number)
 
 // ---- What is being judged ----------------------------------------------------------------------
@@ -182,7 +204,7 @@ function newRound(run, target, note) {
 }
 
 function requestText(run, round, { mark }, target, leftOut) {
-  const lines = [`Review request, round ${round.number} of ${run.maxRounds}`, '']
+  const lines = [`Review request, round ${round.number}`, '']
   if (target.text) {
     lines.push(`Fingerprint of this plan: ${target.id}`, '', '<plan>', target.text.trimEnd(), '</plan>')
   } else {
@@ -198,7 +220,7 @@ function requestText(run, round, { mark }, target, leftOut) {
   }
   if (round.note) lines.push('', 'From the lead:', round.note.trim())
   if (round.number > 1) lines.push('', 'For each of your earlier blocking points, say whether it is resolved or still open.')
-  lines.push('', 'Try to break it before you agree. End your reply with exactly one of these lines:')
+  lines.push('', 'Try to break it before you agree. No round is the last one, so block it as often as you have to, and approve it only when nothing blocking is left. End your reply with exactly one of these lines:')
   return [...lines, ...verdictLines(mark, target.id)].join('\n')
 }
 
@@ -260,7 +282,7 @@ function resultOf({ verdicts }, moved) {
 // ---- Words for the lead ------------------------------------------------------------------------
 
 function roundText(run, round, { isRepeat = false } = {}) {
-  const what = `${nameOf(run, round)} (round ${round.number} of ${run.maxRounds})`
+  const what = `${nameOf(run, round)} (round ${round.number})`
   // Another command can have started a newer one while this one waited.
   if (round.number < run.rounds.length) return `OUTDATED: ${what}. A newer review replaced it.\n\n${AGAIN}`
   const headline = {
@@ -269,21 +291,22 @@ function roundText(run, round, { isRepeat = false } = {}) {
     'no-answer': `NO VERDICT: ${what}. That is not an approval.`,
     outdated: `OUTDATED: ${what}. ${round.moved}`
   }[round.result]
-  const isOver = round.result !== 'approved' && run.rounds.length >= run.maxRounds
+  const stopped = round.result === 'approved' ? [] : [...new Set(stopsOf(run).map(({ letter }) => letter))]
   const parts = [
-    isOver && `NEEDS HUMAN: no agreement after ${run.rounds.length} rounds.`,
     headline,
+    round.result === 'approved' && OWN_DOUBTS,
     isRepeat && 'Nothing has changed since this verdict, so this is the same one.',
     ...Object.entries(round.verdicts).map(([letter, { verdict, reasons, reply, failed }]) => {
       // After a reminder the verdict can come alone. The reasons are in the reply before it.
       const said = [reasons, reply, failed && noAnswer(failed)].filter(Boolean).join('\n\n')
       return `── ${label(run, letter)}: ${verdict ?? 'no verdict'} ──\n${said}`
     }),
-    isOver ? whenOver(run) : nextStep(run, round)
+    ...(stopped.length ? [pausedText(run, stopped)] : [missingStep(run, round), nextStep(run, round)])
   ]
   return parts.filter(Boolean).join('\n\n')
 }
 
+const OWN_DOUBTS = "If you know of a problem in it yourself, it isn't ready: fix it and run review again."
 const AGAIN = 'Next: run review again on what you have now.'
 
 function nameOf(run, round) {
@@ -291,13 +314,20 @@ function nameOf(run, round) {
   return commits.length ? `commit${commits.length > 1 ? 's' : ''} ${commits.join(', ')}` : `plan ${round.target}`
 }
 
+/** Without a limit on rounds, the lead would ask a reviewer that's gone for ever, also behind the block of the other one. */
+function missingStep(run, { result, verdicts }) {
+  const missing = Object.keys(verdicts).filter((letter) => !verdicts[letter].verdict)
+  if (!missing.length || !['blocked', 'no-answer'].includes(result)) return ''
+  return `First: ${missing.map((letter) => label(run, letter)).join(' and ')} gave no verdict, and nobody can approve in its place. Look at its tab. If it can't go on, stop and tell the user.`
+}
+
 function nextStep(run, round) {
   if (round.result === 'blocked') {
     const fix = run.goal === 'plan' ? 'change the plan' : 'commit a fix'
-    return `Next: for each blocking point, ${fix} or answer it with evidence (--note <file>). Then run review again.`
+    return `Next: for each blocking point, ${fix} or answer it with evidence (--note <file>). Then run review again. Keep going like this on your own until it's approved, however many rounds it takes. Only ask the user about something that only they can decide or do.`
   }
   if (round.result === 'outdated') return AGAIN
-  if (round.result === 'no-answer') return 'Next: look at the tab of the reviewer that gave no verdict, or tell the user. Then run review again.'
+  if (round.result === 'no-answer') return 'Next: if every reviewer can go on, run review again.'
   // Written now, so it's what was approved even if somebody edited the file.
   if (run.goal === 'plan') return `Next: show the user this approved text word for word: ${keepText(run.id, `plan-${round.number}.md`, round.plan)}`
   const commits = commitsOf(run, round)
@@ -317,6 +347,3 @@ function nextOnThisBranch(commits, pullRequests) {
   const links = [first, ...others].map(({ repo }) => pullRequests[repo]).join(', ')
   return `Next: for each PR (${links}), confirm that its latest commit is still the one above and that the checks pass. Then ${tell} Leave the PRs as drafts or ready, as they are, and don't merge them.`
 }
-
-const whenOver = (run) =>
-  `Stop here and tell the user what each side says.${run.goal === 'pr' ? ` Leave ${run.start.repos ? 'every' : 'the'} PR as a draft.` : ''} Only if the user asks for more rounds, run review again with --extra-rounds 2.`

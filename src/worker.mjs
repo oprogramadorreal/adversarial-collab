@@ -11,8 +11,8 @@ import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { refine, refined } from './refine.mjs'
 import { changePrompt, seePrompts, settingsNow, startRun } from './start.mjs'
-import { commitsOf, listRuns, loadRun, runsFolder } from './store.mjs'
-import { approvedRound, reviewsOf, viewOf } from './view.mjs'
+import { commitsOf, listRuns, loadRun, resume, runsFolder } from './store.mjs'
+import { approvedRound, pauseOf, reviewsOf, viewOf } from './view.mjs'
 
 let watcher
 /** Workspaces where the chats of a task aren't all open yet. The panel can be closed and opened meanwhile, and then knows nothing about it. */
@@ -29,10 +29,11 @@ export const workerWith = (cli) => (orca) => {
   orca.panels.handle('collab.look', async ({ workspaceId }) => {
     const found = await findWorkspace(orca, workspaceId)
     const always = { hasCommand: hasCommand(), chosen: chosenModels() }
-    if (!found) return { workspace: null, run: null, ...always }
+    if (!found) return { workspace: null, run: null, paused: [], ...always }
     const { id, name, branch, path, isOnThisComputer } = found
-    const run = isOnThisComputer ? listRuns().find((item) => relative(item.workspace, path) === '') : undefined
-    return { workspace: { id, name, branch, isOnThisComputer }, run: run ? await look(run, cli) : null, ...always }
+    const runs = isOnThisComputer ? listRuns().filter((item) => relative(item.workspace, path) === '') : []
+    const [run] = runs
+    return { workspace: { id, name, branch, isOnThisComputer }, run: run ? await look(run, cli) : null, paused: runs.map(pauseOf).filter(Boolean), ...always }
   })
 
   orca.panels.handle('collab.models', async ({ workspaceId }) => {
@@ -77,6 +78,19 @@ export const workerWith = (cli) => (orca) => {
       // Once the run exists, a problem is saved in it and the panel shows it from there.
       start().catch(reject).finally(() => starting.delete(workspaceId))
     })
+  })
+
+  orca.panels.handle('collab.resume', async ({ runId, stops }) => {
+    const reviewers = await resume(runId, stops)
+    // Pressed twice, or in two windows.
+    if (!reviewers.length) return null
+    const names = reviewers.map(({ name }) => (name === 'Reviewer' ? 'the reviewer' : name)).join(' and ')
+    try {
+      await cli.send(loadRun(runId).lead.sessionId, `I pressed "Let it go on" in the Adversarial Collab panel, so ${names} can get messages and reviews again. Go on with the task ${runId}.`)
+    } catch (error) {
+      throw new Problem(`The reviews can go on, but the lead may not know it yet. Tell it in its tab to go on. ${error.message}`)
+    }
+    return null
   })
 
   orca.panels.handle('collab.reviews', ({ runId, number }) => reviewsOf(loadRun(runId), number))
