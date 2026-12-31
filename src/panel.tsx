@@ -317,10 +317,11 @@ function editsFor(change: Change) {
   })
 }
 
-/** The change that waits for an answer, as long as there's still something to lose. */
+/** The change that waits for an answer, as long as there's still something to lose and somebody can see it. */
 function question() {
   const change = read(asking)
-  return change && editsFor(change).length ? change : null
+  const isShown = change && !(change.B && read(form).reviewers !== '2')
+  return isShown && editsFor(change).length ? change : null
 }
 
 /** Every change of who does what. One that would replace what somebody wrote waits for their answer. */
@@ -465,7 +466,9 @@ async function start() {
       // What was written since then is for the next task.
       if (read(form).task === task) set(form, EMPTY_FORM)
       set(otherTask, null)
-      set(prompts, null)
+      // Also the ones that are still on their way, and a question about this team.
+      void showPrompts(false)
+      set(asking, null)
       set(problem, '')
     }
   } catch (error) {

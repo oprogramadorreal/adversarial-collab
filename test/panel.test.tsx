@@ -665,13 +665,41 @@ test('Try again closes a question about the team from before, and shows the prom
   await panel.select(COUNT, '2')
   await press('Keep mine')
   await panel.type(LEAD_TEXT, 'Mine too', { replace: true })
-  await panel.select(B, canBe(B).find((agent) => agent !== panel.valueOf(B)) ?? '')
-  assert.equal(isAsking(), true)
-  await press('Back to the last task')
-  await press('Try again')
-  assert.deepEqual([team(), isAsking(), isOff('Start')], [['codex', 'antigravity'], false, false])
+  for (const [query, value] of [[B, canBe(B).find((agent) => agent !== panel.valueOf(B)) ?? ''], [LEADS, 'claude']] as const) {
+    await panel.type(TEXT, '', { replace: true })
+    await panel.select(query, value)
+    assert.equal(isAsking(), true)
+    await press('Back to the last task')
+    await press('Try again')
+    assert.deepEqual([team(), isAsking(), isOff('Start')], [['codex', 'antigravity'], false, false])
+  }
   await press('Start')
   assert.equal(asked('collab.start').length, 1)
+  isClean()
+})
+
+test('what was still open when a task started does not reach the next one', async () => {
+  let isStarted = () => {}
+  const world: Parameters<typeof open>[0] & object = { ...edited(true), start: () => new Promise((resolve) => { isStarted = () => resolve(running) }) }
+  await open(world)
+  const starting = press('Start')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  // Not awaited: these settle together with the start.
+  const choosing = panel.select(B, 'codex')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(isAsking(), true)
+  world.before = (name) => name === 'prompts' && soon()
+  const looking = panel.toggle(PROMPTS)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(asked('collab.prompts').length, 1)
+  isStarted()
+  await Promise.all([starting, choosing, looking])
+  await soon()
+  await press('New task')
+  assert.deepEqual([team(), isAsking(), draws('claude leads')], [['claude', 'codex'], false, false])
+  world.start = undefined
+  await panel.type(TEXT, 'The next one', { submit: true })
+  assert.deepEqual(asked('collab.start').map(({ input }) => [input.task, input.reviewers]), [['Fix it', ['codex', 'antigravity']], ['The next one', ['codex']]])
   isClean()
 })
 
