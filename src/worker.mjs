@@ -99,8 +99,14 @@ export const workerWith = (cli) => (orca) => {
 
   orca.panels.handle('collab.reviews', ({ runId, number }) => reviewsOf(loadRun(runId), number))
 
+  let switches = 0
   orca.panels.handle('collab.command', async ({ add }) => {
-    if (add) addCommand(await cli.installedAgents())
+    const mine = ++switches
+    // Without an answer from Orca, the next task adds what's missing.
+    const installed = add ? await cli.installedAgents().catch(() => []) : []
+    // Somebody can switch it off again while Orca answers.
+    if (mine !== switches) return hasCommand()
+    if (add) addCommand(installed)
     else removeCommand()
     return hasCommand()
   })

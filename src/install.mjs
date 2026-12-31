@@ -1,5 +1,5 @@
 // What this keeps outside its own folder: the file the agents run, and the slash command.
-import { lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -80,12 +80,22 @@ function remove(file) {
   }
 }
 
+/** Trouble with Antigravity's file is no reason to leave the others alone, unless it's about to get one. */
+function canBeRead(file) {
+  try {
+    read(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Changes the slash command for all agents. `change` turns what a file says into what it should say, and
  * nothing means no file. With a problem halfway, all of them say again what they said before.
  */
-function changeCommand(change) {
-  const files = commandFiles()
+function changeCommand(change, installed = []) {
+  const files = commandFiles().filter((file) => filesFor(installed).includes(file) || canBeRead(file))
   const before = files.map(read)
   const after = before.map((text, index) => change(text, files[index]))
   const put = (file, text) => (text ? write(file, text) : remove(file))
@@ -114,7 +124,7 @@ export function addCommand(installed) {
   const taken = files.find((file) => isThere(file) && !isOurs(read(file)))
   if (taken) throw new Problem(`There's already another skill at ${dirname(taken)}. Move it away first.`)
   updateHelper()
-  changeCommand((text, file) => (files.includes(file) || isOurs(text) ? commandText() : text))
+  changeCommand((text, file) => (files.includes(file) || isOurs(text) ? commandText() : text), installed)
 }
 
 export const removeCommand = () => changeCommand((text) => (runsThisCopy(text) ? '' : text))
@@ -127,9 +137,13 @@ function updateHelper() {
 export function updateFiles(installed) {
   updateHelper()
   try {
+    changeCommand((text) => (runsThisCopy(text) ? commandText() : text))
     // Antigravity can come after the command was turned on.
-    const missing = hasCommand() && filesFor(installed).find((file) => file === commandFile('antigravity') && !isThere(file))
-    changeCommand((text, file) => (runsThisCopy(text) || file === missing ? commandText() : text))
+    const file = commandFile('antigravity')
+    if (!hasCommand() || !filesFor(installed).includes(file) || isThere(file)) return
+    mkdirSync(dirname(file), { recursive: true })
+    // Only if there's still nothing: whatever came in the meantime is somebody else's.
+    writeFileSync(file, commandText(), { flag: 'wx' })
   } catch {
     // The older text works too, and the next run tries again.
   }

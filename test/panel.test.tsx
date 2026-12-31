@@ -521,7 +521,7 @@ for (const isSaved of [true, false]) {
       const world = edited(isSaved)
       await open(world)
       await panel.select(query, value)
-      await press('Use the original')
+      await press('Use original')
       assert.deepEqual([team(), mine(world), isAsking()], [after, undefined, false], what)
       assert.deepEqual(asked('collab.resetPrompts').map(({ input }) => input), [{ roles: ['lead'] }], what)
       // From here on, there's nothing to lose.
@@ -538,7 +538,7 @@ for (const isSaved of [true, false]) {
       await open(world)
       const text = mine(world)
       await panel.select(query, value)
-      await press('Keep my text')
+      await press('Keep mine')
       assert.deepEqual([team(), mine(world), isAsking(), asked('collab.resetPrompts').length], [after, text, false, 0], what)
       isClean()
       await panel.unmount()
@@ -560,7 +560,7 @@ test('it only asks about a text that the change would replace', async () => {
   world.texts = { ...world.texts, lead: 'Also mine: {{task}}' }
   await panel.post('collab.changed', null)
   assert.ok(sees(/^You edited the texts for the lead and the reviewers\. With Codex as the lead, the originals would replace them, .* If you keep them, check that they still fit\.$/))
-  await press('Use the originals')
+  await press('Use originals')
   assert.deepEqual([asked('collab.resetPrompts')[0].input, world.texts, team()[0]], [{ roles: ['lead', 'reviewer'] }, {}, 'codex'])
   isClean()
 })
@@ -572,6 +572,11 @@ test('other choices never ask, and neither does an editor where nothing was chan
   await press('Edit')
   await panel.select(LEADS, 'codex')
   assert.deepEqual([team()[0], isAsking(), panel.valueOf(LEAD_TEXT)], ['codex', false, 'lead {{task}}'])
+  await panel.toggle(PROMPTS)
+  await panel.select(LEADS, 'claude')
+  assert.deepEqual([team()[0], isAsking()], ['claude', false], 'also when the prompts are closed')
+  await panel.toggle(PROMPTS)
+  await panel.select(LEADS, 'codex')
   await panel.type(LEAD_TEXT, 'Mine', { replace: true })
   await panel.select({ label: 'Finish with' }, 'plan')
   await panel.select(model('reviewer A'), 'haiku')
@@ -591,9 +596,94 @@ test('the open prompts show what each agent gets after the answer', async () => 
   await panel.toggle({ label: 'Lead (edited)' })
   await panel.select(B, 'codex')
   assert.ok(draws('claude leads codex and antigravity'), 'still for who is chosen now')
-  await press('Use the original')
+  await press('Use original')
   assert.ok(draws('claude leads codex and codex') && panel.find({ label: 'Lead' }) && !panel.find({ label: 'Lead (edited)' }))
   isClean()
+})
+
+test('what is written after the yes is new, and stays', async () => {
+  for (const isSaved of [true, false]) {
+    const world = { ...edited(isSaved), before: (name: string) => name === 'resetPrompts' && soon() }
+    await open(world)
+    if (isSaved) {
+      await panel.toggle(PROMPTS)
+      await panel.toggle({ label: 'Lead (edited)' })
+      await press('Edit')
+    }
+    await panel.select(LEADS, 'codex')
+    await Promise.all([press('Use original'), panel.type(LEAD_TEXT, 'New {{task}}', { replace: true })])
+    assert.deepEqual([team()[0], panel.valueOf(LEAD_TEXT), world.texts?.lead, isAsking(), isOff('Start')], ['codex', 'New {{task}}', undefined, false, false])
+    await panel.unmount()
+  }
+})
+
+test('while the originals are on their way, nothing else is chosen and nothing starts', async () => {
+  await open({ ...edited(true), before: (name) => name === 'resetPrompts' && soon() })
+  await panel.select(LEADS, 'codex')
+  const replacing = press('Use original')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(['Use original', 'Keep mine', 'Cancel', 'Start'].map(isOff), [true, true, true, true])
+  await Promise.all([replacing, panel.select(LEADS, 'antigravity'), panel.submit(TEXT)])
+  assert.deepEqual([team()[0], asked('collab.start').length, asked('collab.resetPrompts').length, isOff('Start')], ['codex', 0, 1, false])
+  isClean()
+})
+
+test('the question goes away when there is nothing left to lose, or when its agent is gone', async () => {
+  const world = edited(true)
+  await open(world)
+  await panel.select(LEADS, 'codex')
+  // Put back in another window.
+  world.texts = {}
+  await panel.post('collab.changed', null)
+  assert.deepEqual([isAsking(), isOff('Start'), team()], [false, false, BEFORE])
+  await panel.unmount()
+
+  const { now } = Date
+  const other: Parameters<typeof open>[0] & object = { ...edited(true), chosen: {}, noCodex: 'Codex is busy.' }
+  await open(other)
+  try {
+    await panel.select(A, 'antigravity')
+    assert.equal(isAsking(), true)
+    other.hasAntigravity = false
+    Date.now = () => now() + 31_000
+    await panel.post('collab.changed', null)
+    assert.deepEqual([isAsking(), isOff('Start'), panel.find(A), other.texts], [false, false, null, { lead: 'Mine: {{task}}' }])
+  } finally {
+    Date.now = now
+  }
+  isClean()
+})
+
+test('Try again closes a question about the team from before, and shows the prompts of the one that comes back', async () => {
+  const retry = { task: 'Fix it all', lead: 'codex' as const, reviewers: ['antigravity'] as Agent[], goal: 'plan' }
+  await open({ ...edited(false), run: { ...over, retry }, persisted: { plugin: { drafts: { reviewer: 'Half of mine' } } } })
+  await press('Try again')
+  assert.ok(draws('codex leads antigravity'), 'the prompts are open because somebody was writing')
+  await panel.type(TEXT, '', { replace: true })
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  await panel.select(COUNT, '2')
+  await press('Keep mine')
+  await panel.type(LEAD_TEXT, 'Mine too', { replace: true })
+  await panel.select(B, canBe(B).find((agent) => agent !== panel.valueOf(B)) ?? '')
+  assert.equal(isAsking(), true)
+  await press('Back to the last task')
+  await press('Try again')
+  assert.deepEqual([team(), isAsking(), isOff('Start')], [['codex', 'antigravity'], false, false])
+  await press('Start')
+  assert.equal(asked('collab.start').length, 1)
+  isClean()
+})
+
+test('the open prompts follow a choice that could not be saved back', async () => {
+  const world: Parameters<typeof open>[0] & object = { hasAntigravity: true }
+  await open(world)
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead' })
+  world.refuse = 'The disk is full.'
+  await panel.select(ALONE, 'antigravity')
+  assert.deepEqual([team(), sees('The disk is full.')], [['claude', 'codex'], true])
+  assert.ok(draws('claude leads codex') && !draws('claude leads antigravity'))
 })
 
 test('when the originals cannot be put back, nothing changes', async () => {
@@ -602,7 +692,7 @@ test('when the originals cannot be put back, nothing changes', async () => {
     await open(world)
     const text = mine(world)
     await panel.select(LEADS, 'codex')
-    await press('Use the original')
+    await press('Use original')
     assert.deepEqual([team(), mine(world), sees('The disk is full.')], [BEFORE, text, true])
     await panel.unmount()
   }
@@ -611,7 +701,7 @@ test('when the originals cannot be put back, nothing changes', async () => {
 test('an answer that comes after somebody went elsewhere changes no team there', async () => {
   await open({ ...edited(true), before: (name) => name === 'resetPrompts' && soon() })
   await panel.select(COUNT, '1')
-  await Promise.all([press('Use the original'), goTo(elsewhere)])
+  await Promise.all([press('Use original'), goTo(elsewhere)])
   await soon()
   assert.deepEqual([sees('other, branch dev'), isAsking()], [true, false])
   await goTo(here)

@@ -103,6 +103,20 @@ test('the switch adds the slash command and takes it away', async () => {
   assert.equal(await isThere(), false)
 })
 
+test('switched on and quickly off again, the slash command stays off', async () => {
+  const cli = await open([newFolder()])
+  const { installedAgents } = cli
+  cli.installedAgents = async () => {
+    await sleep(100)
+    return installedAgents()
+  }
+  const answers = await Promise.all([worker.request('collab.command', { add: true }), worker.request('collab.command', { add: false })])
+  assert.deepEqual([...answers, (await worker.request('collab.look', {})).hasCommand], [false, false, false])
+  cli.installedAgents = async () => { throw new Error('Orca is busy.') }
+  assert.equal(await worker.request('collab.command', { add: true }), true, 'it needs no answer from Orca')
+  await worker.request('collab.command', { add: false })
+})
+
 test('a project on another computer is left alone', async () => {
   await open([newFolder()], { hostId: 'ssh:server' })
   assert.equal((await worker.request('collab.look', {})).workspace?.isOnThisComputer, false)

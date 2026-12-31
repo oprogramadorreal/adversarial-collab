@@ -82,7 +82,7 @@ async function runSetup(_, { remove }) {
     removeCommand()
     return 'Removed the slash command.'
   }
-  // Without an answer from Orca, the first task adds what's missing.
+  // Without an answer from Orca, the next task adds what's missing.
   const installed = await installedAgents().catch(() => [])
   addCommand(installed)
   const withSlash = installed.includes('antigravity') ? 'Claude Code and Antigravity' : 'Claude Code'

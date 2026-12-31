@@ -44,8 +44,12 @@ const drafts = atom<Partial<Record<Role, string>>>('drafts', {}, { persist: 'plu
 const refused = atom<Partial<Record<Role, string>>>({})
 /** Whose text the person has changed and saved. */
 const edited = atom<Role[]>([])
+/** The original texts, as soon as somebody has seen the prompts. */
+const originals = atom<Partial<Record<Role, string>>>({})
 /** A change that would replace what the person wrote, while they haven't said yet if they want that. */
 const asking = atom<Change | null>(null)
+/** They said yes, and the originals are on their way. */
+const isReplacing = atom(false)
 /** The last lists Orca gave, and for which workspace. New ones take a second or two. */
 const models = atom<Partial<Record<Agent, Model[]>> & { of: string }>('models', { of: '' }, { persist: 'plugin' })
 const noModels = atom<Partial<Record<Agent, string>>>({})
@@ -101,6 +105,7 @@ async function lookUntilDone() {
       // Orca refuses a request with something undefined in it. Without an ID, the worker finds it itself.
       const seen = await plugin.request('collab.look', front ? { workspaceId: front } : {})
       if (lookAgain || mine !== visit) continue
+      const before = JSON.stringify(team())
       set(workspace, seen.workspace)
       set(run, seen.run)
       set(paused, seen.paused)
@@ -110,6 +115,8 @@ async function lookUntilDone() {
       set(hasCommand, seen.hasCommand)
       set(chosen, seen.chosen)
       set(edited, seen.edited)
+      // A choice that couldn't be saved is back to what it was, or another window made one.
+      if (JSON.stringify(team()) !== before) refreshPrompts()
       set(problem, '')
       if (!seen.workspace?.isOnThisComputer) continue
       void listModels(seen.workspace.id)
@@ -149,12 +156,12 @@ async function listModels(workspaceId: string) {
   update(models, (now) => ({ ...now, ...Object.fromEntries(answers.filter(({ models }) => models.length).map(({ agent, models }) => [agent, models])) }))
   set(noModels, Object.fromEntries(answers.map(({ agent, problem }) => [agent, problem])))
   if (answers.some(({ problem }) => problem)) listAgainAt = Date.now() + 30_000
-  const before = JSON.stringify(team())
-  set(available, answers.map(({ agent }) => agent))
-  if (JSON.stringify(team()) === before) return
-  // Somebody who was chosen is gone, or back.
+  const found = answers.map(({ agent }) => agent)
+  if (JSON.stringify(found) === JSON.stringify(read(available))) return
+  // Somebody is gone, or back. An open question can be about them.
+  set(available, found)
   set(asking, null)
-  if (read(prompts)) void showPrompts(true)
+  refreshPrompts()
 }
 
 type Round = View['rounds'][number]
@@ -306,8 +313,14 @@ function editsFor(change: Change) {
   return roles.filter((role) => {
     const draft = read(drafts)[role]
     // Whoever pressed Edit and wrote nothing has nothing to lose.
-    return read(edited).includes(role) || (draft !== undefined && draft !== read(prompts)?.find((prompt) => prompt.role === role)?.original)
+    return read(edited).includes(role) || (draft !== undefined && draft !== read(originals)[role])
   })
+}
+
+/** The change that waits for an answer, as long as there's still something to lose. */
+function question() {
+  const change = read(asking)
+  return change && editsFor(change).length ? change : null
 }
 
 /** Every change of who does what. One that would replace what somebody wrote waits for their answer. */
@@ -325,7 +338,7 @@ function applyChange(change: Change) {
   // Whoever leads from now on can't review any more, so those two trade places.
   const agentFor = (seat: 'A' | 'B') => change[seat] ?? (now[seat] === change.lead ? now.lead : now[seat])
   seat(change.lead ?? now.lead, { A: agentFor('A'), B: agentFor('B') })
-  if (read(prompts)) void showPrompts(true)
+  refreshPrompts()
 }
 
 function seat(leader: Agent, reviewers: { A: Agent; B: Agent }) {
@@ -339,17 +352,21 @@ function seat(leader: Agent, reviewers: { A: Agent; B: Agent }) {
 async function replaceEdits(change: Change) {
   const mine = visit
   const roles = editsFor(change)
-  try {
-    await plugin.request('collab.resetPrompts', { roles })
-  } catch (error) {
-    return set(problem, message(error))
-  }
+  const before = read(drafts)
+  set(isReplacing, true)
+  const failed = await plugin.request('collab.resetPrompts', { roles }).then(() => '', message)
+  set(isReplacing, false)
+  if (failed) return set(problem, failed)
   // A look that's on its way still has them.
   lookAgain = true
   update(edited, (now) => now.filter((role) => !roles.includes(role)))
-  for (const role of roles) edit(role, undefined)
+  // The yes was about what was there then. What somebody has written since is new.
+  for (const role of roles) if (read(drafts)[role] === before[role]) setDraft(role, undefined)
   if (mine === visit) applyChange(change)
 }
+
+/** Nothing starts before it's clear which texts and which agents it starts with. */
+const isUndecided = () => read(isReplacing) || question() !== null
 
 /** Nothing starts while the task is being refined: whoever asked for that wants to start the refined one. */
 const isBusy = () => read(isStarting) || read(isOpeningRefiner) || read(refining) !== null
@@ -433,7 +450,7 @@ function ultracodeOf(seat: Seat, agent: Agent) {
 
 async function start() {
   const { task } = read(form)
-  if (!task.trim() || isBusy() || read(asking) || isTooLong(task)) return
+  if (!task.trim() || isBusy() || isUndecided() || isTooLong(task)) return
   const ultracode = seatsInForm().filter(({ seat, agent }) => agent === 'claude' && ultracodeOf(seat, agent).isOn).map(({ seat }) => seat)
   const request = { ...choices(), task, ultracode }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
@@ -462,6 +479,11 @@ async function start() {
   set(isStarting, false)
 }
 
+/** After everything that changes what the agents would get. */
+function refreshPrompts() {
+  if (read(prompts)) void showPrompts(true)
+}
+
 async function showPrompts(isOpen: boolean) {
   const mine = ++promptsAsked
   // The old ones stay until the new ones are here, so what's open stays open.
@@ -472,6 +494,7 @@ async function showPrompts(isOpen: boolean) {
     // Closed in the meantime, or asked again with other choices.
     if (mine !== promptsAsked) return
     set(prompts, found)
+    set(originals, Object.fromEntries(found.map(({ role, original }) => [role, original])))
     set(edited, found.filter(({ isOwn }) => isOwn).map(({ role }) => role))
   } catch (error) {
     if (mine !== promptsAsked) return
@@ -489,6 +512,10 @@ function checkAgain() {
 /** Whoever goes on writing doesn't want it replaced, so an open question about that is over. */
 function edit(role: Role, text: string | undefined) {
   set(asking, null)
+  setDraft(role, text)
+}
+
+function setDraft(role: Role, text: string | undefined) {
   update(drafts, ({ [role]: _, ...others }) => (text === undefined ? others : { ...others, [role]: text }))
   update(refused, (now) => ({ ...now, [role]: '' }))
 }
@@ -505,7 +532,7 @@ async function savePrompt(role: Role) {
   update(edited, (now) => [...now.filter((other) => other !== role), role])
   await showPrompts(true)
   // Somebody may have gone on typing.
-  if (read(drafts)[role] === text) edit(role, undefined)
+  if (read(drafts)[role] === text) setDraft(role, undefined)
 }
 
 /** What isn't in `change` stays as it is. */
@@ -562,6 +589,9 @@ function newTask({ id, retry }: View) {
     const { task, goal, lead, reviewers: [A, B = team().B] } = retry
     set(form, { task, goal, reviewers: String(retry.reviewers.length) })
     seat(lead, { A, B })
+    // It was about the team from before.
+    set(asking, null)
+    refreshPrompts()
   }
   set(dismissed, id)
 }
@@ -635,7 +665,7 @@ function UltracodeSwitch({ seat, agent }: { seat: Seat; agent: Agent }) {
 
 /** Right below the choice it's about. */
 function Question({ about }: { about: keyof Team }) {
-  const change = read(asking)
+  const change = question()
   if (!change || !(about in change)) return null
   const roles = editsFor(change)
   const isPair = (change.reviewers ?? read(form).reviewers) === '2'
@@ -648,9 +678,9 @@ function Question({ about }: { about: keyof Team }) {
     <Callout tone="warning" title={`Replace the ${text} you edited?`}>
       <Text>{`You edited the ${text} for ${whose}. With ${what}, the ${original} would replace ${it}, and your edits would be gone for every new task. If you keep ${it}, check that ${it === 'it' ? 'it still fits' : 'they still fit'}.`}</Text>
       <Row gap="sm" wrap>
-        <Button onPress={() => replaceEdits(change)}>{`Use the ${original}`}</Button>
-        <Button onPress={() => applyChange(change)}>{`Keep my ${text}`}</Button>
-        <Button variant="ghost" onPress={() => set(asking, null)}>Cancel</Button>
+        <Button disabled={read(isReplacing)} onPress={() => replaceEdits(change)}>{`Use ${original}`}</Button>
+        <Button disabled={read(isReplacing)} onPress={() => applyChange(change)}>Keep mine</Button>
+        <Button variant="ghost" disabled={read(isReplacing)} onPress={() => set(asking, null)}>Cancel</Button>
       </Row>
     </Callout>
   )
@@ -661,7 +691,7 @@ function SeatRow({ seat, agent, agents, name, who, label, note }: { seat: 'lead'
   const isChoice = agents.length > 1
   return (
     <Stack gap="xs">
-      <Text size="sm">{name} <Text muted size="xs">{[isChoice ? '' : AGENTS[agent], note].filter(Boolean).join(', ')}</Text></Text>
+      <Text size="sm"><Text size="sm" weight="medium">{name}</Text> <Text muted size="xs">{[isChoice ? '' : AGENTS[agent], note].filter(Boolean).join(', ')}</Text></Text>
       {isChoice ? (
         <RadioGroup label={label} labelHidden orientation="horizontal" value={agent} options={optionsFor(agents)} onChange={(value) => changeTeam({ [seat]: value as Agent })} />
       ) : null}
@@ -818,7 +848,7 @@ function Form({ last }: { last: View | null }) {
         ]}
         onChange={(value) => {
           update(form, (now) => ({ ...now, goal: value }))
-          if (read(prompts)) void showPrompts(true)
+          refreshPrompts()
         }}
       />
       <SeatRow seat="lead" agent={leader} agents={read(available)} name="Lead" who="the lead" label="Who leads" />
@@ -838,7 +868,7 @@ function Form({ last }: { last: View | null }) {
       />
       {isPair ? <SeatRow seat="B" agent={B} agents={others} name="Reviewer B" who="reviewer B" label="Who is reviewer B" note="with a different focus than A" /> : null}
       <Row gap="sm">
-        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || isBusy() || read(asking) !== null} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
+        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || isBusy() || isUndecided()} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
       <Text muted size="xs">

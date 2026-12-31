@@ -193,6 +193,34 @@ test("what somebody else has in Antigravity's folder is left alone", async () =>
   assert.equal(existsSync(claude), true)
 })
 
+test("trouble in Antigravity's folder does not get in the way of the others", async () => {
+  mkdirSync(antigravity, { recursive: true })
+  addCommand(BOTH)
+  assert.deepEqual([hasCommand(), ...areThere(codex, claude)], [true, true, true])
+  await startAnyRun(withAntigravity())
+  removeCommand()
+  assert.deepEqual([hasCommand(), ...areThere(codex, claude, antigravity)], [false, false, false, true])
+  assert.throws(() => addCommand(ALL), /Can't read .*SKILL\.md \(EISDIR\)/)
+  assert.deepEqual(areThere(codex, claude), [false, false])
+})
+
+test("a command that somebody else adds for Antigravity at the last moment is theirs", async (t) => {
+  addCommand(BOTH)
+  const { mkdirSync: original } = fs
+  t.mock.method(fs, 'mkdirSync', (folder, ...rest) => {
+    original(folder, ...rest)
+    if (folder === dirname(antigravity)) writeFileSync(antigravity, 'theirs')
+  })
+  syncBuiltinESMExports()
+  try {
+    await startAnyRun(withAntigravity())
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.equal(readFileSync(antigravity, 'utf8'), 'theirs')
+})
+
 test('if somebody deletes one of the two, the other can still be switched off', () => {
   addCommand(BOTH)
   rmSync(claude)
