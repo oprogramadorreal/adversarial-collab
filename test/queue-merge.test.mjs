@@ -1,18 +1,11 @@
-// Waiting for a merge, having it merged, and deleting its branch. Nothing of that happens unless the user chose it.
+// Waiting for a merge, and having it merged. Nothing of that happens unless the user chose it.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { git } from './helpers.mjs'
-import { isOn, newQueue } from './queue-helpers.mjs'
+import { isOn, newQueue, waitingForMerge } from './queue-helpers.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
+import { viewOf } from '../src/view.mjs'
 
-/** A first task with its pull request ready, and one that waits for it to be merged. */
-async function waitingForMerge(more) {
-  const world = await newQueue()
-  const second = await world.add({ when: 'merged', ...more })
-  const a = await world.approved(world.first, 'a')
-  world.hub.set('a', { isDraft: false })
-  return { ...world, second, a }
-}
 const asLongAgo = (id) => updateRun(id, ({ queue }) => void (queue.asked.at -= 6 * 60_000))
 
 describe('waiting for a merge', { concurrency: 6 }, () => {
@@ -69,22 +62,6 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual(isOn(folder), { branch: null, head: hub.tip('main') })
   })
 
-  test('its branch is deleted there and here, when that was chosen too', async () => {
-    const { folder, hub, second, started } = await waitingForMerge({ merge: true, deleteBranch: true })
-    await started(second)
-    assert.deepEqual([hub.tip('a'), git(folder, 'for-each-ref', 'refs/heads/a')], [null, ''])
-    assert.ok(hub.tip('main'))
-  })
-
-  test('deleting without merging waits for somebody else to merge', async () => {
-    const { hub, second, a, waiting, started } = await waitingForMerge({ deleteBranch: true })
-    await waiting(second)
-    assert.deepEqual([hub.asked(), hub.tip('a')], [[], a])
-    hub.merge('a', '--merge')
-    await started(second)
-    assert.deepEqual([hub.asked(), hub.tip('a')], [[], null])
-  })
-
   test('when GitHub refuses, it says why, and does not ask again and again', async () => {
     const { hub, second, waiting, started } = await waitingForMerge({ merge: true })
     hub.change({ refuses: 'X Pull request #1 is not mergeable: the base branch policy prohibits the merge.' })
@@ -131,21 +108,39 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual(hub.asked(), [])
   })
 
-  test('a branch that somebody still needs is not deleted, and the task waits until the user decides', async () => {
-    const { folder, hub, second, change, waiting, started } = await waitingForMerge({ merge: true, deleteBranch: true })
-    hub.git('branch', 'other', 'a')
-    hub.open('other', 'a')
-    assert.match(await waiting(second), /a was merged, but it can't be deleted\. Another open pull request needs it: https:\S+\. Delete it yourself, or edit this task to leave it\./)
-    hub.set('other', { state: 'CLOSED' })
-    const { head } = isOn(folder)
-    git(folder, 'commit', '-q', '--allow-empty', '-m', 'Later')
-    git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/a')
-    git(folder, 'switch', '-q', '--detach', head)
-    assert.match(await waiting(second), /can't be deleted\. It has other commits on origin now\./)
-    assert.notEqual(hub.tip('a'), null)
-    await change(second, { deleteBranch: false })
+  test('the default branch is the one that GitHub has now', async () => {
+    const { folder, hub, second, waiting, started } = await waitingForMerge({ merge: true })
+    hub.git('branch', 'trunk', 'main')
+    hub.git('symbolic-ref', 'HEAD', 'refs/heads/trunk')
+    assert.equal(git(folder, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'), 'origin/main', 'this folder does not know that yet')
+    assert.match(await waiting(second), /goes into main, and not into trunk, so it isn't merged from here/)
+    assert.deepEqual(hub.asked(), [])
+    hub.set('a', { base: 'trunk' })
+    // For the review it's another change now, but here only the merge counts.
     await started(second)
-    assert.equal(hub.asked().length, 1)
-    assert.notEqual(hub.tip('a'), null)
+    assert.equal(isOn(folder).head, hub.tip('trunk'))
+  })
+
+  test('in a stack it counts once the work is in the default branch, also when it was squashed on the way', async () => {
+    const { folder, hub, first, add, waiting, started, approved } = await newQueue()
+    const second = await add({ from: 'previous' })
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    await started(second)
+    await approved(second, 'b', 'a')
+    hub.set('b', { isDraft: false })
+    const third = await add({ when: 'merged' })
+    hub.merge('b', '--squash')
+    assert.match(await waiting(third), /was merged into a, but main doesn't have it yet/)
+    hub.merge('a', '--squash')
+    await started(third)
+    assert.equal(isOn(folder).head, hub.tip('main'))
+  })
+
+  test('the task that was merged says so', async () => {
+    const { first, second, started } = await waitingForMerge({ merge: true })
+    assert.match(viewOf(loadRun(first)).notices[0].text, /Nothing was merged\.$/)
+    await started(second)
+    assert.match(viewOf(loadRun(first)).notices[0].text, /It was merged after that\.$/)
   })
 })

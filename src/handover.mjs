@@ -15,6 +15,21 @@ export function handover(role, goal, { title, plan, places }) {
   return places.some(({ repo }) => repo) ? [intro, ...each].join('\n') : [intro, ...each].join(' ')
 }
 
+/** What has to be there in the end, and when it counts as done. That's what the next task in the queue waits for. */
+export const endingFor = (role, goal) => (role === 'lead' ? LEAD_ENDS : REVIEWER_KNOWS)[goal]
+const LEAD_ENDS = {
+  pr: "What I want in the end is a PR. It's a draft for the review. It's done when `review` has approved your latest commit, the checks pass and the PR is marked ready. Merging is up to me.",
+  branch: 'What I want in the end is a branch of its own with the commits. It\'s done when `review` has approved your latest commit. Merging is up to me.',
+  'current-branch': "What I want in the end is the commits on that branch. It's done when `review` has approved your latest commit, and the checks pass if the branch has an open PR.",
+  plan: "What I want in the end is a plan, in a file outside the repo. It's done when `review` has approved it."
+}
+const REVIEWER_KNOWS = {
+  pr: 'The user wants a PR in the end. An approval counts for exactly the commit that was reviewed.',
+  branch: 'The user wants a branch with the commits in the end. An approval counts for exactly the commit that was reviewed.',
+  'current-branch': 'The user wants the commits on that branch in the end. An approval counts for exactly the commit that was reviewed.',
+  plan: 'The user wants a plan in the end. An approval counts for exactly the text that was reviewed.'
+}
+
 const said = (...parts) => parts.filter(Boolean).join(' ')
 const named = (branch, pullRequest) => `\`${branch}\`${pullRequest ? ` (PR ${pullRequest})` : ''}`
 const at = (commit) => `commit ${/^[0-9a-f]{40}$/.test(commit) ? commit.slice(0, 12) : commit}`

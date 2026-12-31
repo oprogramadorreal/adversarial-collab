@@ -31,7 +31,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
 
   if (hub.trouble) fail(hub.trouble)
   if (command === 'pr' && args[0] === 'list') {
-    const found = hub.pulls.filter(({ head, base, state }) => (!has('--head') || after('--head') === head) && (!has('--base') || after('--base') === base) && (after('--state') === 'all' || state === 'OPEN'))
+    const found = hub.pulls.filter(({ head, base, state }) => (!has('--head') || after('--head') === head) && (!has('--base') || after('--base') === base) && ['all', state.toLowerCase()].includes(after('--state')))
     say(found.map(shown).reverse())
   }
   if (command === 'pr' && args[0] === 'view') say(shown(pull))
@@ -57,7 +57,24 @@ if (process.argv[1] && existsSync('.git/hub')) {
     save()
     say('')
   }
-  if (command === 'repo') say({ viewerDefaultMergeMethod: hub.method })
+  if (command === 'repo') {
+    if (!args[1].endsWith(`/${owner}/${name}`)) fail(`GraphQL: Could not resolve to a Repository with the name '${args[1]}'.`)
+    say({ id: `id of ${name}`, defaultBranchRef: { name: git('symbolic-ref', '--short', 'HEAD') }, viewerDefaultMergeMethod: hub.method })
+  }
+  const start = args.find((arg) => arg.startsWith(`repos/${owner}/${name}/git/matching-refs/heads/`))?.split('/matching-refs/')[1]
+  if (command === 'api' && start) {
+    const refs = git('for-each-ref', '--format=%(refname) %(objectname)').split('\n').map((line) => line.split(' '))
+    say(refs.filter(([ref]) => ref.startsWith(`refs/${decodeURIComponent(start)}`)).map(([ref, sha]) => ({ ref, object: { sha } })))
+  }
+  if (command === 'api' && args[0] === 'graphql') {
+    const { id, name: ref, from, to } = Object.fromEntries(args.filter((arg) => /^\w+=/.test(arg)).map((arg) => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]))
+    if (id !== `id of ${name}` || !/^0+$/.test(to)) fail('gh: Something else was asked for')
+    // Somebody pushes in the last moment.
+    if (hub.pushedMeanwhile) git('update-ref', ref, hub.pushedMeanwhile)
+    if (git('rev-parse', ref) !== from) fail('gh: Reference cannot be updated, because it is not at the expected commit')
+    git('update-ref', '-d', ref, from)
+    say({ data: { updateRefs: { clientMutationId: null } } })
+  }
   const compared = args.find((arg) => arg.includes('/compare/'))?.split('/compare/')[1].split('...')
   if (command === 'api' && compared) say(git('merge-base', decodeURIComponent(compared[0]), compared[1]))
   fail(`The stand-in for GitHub doesn't know this: ${[command, ...args].join(' ')}`)

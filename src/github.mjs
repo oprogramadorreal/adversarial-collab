@@ -1,16 +1,41 @@
 // What GitHub says about a pull request that a task in the queue waits for, and the one thing it's asked to do:
-// merge exactly the commit that was approved. Orca has no command for that, so it's GitHub's own command line.
-import { ghProgram, gitHub, run } from './git.mjs'
+// merge exactly the commit that was approved, and delete its branch after that. Orca has no command for either, so
+// it's GitHub's own command line. Both are always about the repository in the pull request's own address.
+import { ghProgram, gitHub, pullRequestsFrom, repositoryOf, run } from './git.mjs'
 import { Problem } from './problem.mjs'
 
 const FIELDS = 'url,state,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeStateStatus'
 
 export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(folder, false, 'pr', 'view', url, '--json', FIELDS))
 
-/** The newest pull request of a branch that ends in this commit, open or not. Null when there's none. */
-export async function findPullRequest(folder, branch, commit) {
-  const found = JSON.parse(await gitHub(folder, false, 'pr', 'list', '--head', branch, '--state', 'all', '--json', 'url,headRefOid'))
-  return found.find(({ headRefOid }) => headRefOid === commit)?.url ?? null
+const isOnGitHub = (address) => /(^|[@/.])(github\.com|[\w-]+\.ghe\.com)[/:]/i.test(address)
+
+/**
+ * The link of the pull request that comes from this branch at one of these addresses: the open one, or else one
+ * that was merged with this commit. Null when there's none. No answer only means none when the project is somewhere
+ * else, because otherwise nobody knows if there are checks to wait for.
+ */
+export async function findPullRequest(folder, { addresses, branch, commit }) {
+  const own = await pullRequestsFrom({ workspace: folder, addresses, branch, state: 'all' }).catch((error) => {
+    if (!addresses.some(isOnGitHub) && /isn't installed|known GitHub host/.test(error.message)) return []
+    throw error
+  })
+  return (withCommit(own, commit) ?? own.find(({ state }) => state === 'OPEN'))?.url ?? null
+}
+
+/** The one that ends in this commit: an open one, or else one that was merged. */
+const withCommit = (all, commit) => ['OPEN', 'MERGED'].map((wanted) => all.find(({ state, headRefOid }) => state === wanted && headRefOid === commit)).find(Boolean)
+
+/** The pull request that took the place of this one, with the same branch and the same commit. */
+export async function findReplacement(folder, { url, headRefName, isCrossRepository }, commit) {
+  const all = JSON.parse(await gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(url), '--head', headRefName, '--state', 'all', '--json', FIELDS))
+  return withCommit(all.filter((one) => one.isCrossRepository === isCrossRepository), commit) ?? null
+}
+
+/** What its repository is like right now: its ID, its default branch, and how it usually merges. */
+export async function lookAtRepository(folder, url) {
+  const { id, defaultBranchRef, viewerDefaultMergeMethod } = JSON.parse(await gitHub(folder, false, 'repo', 'view', repositoryOf(url), '--json', 'id,defaultBranchRef,viewerDefaultMergeMethod'))
+  return { id, main: defaultBranchRef.name, method: viewerDefaultMergeMethod }
 }
 
 /** The names of the checks that didn't pass, and of those that aren't done yet. */
@@ -40,19 +65,39 @@ export const whyNotMergeable = ({ mergeStateStatus, baseRefName }) =>
 const METHODS = { MERGE: '--merge', SQUASH: '--squash', REBASE: '--rebase' }
 
 /**
- * Merges it as this repository usually does, and only if it still ends in this commit. Nothing is forced: the
+ * Merges it as this repository usually does, only if it still ends in this commit, and only into the branch that
+ * is the default one right now. Nothing is forced: the
  * repository's rules count. Throws when GitHub refuses. Coming back doesn't mean that it's merged, because
  * GitHub can also put it in a queue. Only its state says that.
  */
 export async function merge(folder, url, commit) {
-  const repository = url.replace(/\/pull\/\d+.*$/, '')
-  const { viewerDefaultMergeMethod } = JSON.parse(await gitHub(folder, false, 'repo', 'view', repository, '--json', 'viewerDefaultMergeMethod'))
-  const { error, stderr } = await run(ghProgram(), ['pr', 'merge', url, METHODS[viewerDefaultMergeMethod] ?? '--merge', '--match-head-commit', commit], folder, 60_000)
+  const [{ main, method }, { state, baseRefName }] = await Promise.all([lookAtRepository(folder, url), lookAtPullRequest(folder, url)])
+  if (state === 'MERGED') return
+  if (baseRefName !== main) throw new Problem(`It goes into ${baseRefName} now, and not into ${main}, so it isn't merged from here.`)
+  const { error, stderr } = await run(ghProgram(), ['pr', 'merge', url, METHODS[method] ?? '--merge', '--match-head-commit', commit], folder, 60_000)
   if (error) throw new Problem(`GitHub didn't merge it. ${(stderr || error.message).trim().split('\n').slice(0, 3).join(' ')}`)
 }
 
+/** The newest commit of a branch in the repository of this pull request, or null when it isn't there. */
+export async function tipOnGitHub(folder, url, branch) {
+  const { hostname, pathname } = new URL(repositoryOf(url))
+  const path = `repos${pathname}/git/matching-refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`
+  const found = JSON.parse(await gitHub(folder, false, 'api', '--hostname', hostname, path))
+  return found.find(({ ref }) => ref === `refs/heads/${branch}`)?.object.sha ?? null
+}
+
+const DELETE = 'mutation($id: ID!, $name: GitRefname!, $from: GitObjectID!, $to: GitObjectID!) { updateRefs(input: { repositoryId: $id, refUpdates: [{ name: $name, beforeOid: $from, afterOid: $to }] }) { clientMutationId } }'
+
+/** Deletes a branch there, and only if it still ends in this commit. GitHub checks that in the same moment. */
+export async function deleteOnGitHub(folder, url, branch, commit) {
+  const { id } = await lookAtRepository(folder, url)
+  const values = { query: DELETE, id, name: `refs/heads/${branch}`, from: commit, to: '0'.repeat(commit.length) }
+  await gitHub(folder, false, 'api', 'graphql', '--hostname', new URL(url).hostname, ...Object.entries(values).flatMap(([name, value]) => ['-f', `${name}=${value}`]))
+  if (await tipOnGitHub(folder, url, branch)) throw new Problem(`GitHub was asked to delete ${branch}, but it's still there.`)
+}
+
 /** The open pull requests that would lose something without this branch: they come from it, or go into it. */
-export async function openPullRequestsWith(folder, repository, branch) {
-  const lists = await Promise.all(['--head', '--base'].map((side) => gitHub(folder, false, 'pr', 'list', '--repo', repository, side, branch, '--state', 'open', '--json', 'url')))
+export async function openPullRequestsWith(folder, url, branch) {
+  const lists = await Promise.all(['--head', '--base'].map((side) => gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(url), side, branch, '--state', 'open', '--json', 'url')))
   return [...new Set(lists.flatMap((list) => JSON.parse(list)).map(({ url }) => url))]
 }

@@ -110,3 +110,12 @@ export async function newQueue({ goal = 'pr', task = 'The first thing', folder =
     textFor: (id, letter = 'lead') => chatOf(id, letter).prompt
   }
 }
+
+/** A first task with its pull request ready, and one that waits for it to be merged. */
+export async function waitingForMerge(more) {
+  const world = await newQueue()
+  const second = await world.add({ when: 'merged', ...more })
+  const a = await world.approved(world.first, 'a')
+  world.hub.set('a', { isDraft: false })
+  return { ...world, second, a }
+}

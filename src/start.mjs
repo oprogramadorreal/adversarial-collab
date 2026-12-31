@@ -4,12 +4,12 @@ import { AGENTS, canReview, namesOf, reviewersFor } from './agents.mjs'
 import * as realOrca from './orca.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
 import { lookAt, lookInside, pushCommand, remoteFor, remotesOf } from './git.mjs'
-import { handover } from './handover.mjs'
+import { endingFor, handover } from './handover.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
 import { dropPrompts, fill, hasOwnPrompt, keepPrompt, originalPrompt, ownPrompt, tidy } from './prompts.mjs'
-import { createRun, isIn, keepText, listRuns, lockWorkspace, startedAt, updateRun } from './store.mjs'
+import { allRuns, createRun, isIn, isOpening, keepText, listRuns, lockWorkspace, startedAt, updateRun, whileOpening } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 import { switchUltracode } from './ultracode.mjs'
 
@@ -36,13 +36,15 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   const askedAt = Date.now()
   const { run, ready } = await lockWorkspace(request.workspace, async () => {
     const newest = listRuns().find(isIn(request.workspace))
+    const old = request.insteadOf && allRuns().find(({ id }) => id === request.insteadOf)
+    if (old && isOpening(old.id)) throw new Problem(`"${old.title}" is still opening its chats. Give it a moment.`)
+    const isAgain = old && !old.replacedBy && ['failed', 'starting'].includes(old.status)
     if (newest?.queue && startedAt(newest) >= askedAt) throw new Problem(`"${newest.title}" has just started here from the queue. Two at once would change the same files.`)
     const team = await teamFor(request, { orca, settings })
     const ready = { ...team, ...(await placeOf(request)) }
     if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
     updateFiles(ready.installed)
-    const run = createRun({ version: 1, title: titleOf(ready.task), task: ready.task, createdAt: Date.now(), status: 'starting', workspace: request.workspace, ...detailsOf(ready), asks: [], rounds: [] })
-    if (request.insteadOf) await updateRun(request.insteadOf, (old) => void (['failed', 'starting'].includes(old.status) && (old.replacedBy = run.id)))
+    const run = createRun({ version: 1, title: titleOf(ready.task), task: ready.task, createdAt: Date.now(), status: 'starting', workspace: request.workspace, ...(isAgain && { insteadOf: old.id }), ...detailsOf(ready), asks: [], rounds: [] })
     return { run, ready }
   })
   onCreated(run)
@@ -91,10 +93,17 @@ export function detailsOf({ lead, reviewers, setups, leadChat, goal, project, re
 }
 
 /** Opens the reviewers and then the lead, which only comes to the front when the person has just pressed Start. */
-export async function openChats(run, { texts, selector, leadChat, nameOf, setups, task, project, repos, before }, { orca, focus: isInFront = true }) {
+export const openChats = (run, ready, options) => whileOpening(run.id, () => openEach(run, ready, options))
+
+async function openEach(run, { texts, selector, leadChat, nameOf, setups, task, project, repos, before }, { orca, focus: isInFront = true }) {
   const { title, goal, reviewers, lead: { agent: lead } } = run
   const seats = ['lead', ...reviewers.map(({ letter }) => letter)]
   const notes = setups.flatMap(({ leftOut }, index) => (leftOut ? [`Ultracode is saved as on for ${nameOf[seats[index]]}, but it can't be turned on in this task. ${leftOut}`] : []))
+
+  /** The computer can have slept in the middle of this, and then somebody started the task again. Only one lead gets it. */
+  const refuseIfReplaced = () => {
+    if (allRuns().some(({ insteadOf }) => insteadOf === run.id)) throw new Problem('It was started again in the meantime.')
+  }
 
   /** `memberIn` finds the agent in a saved run. */
   const open = async ({ agent, model, effort, ultracode, letter = 'lead' }, { name, text }, focus, memberIn) => {
@@ -102,10 +111,12 @@ export async function openChats(run, { texts, selector, leadChat, nameOf, setups
     const hasSwitch = agent === 'claude'
     /** The others get their task as they open. Until Orca answers, nobody knows if the lead already has it. */
     const isUnsure = !hasSwitch && letter === 'lead'
-    if (isUnsure) await updateRun(run.id, (saved) => void (memberIn(saved).step = 'sending'))
+    if (isUnsure) {
+      refuseIfReplaced()
+      await updateRun(run.id, (saved) => void (memberIn(saved).step = 'sending'))
+    }
     const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: hasSwitch ? '' : text, model, effort, focus }).catch(async (error) => {
-      const isOpenPerhaps = error.code === 'prompt_unconfirmed' || orca.isTemporary(error)
-      if (isUnsure && !isOpenPerhaps) await updateRun(run.id, (saved) => void delete memberIn(saved).step)
+      if (isUnsure && !orca.mayHaveOpened(error)) await updateRun(run.id, (saved) => void delete memberIn(saved).step)
       throw error
     })
     /** Saved at once, so a run that dies right after knows the chat is open, and how far it got. */
@@ -121,6 +132,7 @@ export async function openChats(run, { texts, selector, leadChat, nameOf, setups
     if (!hasSwitch) return
     const notOff = await switchUltracode(sessionId, Boolean(ultracode), nameOf[letter], orca)
     if (notOff) notes.push(`Ultracode may be on for ${nameOf[letter]}, if the Claude Code settings turn it on for every chat. This Claude Code can't turn it off for one chat. ${notOff}`)
+    if (letter === 'lead') refuseIfReplaced()
     await save('sending', { notOff })
     try {
       await orca.send(sessionId, text)
@@ -194,7 +206,12 @@ function settle({ lead, reviewers = 1, goal }, picked, installed) {
 
 /** What the project is like where this task starts, and what it can finish with there. */
 export async function placeOf({ goal, workspace }) {
-  if (goal === 'plan') return { goal, project: null, repos: null, about: await lookAt(workspace) }
+  if (goal === 'plan') {
+    const here = await lookAt(workspace)
+    // A plan needs none of this. It's for the task after it.
+    const inside = here ? null : await lookInside(workspace).catch(() => null)
+    return { goal, project: null, repos: null, about: here ?? (inside && { repos: inside }) }
+  }
   const [project, remotes] = await Promise.all([lookAt(workspace), remotesOf(workspace)])
   const repos = project ? null : await lookInside(workspace, goal === 'current-branch')
   if (goal === 'current-branch' && project) {
@@ -274,8 +291,9 @@ function valuesFor({ lead, reviewers, goal, project, repos, run, task }) {
   }
 }
 
-/** What comes from the queue goes first, because the reviewers' text goes on right after the rules. */
-const rulesFor = (role, details) => [details.before && handover(role, details.goal, details.before), limitsFor(role, details)].filter(Boolean).join('\n\n')
+/** What comes from the queue goes first, because the reviewers' text goes on right after the rules. The originals say already what a task ends with, but a person's own text can leave that out. */
+const rulesFor = (role, details, isOriginal) =>
+  [details.before && [handover(role, details.goal, details.before), isOriginal ? '' : endingFor(role, details.goal)].filter(Boolean).join('\n'), limitsFor(role, details)].filter(Boolean).join('\n\n')
 
 /** Which of the rules apply. Without a repository there's no branch to stay on yet. */
 function limitsFor(role, { goal, project, repos }) {
@@ -294,7 +312,7 @@ function limitsFor(role, { goal, project, repos }) {
 /** Fills in a role's text for each agent that has it, as [{ name, text }]. `other` replaces some of the values. */
 function fillFor(role, text, details, other = {}) {
   const { ask, review, ...shared } = valuesFor(details)
-  const values = { ...shared, rules: rulesFor(role, details) }
+  const values = { ...shared, rules: rulesFor(role, details, details.before && text === originalPrompt(role)) }
   if (role === 'lead') return [{ name: 'Lead', text: fill(text, { ...values, ask, review, ...other }).trim() }]
   return details.reviewers.map(({ letter, name, agent }) => ({
     name,

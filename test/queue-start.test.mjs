@@ -1,6 +1,6 @@
 // Where a task in the queue starts, and what it leaves alone.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, folderWith, git, newProject, write } from './helpers.mjs'
@@ -123,6 +123,70 @@ describe('where the next one starts', { concurrency: 6 }, () => {
   })
 })
 
+describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
+  test('an ignored file is not replaced, because it can have somebody\'s own settings', async () => {
+    const { folder, hub, first, add, waiting, started, approved } = await newQueue()
+    const second = await add()
+    // The default branch got a file with that name in the meantime.
+    commit(folder, 'local.json', '{}\n')
+    git(folder, 'push', '-q', 'origin', 'main')
+    git(folder, 'reset', '-q', '--hard', 'HEAD~1')
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    write(folder, '.git/info/exclude', 'local.json\n')
+    const mine = write(folder, 'local.json', '{ "mine": true }\n')
+    assert.match(await waiting(second), /Couldn't switch to main\.[^]*local\.json/)
+    assert.deepEqual([readFileSync(mine, 'utf8'), isOn(folder).branch], ['{ "mine": true }\n', 'a'])
+    rmSync(mine)
+    await started(second)
+  })
+
+  test('a plan about several repositories is followed on the branches that it was about', async () => {
+    const folder = folderWith({ api: newProject(), site: newProject() })
+    const inRepo = (name) => join(folder, name)
+    const hub = newHub(inRepo('api'))
+    git(inRepo('api'), 'switch', '-qc', 'feature')
+    const head = commit(inRepo('api'), 'feature.js', 'export {}\n')
+    git(inRepo('api'), 'push', '-qu', 'origin', 'feature')
+    const { first, add, waiting, started, planned, textFor } = await newQueue({ goal: 'plan', folder, hub: null })
+    await assert.rejects(add(), /Start it from what the plan was about/)
+    const second = await add({ from: 'previous', goal: 'current-branch' })
+    await planned(first)
+    git(inRepo('api'), 'switch', '-qc', 'unrelated')
+    assert.equal(await waiting(second), 'In api: "The first thing" was about feature, and unrelated is checked out now. Switch back to it first.')
+    git(inRepo('api'), 'switch', '-q', 'feature')
+    await started(second)
+    assert.match(textFor(second), new RegExp(`- In api: The plan was about \`feature\`, which is at commit ${head.slice(0, 12)} now\\.`))
+    assert.doesNotMatch(textFor(second), /- In site/)
+    assert.equal(hub.tip('feature'), head)
+  })
+
+  test('only what the task before changed has to be merged', async () => {
+    const folder = folderWith({ api: newProject(), site: newProject() })
+    const { orca, first, add, waiting, started } = await newQueue({ folder, hub: null })
+    const inRepo = (name) => join(folder, name)
+    const hubs = { api: newHub(inRepo('api')), site: newHub(inRepo('site')) }
+    const deliver = (name, branch) => {
+      git(inRepo(name), 'switch', '-qc', branch)
+      commit(inRepo(name), `${branch}.js`, 'export {}\n')
+      git(inRepo(name), 'push', '-qu', 'origin', branch)
+      hubs[name].open(branch, 'main', { isDraft: false })
+    }
+    const second = await add({ task: 'Two' })
+    const third = await add({ task: 'Three', when: 'merged' })
+    deliver('api', 'a')
+    deliver('site', 'a')
+    await review(first, { orca, repos: ['api', 'site'] })
+    await started(second)
+    deliver('api', 'b')
+    await review(second, { orca, repos: ['api'] })
+    assert.match(await waiting(third), /starts when somebody has merged its pull request/)
+    hubs.api.merge('b', '--merge')
+    await started(third)
+    assert.deepEqual([isOn(inRepo('api')).head, isOn(inRepo('site')).head], [hubs.api.tip('main'), hubs.site.tip('main')])
+  })
+})
+
 describe('the review of work that builds on another task', { concurrency: 6 }, () => {
   /** A second task that started on top of the first one's branch. */
   async function onTop() {
@@ -177,5 +241,29 @@ describe('the review of work that builds on another task', { concurrency: 6 }, (
     await assert.rejects(check(), /a, the branch that this builds on, is no longer on origin, and it wasn't merged\. Tell the user\./)
     hub.set('a', { state: 'MERGED' })
     assert.match(await check(), /^APPROVED/, 'then it can go into the default branch')
+  })
+
+  test('when the branch below goes into the one below that, so does this one', async () => {
+    const { folder, hub, id, add, started, approved, orca } = await onTop()
+    await approved(id, 'b', 'a')
+    hub.set('b', { isDraft: false })
+    const third = await add({ from: 'previous' })
+    await started(third)
+    git(folder, 'switch', '-qc', 'c')
+    const c = commit(folder, 'c.js', 'export {}\n')
+    git(folder, 'push', '-qu', 'origin', 'c')
+    hub.open('c', 'b')
+    const check = () => review(third, { orca })
+    hub.merge('b', '--squash')
+    hub.git('update-ref', '-d', 'refs/heads/b')
+    hub.set('c', { base: 'main' })
+    await assert.rejects(check(), /Your pull request goes into main, but b was merged, and that work is in a\. Change that first: gh pr edit https:\S+ --base a/)
+    hub.set('c', { base: 'a' })
+    assert.match(await check(), /^APPROVED/)
+    // And from there into the default one.
+    hub.merge('a', '--squash')
+    hub.set('c', { base: 'main' })
+    assert.match(await check(), /^APPROVED/)
+    assert.equal(loadRun(third).rounds.at(-1).commits[0].id, c)
   })
 })

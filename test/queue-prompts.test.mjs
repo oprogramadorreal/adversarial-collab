@@ -59,8 +59,8 @@ describe('what the agents of a task in the queue get', { concurrency: 6 }, () =>
 
   test('texts of your own, with the limits that nobody can take out', async () => {
     const { id, textFor } = await second({ goal: 'pr', from: 'previous' }, { lead: 'MY LEAD {{task}}\n{{rules}}\n{{ask}} {{review}}', reviewer: 'MY {{reviewer_name}} {{task}}\n{{rules}}' })
-    assert.match(textFor(id), new RegExp(`^MY LEAD ${TASK}\nThis task waited in a queue[^\n]*Your PR has to go into \`a\`, not into \`main\`[^\n]*\n\nYou make all the changes\\. Reviewers don't touch the repo\\.\n`))
-    assert.match(textFor(id, 'B'), new RegExp(`^MY Reviewer B ${TASK}\nThis task waited in a queue[^\n]*\\n\\n`))
+    assert.match(textFor(id), new RegExp(`^MY LEAD ${TASK}\nThis task waited in a queue[^\n]*Your PR has to go into \`a\`, not into \`main\`[^\n]*\nWhat I want in the end is a PR\\. It's a draft for the review\\. It's done when \`review\` has approved your latest commit, the checks pass and the PR is marked ready\\. Merging is up to me\\.\n\nYou make all the changes\\. Reviewers don't touch the repo\\.\n`))
+    assert.match(textFor(id, 'B'), new RegExp(`^MY Reviewer B ${TASK}\nThis task waited in a queue[^\n]*\nThe user wants a PR in the end\\. An approval counts for exactly the commit that was reviewed\\.\\n\\n`))
     assert.doesNotMatch(textFor(id), /Brainstorm/)
   })
 

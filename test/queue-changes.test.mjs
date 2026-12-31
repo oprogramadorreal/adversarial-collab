@@ -1,12 +1,14 @@
 // Adding, changing and removing tasks in the queue, and what happens after a restart or a start that went wrong.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { utimesSync } from 'node:fs'
+import { join } from 'node:path'
 import { approve, fakeOrca, newFolder, user, withAntigravity } from './helpers.mjs'
 import { newQueue } from './queue-helpers.mjs'
 import { chooseModel, chooseReviewers } from '../src/models.mjs'
 import { addTask, cancelTask, formOf, lastIn, oneBefore, queueAgain, queueIn, tasksIn } from '../src/queue.mjs'
 import { changePrompt, resetPrompts, startRun } from '../src/start.mjs'
-import { allRuns, listRuns, loadRun, updateRun } from '../src/store.mjs'
+import { allRuns, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { queuedViewOf, viewOf } from '../src/view.mjs'
 
 const titles = (runs) => runs.map(({ title }) => title)
@@ -138,7 +140,7 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     orca.failToLaunch = 0
     const again = await queueAgain(second, { orca })
     assert.deepEqual(titles(queueIn(folder)), ['Two', 'Three'])
-    assert.equal(loadRun(second).replacedBy, again.id)
+    assert.deepEqual([again.insteadOf, allRuns().find(({ id }) => id === second).replacedBy], [second, again.id])
     await assert.rejects(queueAgain(second, { orca }), /is back in the queue already/)
     await started(again.id)
     assert.equal(oneBefore(loadRun(third)).previous.id, again.id)
@@ -209,6 +211,70 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     const { id } = await startRun({ ...request, task: 'One, better', insteadOf: failed }, { orca })
     assert.equal(oneBefore(loadRun(next.id)).previous.id, id)
     assert.deepEqual(listRuns().filter(({ workspace }) => workspace === folder).map((run) => run.id), [id])
+    assert.equal(oneBefore(loadRun(next.id)).lost, 'was started again with another text', 'what was chosen about the first one is not about this one')
+    assert.equal(formOf(next.id).after, failed)
+  })
+
+  /** A second task whose first chat takes so long to open that it looks as if Orca was gone. `meanwhile` happens before that chat is there. */
+  async function slowly(meanwhile) {
+    const { orca, first, add, look, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan', lead: 'codex', reviewers: ['claude'] })
+    await planned(first)
+    const { launchChat } = orca
+    orca.launchChat = async (request) => {
+      orca.launchChat = launchChat
+      await updateRun(second, (run) => void (run.startedAt -= 6 * 60_000))
+      await meanwhile(second, orca)
+      return launchChat(request)
+    }
+    await look()
+    return { orca, second, look, leads: () => orca.launched.filter(({ agent }) => agent === 'codex').length - 1 }
+  }
+
+  test('a start that only takes long is not started again', async () => {
+    const { second, leads } = await slowly(async (id, orca) => {
+      for (const isSure of [false, true]) await assert.rejects(queueAgain(id, { orca, isSure }), /"Two" is still opening its chats. Give it a moment./)
+      const { task, workspace } = loadRun(id)
+      await assert.rejects(startRun({ task, workspace, lead: 'codex', reviewers: 1, goal: 'plan', insteadOf: id }, { orca }), /is still opening its chats/)
+    })
+    assert.deepEqual([loadRun(second).status, leads()], ['running', 1])
+  })
+
+  test('when the computer slept in the middle, only one of the two leads gets the task', async () => {
+    let again
+    const { second, leads, look } = await slowly(async (id, orca) => {
+      const longAgo = new Date(Date.now() - 60 * 60_000)
+      utimesSync(join(runFolder(id), 'opening'), longAgo, longAgo)
+      again = await queueAgain(id, { orca })
+    })
+    assert.deepEqual([loadRun(second).status, loadRun(second).problem, leads()], ['failed', 'It was started again in the meantime.', 0])
+    await look()
+    assert.deepEqual([loadRun(again.id).status, leads()], ['running', 1])
+  })
+
+  test('a lead that got its task counts, whatever the launch ended with', async () => {
+    for (const code of ['orca_failed', 'agent_session_operation_unknown', 'not_a_chat', 'runtime_unavailable']) {
+      const { orca, first, add, look, waiting, planned } = await plans()
+      const second = await add({ task: 'Two', goal: 'plan', lead: 'codex', reviewers: ['claude'] })
+      const third = await add({ task: 'Three', goal: 'plan' })
+      await planned(first)
+      const { launchChat } = orca
+      orca.launchChat = async (request) => {
+        const id = await launchChat(request)
+        if (request.agent !== 'codex') return id
+        // The stand-in gives the same names in every test.
+        const chat = orca.chats.get(id)
+        orca.chats.delete(id)
+        orca.chats.set(`codex-${code}`, Object.assign(chat, { id: `codex-${code}` }))
+        throw Object.assign(new Error('?'), { code })
+      }
+      await look()
+      orca.launchChat = launchChat
+      assert.deepEqual([loadRun(second).status, loadRun(second).lead.step], ['failed', 'sending'], code)
+      assert.match(await waiting(third), /lead of "Two" stopped before an approval/)
+      assert.deepEqual([loadRun(second).status, loadRun(second).lead.sessionId], ['running', `codex-${code}`])
+      await assert.rejects(queueAgain(second, { orca, isSure: true }), /is going after all/)
+    }
   })
 })
 

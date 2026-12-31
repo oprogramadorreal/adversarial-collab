@@ -76,7 +76,7 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
 
 /** Whoever looks at a pull request that goes into another task's branch has to know that. */
 function parentsOf({ start, before }) {
-  const parents = start?.repos ? Object.entries(start.repos).map(([repo, { onto }]) => ({ repo, onto })) : [{ repo: '', onto: start?.onto }]
+  const parents = start?.repos ? Object.entries(start.repos).map(([repo, at]) => ({ repo, onto: at?.onto })) : [{ repo: '', onto: start?.onto }]
   return parents.filter(({ onto }) => onto).map(({ repo, onto: { name, pullRequest } }) => ({
     text: `${repo && `In ${repo}: `}Built on ${name}, the branch of "${before.title}"${pullRequest ? ', so it depends on that pull request' : ''}.`,
     url: pullRequest ?? null
@@ -294,7 +294,7 @@ function endingOf(run, status, isLost, tips) {
       text: `${where && `They're in ${where}. `}The approval was for ${shortTarget(run, round)}. Ask the lead to run the review again.`
     }
   }
-  const ending = { plan: '', 'current-branch': ` The work is on ${branchesOf(commitsOf(run, round))}.` }[run.goal] ?? ' Nothing was merged.'
+  const ending = run.isMerged ? ' It was merged after that.' : ({ plan: '', 'current-branch': ` The work is on ${branchesOf(commitsOf(run, round))}.` }[run.goal] ?? ' Nothing was merged.')
   const by = run.reviewers.length === 2 ? 'both reviewers' : 'the reviewer'
   return { tone: 'success', title: 'Approved', text: `By ${by}, on ${shortTarget(run, round)}.${ending}` }
 }

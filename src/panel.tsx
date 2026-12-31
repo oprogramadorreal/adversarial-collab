@@ -17,8 +17,12 @@ const EMPTY_FORM = { task: '', reviewers: '1', goal: 'pr' }
 const optionsFor = (agents: Agent[]) => agents.map((agent) => ({ value: agent, label: AGENTS[agent] }))
 type Drafts = Partial<Record<Role, string>>
 type OtherTask = { text: string; isRefined: boolean; model: string }
-/** A task for the queue, while its form is open. What's chosen in there is only for this one, and changes nothing for the others. */
-type Queued = typeof EMPTY_FORM & QueueChoices & OwnSettings & { lead: Agent; drafts: Drafts; otherTask: OtherTask | null }
+/**
+ * A task for the queue, while its form is open. What's chosen in there is only for this one, and changes nothing for
+ * the others. `after` is the task that the start was chosen for.
+ */
+type Queued = typeof EMPTY_FORM & QueueChoices & OwnSettings & { after: string; lead: Agent; drafts: Drafts; otherTask: OtherTask | null }
+const START: QueueChoices = { when: 'finished', from: 'default', merge: false, deleteBranch: false }
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
 const form = atom('form', EMPTY_FORM, { persist: 'workspace' })
@@ -571,8 +575,14 @@ async function start() {
   set(isStarting, false)
 }
 
-/** When it starts and from where. These always go together, whatever was chosen first. */
-const startOf = (task: Queued, before: Before) => fitting(task, before.goal, task.goal) as QueueChoices
+/**
+ * When it starts and from where. These always go together, whatever was chosen first. Whoever lets one task be merged
+ * hasn't said that about another one, so when it waits for another one now, that's all open again.
+ */
+const startOf = (task: Queued, before: Before) => fitting(task.after === before.id ? task : START, before.goal, task.goal) as QueueChoices
+
+/** Prompts that somebody is still editing for this task, or that are just being checked. They would be gone with the form. */
+const hasUnsaved = () => Object.entries(own()?.drafts ?? {}).some(([role, text]) => text !== read(prompts)?.find((prompt) => prompt.role === role)?.text)
 
 /** What makes a task in the queue different from a new one. */
 const queueSettings = (task: Queued, before: Before) => ({ ...startOf(task, before), after: before.id, chosen: task.chosen, texts: task.texts })
@@ -582,7 +592,7 @@ async function queue() {
   const id = read(queueing)
   const task = own()
   const before = beforeNow()
-  if (!task?.task.trim() || !before || isBusy() || isUndecided()) return
+  if (!task?.task.trim() || !before || isBusy() || isUndecided() || hasUnsaved()) return
   const request = { ...choices(), ...queueSettings(task, before), task: task.task, ultracode: withUltracode(), ...(id === NEW ? {} : { runId: id }) }
   if (isTooLong(JSON.stringify(request))) return
   const isStillHere = () => read(workspace)?.id === request.workspaceId
@@ -779,8 +789,7 @@ function forgetForm(id: string) {
 /** The form for one more task. It starts with what every new task has now, unless somebody was writing one already. */
 function queueNewTask() {
   if (!own(NEW)?.task.trim()) {
-    const choices = { when: 'finished' as const, from: 'default' as const, merge: false, deleteBranch: false }
-    changeOwn(NEW, { ...EMPTY_FORM, ...choices, lead: read(lead), chosen: without(read(chosen), ['refiner']), texts: {}, drafts: {}, otherTask: null })
+    changeOwn(NEW, { ...EMPTY_FORM, ...START, after: read(last)?.id ?? '', lead: read(lead), chosen: without(read(chosen), ['refiner']), texts: {}, drafts: {}, otherTask: null })
   }
   openForm(NEW)
 }
@@ -1028,7 +1037,7 @@ function StartOfQueued({ of: task, before }: { of: Queued; before: Before }) {
   const { when, from, merge, deleteBranch } = startOf(task, before)
   const defaultBranch = nameOr(read(main), 'the default branch')
   const change = (choices: Partial<QueueChoices>) => {
-    changeOwn(read(queueing), choices)
+    changeOwn(read(queueing), { ...(task.after === before.id ? {} : START), ...choices, after: before.id })
     refreshPrompts()
   }
   const isPlan = before.goal === 'plan'
@@ -1106,7 +1115,7 @@ function endingsFor(before: Before | null) {
 }
 
 /** What it is about, and that it's for later. */
-function HeadOfQueued({ before }: { before: Before | null }) {
+function HeadOfQueued({ of: { after }, before }: { of: Queued; before: Before | null }) {
   const isNew = read(queueing) === NEW
   return (
     <>
@@ -1114,6 +1123,7 @@ function HeadOfQueued({ before }: { before: Before | null }) {
         <Heading level={2}>{isNew ? 'Queue a new task' : 'Change a task in the queue'}</Heading>
         {before ? <Text muted size="xs">{`Nothing starts now. It waits for "${before.title}", and then it starts on its own.`}</Text> : null}
       </Stack>
+      {before && before.id !== after ? <Text size="sm">What it waits for has changed, so choose again when it starts and from where.</Text> : null}
       {before ? null : (
         <Callout tone="warning" title={isNew ? "There's nothing to wait for" : "This can't be changed any more"}>
           <Text>{isNew ? 'No task has started here yet. Go back, and start this one as a new task.' : 'It has started, or it was removed, or what it waited for is gone. What you wrote is still here, so you can copy it.'}</Text>
@@ -1136,7 +1146,7 @@ function Form({ last }: { last: View | null }) {
   const start = isForQueue ? (isNew ? ['Add to the queue', 'Adding…'] : ['Save changes', 'Saving…']) : ['Start', 'Starting…']
   return (
     <Stack gap="md">
-      {isForQueue ? <HeadOfQueued before={before} /> : last && (!last.isOver || last.mayStillWork) ? (
+      {isForQueue ? <HeadOfQueued of={queuedTask} before={before} /> : last && (!last.isOver || last.mayStillWork) ? (
         <Callout tone="warning" title={last.mayStillWork ? 'Another task may still be going here' : 'Another task is still going here'}>
           <Text>Two at once would change the same files.</Text>
           <Row><Button onPress={showRun}>Show it</Button></Row>
@@ -1188,13 +1198,14 @@ function Form({ last }: { last: View | null }) {
       <Row gap="sm">
         <Button
           variant="solid" tone="accent" icon={isForQueue ? (isNew ? 'add' : 'check') : 'play'}
-          disabled={!task.trim() || isBusy() || isUndecided() || (isForQueue && !before)}
+          disabled={!task.trim() || isBusy() || isUndecided() || hasUnsaved() || (isForQueue && !before)}
           onPress={submit}
         >
           {start[read(isStarting) ? 1 : 0]}
         </Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
+      {hasUnsaved() ? <Text size="sm">Save or cancel the text you're editing below first.</Text> : null}
       <Text muted size="xs">
         {isForQueue ? `When its turn comes, it opens ${isPair ? 'three' : 'two'} chat tabs here, behind the one you're in. The tabs of the other tasks stay open.`
           : `Opens ${isPair ? 'three' : 'two'} chat tabs here: the lead in front, and the ${isPair ? 'reviewers' : 'reviewer'} behind it.`}

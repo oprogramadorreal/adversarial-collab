@@ -1,5 +1,5 @@
 // One folder per run, outside every project: ~/.adversarial-collab/runs/<run>/run.json
-import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
@@ -95,7 +95,10 @@ export const listRuns = () => allRuns().filter((run) => hasStarted(run) && !run.
 /** The runs in one workspace. Paths can be written in more than one way. */
 export const isIn = (path) => (run) => relative(run.workspace, path) === ''
 
-/** Also those that wait in a queue, or were taken out of it. */
+/**
+ * Also those that wait in a queue, or were taken out of it. When one was started again, the new run says so in
+ * `insteadOf`, and the old one gets its ID here as `replacedBy`. That's only in one place, so it's never half done.
+ */
 export function allRuns() {
   let ids = []
   try {
@@ -103,7 +106,7 @@ export function allRuns() {
   } catch {
     return []
   }
-  return ids
+  const runs = ids
     .flatMap((id) => {
       try {
         return [loadRun(id)]
@@ -112,7 +115,24 @@ export function allRuns() {
       }
     })
     .sort((a, b) => startedAt(b) - startedAt(a))
+  for (const { id, insteadOf } of runs) if (insteadOf) Object.assign(runs.find((run) => run.id === insteadOf) ?? {}, { replacedBy: id })
+  return runs
 }
+
+const openingFile = (id) => join(runFolder(id), 'opening')
+
+/** Opens the chats of a run while everybody can see that somebody is still at it. */
+export async function whileOpening(id, action) {
+  const lock = await takeLock(openingFile(id), 'this run')
+  try {
+    return await action()
+  } finally {
+    lock.release()
+  }
+}
+
+/** Whether somebody is still opening the chats of this run, however long it takes. It never takes half an hour, so then it's another program with the same number. */
+export const isOpening = (id) => existsSync(openingFile(id)) && !isAbandoned(openingFile(id)) && !isOlderThan(openingFile(id), 30 * 60_000)
 
 /**
  * Changes a run while no other command can. `change(run, save)` may save along the way, so that a

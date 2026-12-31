@@ -263,7 +263,8 @@ describe('tasks in a queue', () => {
     assert.deepEqual(see().builtOn, [])
     assert.deepEqual(see({ before, start: { onto } }).builtOn, [{ text: 'Built on a, the branch of "The first thing", so it depends on that pull request.', url: onto.pullRequest }])
     assert.deepEqual(see({ before, start: { onto: { ...onto, pullRequest: null } } }).builtOn, [{ text: 'Built on a, the branch of "The first thing".', url: null }])
-    assert.deepEqual(see({ before, start: { repos: { api: { onto }, docs: {} } } }).builtOn.map(({ text }) => text), ['In api: Built on a, the branch of "The first thing", so it depends on that pull request.'])
+    // Git couldn't read one of them. That's no reason for the panel to stop working.
+    assert.deepEqual(see({ before, start: { repos: { api: { onto }, docs: {}, broken: null } } }).builtOn.map(({ text }) => text), ['In api: Built on a, the branch of "The first thing", so it depends on that pull request.'])
   })
 
   test('what was chosen for a task that waits, and why it waits', () => {

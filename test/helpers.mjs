@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after } from 'node:test'
+import { mayHaveOpened } from '../src/orca.mjs'
 import { startRun } from '../src/start.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'collab-test-'))
@@ -180,6 +181,7 @@ export function fakeOrca(answer = () => 'Fine.') {
     /** 'before' or 'after' the next message arrives. */
     crash: '',
     isTemporary: (error) => error.code === 'runtime_unavailable',
+    mayHaveOpened,
     isGone: (error) => error.code === 'agent_unknown',
     /** The open tabs. A test closes one with `isClosed`. */
     agents: async () => [...chats.values()].filter(({ isClosed }) => !isClosed).map(({ id, agent, state, worktreeId, title }) => ({ orcaSessionId: id, agent, state, worktreeId, title })),

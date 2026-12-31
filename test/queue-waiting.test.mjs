@@ -1,7 +1,7 @@
 // What keeps a task in the queue waiting, and what the panel says about it.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { commit, git } from './helpers.mjs'
+import { commit, git, newProject } from './helpers.mjs'
 import { isOn, newQueue } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, resume, updateRun } from '../src/store.mjs'
@@ -28,6 +28,9 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     const second = await add()
     await planned(first)
     chatOf(first).state = 'working'
+    assert.equal(await waiting(second), '"The first thing" is approved, but the lead is still working.')
+    // Orca only lists open tabs, but the chat goes on.
+    chatOf(first).isClosed = true
     assert.equal(await waiting(second), '"The first thing" is approved, but the lead is still working.')
     chatOf(first).state = 'done'
     chatOf(first, 'A').state = 'waiting'
@@ -113,6 +116,61 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     hub.change({ trouble: 'error connecting to api.github.com' })
     assert.match(await waiting(second), /error connecting to api\.github\.com/)
     hub.change({ trouble: '' })
+    await started(second)
+  })
+
+  test('nor for commits on a branch, which can have a pull request with checks', async () => {
+    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
+    const second = await add({ goal: 'plan' })
+    await committed(first, 'one.js')
+    for (const trouble of ['error connecting to api.github.com', 'To get started with GitHub CLI, please run:  gh auth login']) {
+      hub.change({ trouble })
+      assert.match(await waiting(second), new RegExp(`Couldn't ask GitHub about the pull request.*${trouble.slice(0, 20)}`))
+    }
+    // A project somewhere else has none, and only then that's an answer.
+    hub.change({ trouble: 'none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`' })
+    git(folder, 'remote', 'set-url', '--push', '--add', 'origin', 'https://github.com/a/b.git')
+    git(folder, 'config', `url.${git(folder, 'config', 'remote.origin.url')}.insteadOf`, 'https://github.com/a/b.git')
+    await started(second)
+  })
+
+  test('the pull request that is there now is the one that counts', async () => {
+    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
+    git(folder, 'switch', '-qc', 'feature')
+    git(folder, 'push', '-qu', 'origin', 'feature')
+    await updateRun(first, (run) => void (run.start.branch = 'feature'))
+    hub.open('feature', 'main')
+    const second = await add({ goal: 'plan' })
+    const head = await committed(first, 'one.js')
+    hub.set('feature', { state: 'CLOSED', headRefOid: head })
+    hub.open('feature', 'main', { checks: [{ name: 'build', bucket: 'fail' }] })
+    assert.equal(await waiting(second), 'The pull request of "The first thing" has checks that didn\'t pass: build.')
+    hub.set('feature', { checks: [{ name: 'build', bucket: 'pass' }] })
+    await started(second)
+  })
+
+  test('one that took the place of a closed one, and one that was merged in spite of its checks', async () => {
+    const { hub, first, add, waiting, started, approved } = await newQueue()
+    const second = await add()
+    const head = await approved(first, 'a')
+    hub.set('a', { state: 'CLOSED', headRefOid: head })
+    assert.match(await waiting(second), /was closed without being merged/)
+    hub.open('a', 'main', { isDraft: false, checks: [{ name: 'build', bucket: 'fail' }] })
+    assert.match(await waiting(second), /has checks that didn't pass: build/)
+    hub.merge('a', '--merge')
+    assert.match(await waiting(second), /has checks that didn't pass: build/)
+    hub.set('a', { checks: [{ name: 'build', bucket: 'pass' }] })
+    await started(second)
+  })
+
+  test('a local branch that is gone is no result, unless its work is in the default one', async () => {
+    const { folder, first, add, waiting, started, approved } = await newQueue({ folder: newProject({ remote: false }), hub: null })
+    const second = await add()
+    const head = await approved(first, 'a')
+    git(folder, 'switch', '-q', 'main')
+    git(folder, 'branch', '-qD', 'a')
+    assert.equal(await waiting(second), 'The branch of "The first thing", a, is gone, and its work isn\'t in main either.')
+    git(folder, 'merge', '-q', '--ff-only', head)
     await started(second)
   })
 })

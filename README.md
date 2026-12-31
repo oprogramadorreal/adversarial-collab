@@ -63,7 +63,7 @@ While a task runs, press **Queue a new task**, next to **New task**. It's the sa
 | **Commits on this branch** | Commits on the default branch itself | More commits on that same branch, and in its pull request if it has one |
 | **A plan only** | A plan about the project without that work | A plan about the project with that work |
 
-A task counts as **finished** when every reviewer has approved its last commit, that commit is still the last one, the checks have passed, its agents are done, and its pull request is marked as ready. For a plan, the approval is enough. If anything is missing, the next task waits, and the panel says why.
+A task counts as **finished** when every reviewer has approved its last commit, that commit is still the last one, the checks have passed, its agents are done, and its pull request is marked as ready. For a plan, the approval is enough. If anything is missing, or nobody can tell, the next task waits, and the panel says why.
 
 **Merging is still up to you.** If the next task waits for the merge, anybody can do it, also on GitHub. Or turn on **Merge it for me**. Then the plugin asks GitHub to merge exactly the commit that was approved, the way your repository usually does it, and never against its rules. **Delete its branch after that** is a switch of its own, and only works for a branch that the task before made for itself. Both are off until you turn them on.
 
@@ -122,7 +122,7 @@ If your project has no remote, you get a local branch. If it's a folder with sev
 - **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less, and Ultracode uses a lot more. There's no limit on how often they go back and forth, so tell the lead to stop when it's enough.
 - **An approval isn't a guarantee.** It means the reviewers tried to break the work and couldn't. Take a look before you merge.
 - **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository. For a queue it also switches branches there, and asks GitHub about the pull requests.
-- **What the queue can't do:** in a folder with several repositories, you merge the pull requests yourself. If GitHub is set to delete branches after a merge, it does that whatever you choose here.
+- **What the queue needs, and what it can't do:** for pull requests, GitHub's own command line, `gh`, has to be installed and signed in. In a folder with several repositories, you merge them yourself. If GitHub is set to delete branches after a merge, it does that whatever you choose here.
 - **Where your data goes:** the agents you choose get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.
 
 ## Update

@@ -80,6 +80,12 @@ function parse(text) {
 const TEMPORARY = ['runtime_unavailable', 'runtime_timeout', 'timeout', 'agent_unavailable', 'agent_session_ownership_unknown']
 export const isTemporary = (error) => TEMPORARY.includes(error?.code)
 
+/**
+ * Whether an agent can be working although its launch ended with this error. Orca says so itself when it isn't sure.
+ * Everything else that it says is a refusal, and then nothing opened.
+ */
+export const mayHaveOpened = (error) => isTemporary(error) || ['agent_session_operation_unknown', 'prompt_unconfirmed', 'not_a_chat', 'orca_failed'].includes(error?.code)
+
 /** The chat no longer exists. One with a closed tab still does. */
 export const isGone = (error) => error?.code === 'agent_unknown'
 

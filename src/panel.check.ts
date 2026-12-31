@@ -98,7 +98,7 @@ const queueing = (more = {}, id = 'new', seen = {}) => ({
   persisted: {
     workspace: {
       queueing: id, ...(id === 'new' ? {} : { shown: id }),
-      queued: { [id]: { task: 'Add an Excel export next to it.', reviewers: '2', goal: 'pr', lead: 'claude', chosen: { reviewers: { A: 'antigravity', B: 'codex' } }, texts: {}, drafts: {}, otherTask: null, when: 'finished', from: 'default', merge: false, deleteBranch: false, ...more } }
+      queued: { [id]: { after: before.id, task: 'Add an Excel export next to it.', reviewers: '2', goal: 'pr', lead: 'claude', chosen: { reviewers: { A: 'antigravity', B: 'codex' } }, texts: {}, drafts: {}, otherTask: null, when: 'finished', from: 'default', merge: false, deleteBranch: false, ...more } }
     }
   }
 })

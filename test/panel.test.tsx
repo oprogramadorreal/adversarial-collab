@@ -100,7 +100,8 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
         if (world.refuse) throw new Error(world.refuse)
         return world.again?.(input) ?? { id: 'again-1' }
       },
-      'collab.checkPrompt': ({ text }) => {
+      'collab.checkPrompt': async ({ text }) => {
+        await world.before?.('checkPrompt', text)
         if (world.refuse) throw new Error(world.refuse)
         return world.checked === undefined ? text : world.checked
       },
@@ -1717,6 +1718,61 @@ test('merging and deleting are two choices of their own, and both start as off',
   isClean()
 })
 
+test('what was chosen about one task is never about another one', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before({ id: 'two', title: 'Two' }) }
+  await open(world)
+  await press(QUEUE)
+  await panel.type(TEXT, 'Three')
+  await panel.select(START, 'merged')
+  await panel.toggle({ label: 'Merge it for me' })
+  await panel.toggle({ label: 'Delete its branch after that' })
+  await press('Back')
+  // Somebody removes the one in between.
+  world.last = before()
+  await panel.post('collab.changed', null)
+  await press(QUEUE)
+  assert.ok(sees('What it waits for has changed, so choose again when it starts and from where.') && sees(/It waits for "Add a CSV export"/))
+  assert.deepEqual([panel.valueOf(TEXT), panel.valueOf(START), panel.find({ label: 'Merge it for me' })], ['Three', 'finished', null])
+  await panel.select(START, 'merged')
+  assert.deepEqual([panel.find({ label: 'Merge it for me' })?.props.checked, panel.find({ label: 'Delete its branch after that' })?.props.checked], [false, false])
+  assert.ok(!sees(/What it waits for has changed/))
+  await press('Add to the queue')
+  const { after, when, merge, deleteBranch } = lastAsked('collab.queue')
+  assert.deepEqual([after, when, merge, deleteBranch], [running.id, 'merged', false, false])
+  isClean()
+})
+
+test('the same goes for a task that is in the queue already', async () => {
+  const form: QueuedForm = { after: 'gone', task: 'Three', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'merged', from: 'default', merge: true, deleteBranch: true, chosen: {}, texts: {} }
+  await open({ run: inQueue('three', 'Three'), form, persisted: { workspace: { shown: 'three' } } })
+  await press('Edit')
+  assert.ok(sees(/What it waits for has changed/))
+  await press('Save changes')
+  const { after, when, merge, deleteBranch } = lastAsked('collab.queue')
+  assert.deepEqual([after, when, merge, deleteBranch], [running.id, 'finished', false, false])
+})
+
+test('a text that is not saved yet does not get lost with the form', async () => {
+  let isOffMeanwhile: unknown
+  const world: Parameters<typeof open>[0] = { run: running, last: before(), before: (name) => { if (name === 'checkPrompt') isOffMeanwhile = panel.find({ role: 'button', text: 'Add to the queue' })?.props.disabled } }
+  await open(world)
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  assert.ok(!isOff('Add to the queue'), 'nothing is written yet')
+  await panel.type(LEAD_TEXT, 'Only here: {{task}}', { replace: true })
+  assert.ok(isOff('Add to the queue') && sees("Save or cancel the text you're editing below first."))
+  await panel.type(TEXT, '', { submit: true })
+  assert.equal(asked('collab.queue').length, 0)
+  await press('Save')
+  assert.equal(isOffMeanwhile, true, 'also while it is checked')
+  await press('Add to the queue')
+  assert.deepEqual(lastAsked('collab.queue').texts, { lead: 'Only here: {{task}}' })
+  isClean()
+})
+
 test('texts that are edited for a task in the queue are only for that one', async () => {
   const world: Parameters<typeof open>[0] = { run: running, last: before(), texts: { reviewer: 'Mine: {{task}}' } }
   await open(world)
@@ -1847,7 +1903,7 @@ test('an agent of a task that is only in the list is heard too', async () => {
 
 test('a task in the queue can be changed, with everything as it was chosen for it', async () => {
   const form: QueuedForm = {
-    task: 'Two, in full', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'current-branch', when: 'finished', from: 'previous', merge: false, deleteBranch: false,
+    after: running.id, task: 'Two, in full', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'current-branch', when: 'finished', from: 'previous', merge: false, deleteBranch: false,
     chosen: { lead: { codex: { model: 'luna', effort: 'high' } } }, texts: { lead: 'Mine: {{task}}', reviewer: null }
   }
   await open({ run: inQueue('two', 'Two'), hasAntigravity: true, form, persisted: { workspace: { shown: 'two' } }, chosen: { lead: { codex: { model: 'astra', effort: 'low' } } } })
@@ -1871,7 +1927,7 @@ test('a task in the queue can be changed, with everything as it was chosen for i
 })
 
 test('a task that starts while somebody changes it says so, and the text stays', async () => {
-  const form: QueuedForm = { task: 'Two', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, chosen: {}, texts: {} }
+  const form: QueuedForm = { after: running.id, task: 'Two', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, chosen: {}, texts: {} }
   const world: Parameters<typeof open>[0] = { run: inQueue('two', 'Two'), form, persisted: { workspace: { shown: 'two' } } }
   await open(world)
   await press('Edit')
