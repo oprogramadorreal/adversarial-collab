@@ -4,14 +4,14 @@ import {
   atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, IconButton, List, ListItem, Markdown, on, plugin,
   RadioGroup, read, RelativeTime, Row, Select, set, shell, Skeleton, Spinner, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
+import { AGENTS, canReview, reviewersFor } from './agents.mjs'
 import { fieldsOf, fitsInTheForm, LONGEST_TEXT } from './fields.mjs'
-import type { Agent, ChosenModels, Model, ModelChoice, Pause, Prompt, Refined, Refiner, Review, Role, Seat, View, Workspace } from './protocol'
+import type { Agent, ChosenModels, Model, ModelChoice, ModelLists as Lists, Pause, Prompt, Refined, Refiner, Review, Role, Seat, View, Workspace } from './protocol'
 
-const NAMES = { claude: 'Claude Code', codex: 'Codex' }
 /** The choice in a list that takes the choice back. */
 const DEFAULT = 'default'
 const EMPTY_FORM = { task: '', reviewers: '1', goal: 'pr' }
-const AGENT_OPTIONS = [{ value: 'claude', label: NAMES.claude }, { value: 'codex', label: NAMES.codex }]
+const optionsFor = (agents: Agent[]) => agents.map((agent) => ({ value: agent, label: AGENTS[agent] }))
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
 const form = atom('form', EMPTY_FORM, { persist: 'workspace' })
@@ -19,6 +19,8 @@ const form = atom('form', EMPTY_FORM, { persist: 'workspace' })
 const openFields = atom<string[]>([])
 const lead = atom<Agent>('lead', 'claude', { persist: 'plugin' })
 const refiner = atom<Agent>('refiner', 'claude', { persist: 'plugin' })
+/** The agents that can be chosen. Orca says so together with their models. */
+const available = atom<Agent[]>('available', ['claude', 'codex'], { persist: 'plugin' })
 /** The chat that's refining a task now, and the task as it got it. */
 const refining = atom<(Refiner & { agent: Agent; task: string; state: Refined['state'] }) | null>('refining', null, { persist: 'workspace' })
 /** The version of the task that isn't in the form: the one from before it was refined, or the refined one. */
@@ -40,8 +42,12 @@ const prompts = atom<Prompt[] | null>(null)
 /** Texts that somebody is editing. They're still here after the sidebar was closed. */
 const drafts = atom<Partial<Record<Role, string>>>('drafts', {}, { persist: 'plugin' })
 const refused = atom<Partial<Record<Role, string>>>({})
+/** Whose text the person has changed and saved. */
+const edited = atom<Role[]>([])
+/** A change that would replace what the person wrote, while they haven't said yet if they want that. */
+const asking = atom<Change | null>(null)
 /** The last lists Orca gave, and for which workspace. New ones take a second or two. */
-const models = atom<Record<Agent, Model[]> & { of: string }>('models', { of: '', claude: [], codex: [] }, { persist: 'plugin' })
+const models = atom<Partial<Record<Agent, Model[]>> & { of: string }>('models', { of: '' }, { persist: 'plugin' })
 const noModels = atom<Partial<Record<Agent, string>>>({})
 const isListing = atom(false)
 const chosen = atom<ChosenModels>({})
@@ -103,6 +109,7 @@ async function lookUntilDone() {
       if (seen.run) fetchOpenRounds(seen.run)
       set(hasCommand, seen.hasCommand)
       set(chosen, seen.chosen)
+      set(edited, seen.edited)
       set(problem, '')
       if (!seen.workspace?.isOnThisComputer) continue
       void listModels(seen.workspace.id)
@@ -129,19 +136,25 @@ async function listModels(workspaceId: string) {
   listAgainAt = Infinity
   if (read(models).of !== workspaceId) {
     // Another project can have another default.
-    const withoutDefault = (list: Model[]) => list.map((model) => ({ ...model, isDefault: false }))
-    update(models, ({ claude, codex }) => ({ of: workspaceId, claude: withoutDefault(claude), codex: withoutDefault(codex) }))
+    const withoutDefault = (agent: Agent) => [agent, offeredBy(agent).map((model) => ({ ...model, isDefault: false }))]
+    set(models, { of: workspaceId, ...Object.fromEntries(ALL.map(withoutDefault)) })
   }
-  const lists = await plugin.request('collab.models', { workspaceId }).catch((error) => {
-    const failed = { models: [], problem: message(error) }
-    return { claude: failed, codex: failed }
+  const lists: Lists = await plugin.request('collab.models', { workspaceId }).catch((error) => {
+    // Nobody knows who's there now, so it stays as it was.
+    return Object.fromEntries(read(available).map((agent) => [agent, { models: [], problem: message(error) }]))
   })
   if (mine !== modelsAsked) return
   set(isListing, false)
-  const { claude, codex } = lists
-  update(models, (now) => ({ ...now, claude: claude.models.length ? claude.models : now.claude, codex: codex.models.length ? codex.models : now.codex }))
-  set(noModels, { claude: claude.problem, codex: codex.problem })
-  if (claude.problem || codex.problem) listAgainAt = Date.now() + 30_000
+  const answers = ALL.flatMap((agent) => (lists[agent] ? [{ agent, ...lists[agent] }] : []))
+  update(models, (now) => ({ ...now, ...Object.fromEntries(answers.filter(({ models }) => models.length).map(({ agent, models }) => [agent, models])) }))
+  set(noModels, Object.fromEntries(answers.map(({ agent, problem }) => [agent, problem])))
+  if (answers.some(({ problem }) => problem)) listAgainAt = Date.now() + 30_000
+  const before = JSON.stringify(team())
+  set(available, answers.map(({ agent }) => agent))
+  if (JSON.stringify(team()) === before) return
+  // Somebody who was chosen is gone, or back.
+  set(asking, null)
+  if (read(prompts)) void showPrompts(true)
 }
 
 type Round = View['rounds'][number]
@@ -237,6 +250,7 @@ export function setup({ subscriptions }: PanelContext) {
         set(run, null)
         forgetHiddenFields()
         set(prompts, null)
+        set(asking, null)
         set(noModels, {})
         listedFor = ''
         promptsAsked++
@@ -256,9 +270,85 @@ export function setup({ subscriptions }: PanelContext) {
 
 // ---- What the buttons do -------------------------------------------------------------------------
 
+const ALL = Object.keys(AGENTS) as Agent[]
+/** One reviewer alone is A. `B` is there all the same, for when somebody wants two. */
+type Team = { lead: Agent; reviewers: string; A: Agent; B: Agent }
+type Change = Partial<Team>
+
+/** An agent that was chosen, or the first one while that one isn't there. */
+const ifAvailable = (agent: Agent) => (read(available).includes(agent) ? agent : read(available)[0])
+
+/** Who does what, with the choices in the form. It's always a team that can start. */
+function team(): Team {
+  const leader = ifAvailable(read(lead))
+  const [A, B] = reviewersFor(leader, read(chosen).reviewers, read(available)) as Agent[]
+  return { lead: leader, reviewers: read(form).reviewers, A, B }
+}
+
+/** Who sits where. */
+function seatsInForm(): { seat: Seat; agent: Agent }[] {
+  const { lead, reviewers, A, B } = team()
+  const seats = [{ seat: 'lead' as Seat, agent: lead }, { seat: 'A' as Seat, agent: A }]
+  return reviewers === '2' ? [...seats, { seat: 'B', agent: B }] : seats
+}
+
 const choices = () => {
-  const { reviewers, goal } = read(form)
-  return { lead: read(lead), reviewers, goal, workspaceId: read(workspace)?.id ?? '' }
+  const [{ agent }, ...reviewers] = seatsInForm()
+  return { lead: agent, reviewers: reviewers.map(({ agent }) => agent), goal: read(form).goal, workspaceId: read(workspace)?.id ?? '' }
+}
+
+/**
+ * The texts that somebody wrote and that no longer fit after this change: with the original text, that agent
+ * would get another prompt. The reviewers' text says who leads and how many they are, but not who they are.
+ */
+function editsFor(change: Change) {
+  const roles: Role[] = change.lead || change.reviewers ? ['lead', 'reviewer'] : ['lead']
+  return roles.filter((role) => {
+    const draft = read(drafts)[role]
+    // Whoever pressed Edit and wrote nothing has nothing to lose.
+    return read(edited).includes(role) || (draft !== undefined && draft !== read(prompts)?.find((prompt) => prompt.role === role)?.original)
+  })
+}
+
+/** Every change of who does what. One that would replace what somebody wrote waits for their answer. */
+function changeTeam(change: Change) {
+  const now = team()
+  const isNew = (Object.keys(change) as (keyof Team)[]).some((key) => change[key] !== now[key])
+  if (isNew && !editsFor(change).length) return applyChange(change)
+  set(asking, isNew ? change : null)
+}
+
+function applyChange(change: Change) {
+  const now = team()
+  set(asking, null)
+  update(form, (form) => ({ ...form, reviewers: change.reviewers ?? form.reviewers }))
+  // Whoever leads from now on can't review any more, so those two trade places.
+  const agentFor = (seat: 'A' | 'B') => change[seat] ?? (now[seat] === change.lead ? now.lead : now[seat])
+  seat(change.lead ?? now.lead, { A: agentFor('A'), B: agentFor('B') })
+  if (read(prompts)) void showPrompts(true)
+}
+
+function seat(leader: Agent, reviewers: { A: Agent; B: Agent }) {
+  set(lead, leader)
+  if (JSON.stringify(read(chosen).reviewers) !== JSON.stringify(reviewers)) {
+    void keepChoice({ ...read(chosen), reviewers }, () => plugin.request('collab.chooseReviewers', reviewers))
+  }
+}
+
+/** The answer was yes. The texts come first, so when that doesn't work nothing has changed. */
+async function replaceEdits(change: Change) {
+  const mine = visit
+  const roles = editsFor(change)
+  try {
+    await plugin.request('collab.resetPrompts', { roles })
+  } catch (error) {
+    return set(problem, message(error))
+  }
+  // A look that's on its way still has them.
+  lookAgain = true
+  update(edited, (now) => now.filter((role) => !roles.includes(role)))
+  for (const role of roles) edit(role, undefined)
+  if (mine === visit) applyChange(change)
 }
 
 /** Nothing starts while the task is being refined: whoever asked for that wants to start the refined one. */
@@ -267,11 +357,11 @@ const isBusy = () => read(isStarting) || read(isOpeningRefiner) || read(refining
 async function refine() {
   const { task } = read(form)
   if (!task.trim() || isBusy() || isTooLong(task)) return
-  const agent = read(refiner)
+  const agent = ifAvailable(read(refiner))
   const workspaceId = read(workspace)?.id ?? ''
   set(isOpeningRefiner, true)
   try {
-    const chat = await plugin.request('collab.refine', { workspaceId, task, lead: read(lead), agent }, { timeoutMs: 120_000 })
+    const chat = await plugin.request('collab.refine', { workspaceId, task, lead: team().lead, agent }, { timeoutMs: 120_000 })
     // The first tab in a plain folder makes it look like another place, until the next look.
     await look()
     if (read(workspace)?.id === workspaceId) {
@@ -324,10 +414,12 @@ function write(index: number, text: string) {
   update(form, (now) => ({ ...now, task }))
 }
 
+const offeredBy = (agent: Agent) => read(models)[agent] ?? []
+
 /** The model that this agent would start with, if Orca says which one that is. */
 function modelOf(seat: Seat, agent: Agent) {
   const model = read(chosen)[seat]?.[agent]?.model
-  return read(models)[agent].find(({ id, isDefault }) => (model ? id === model : isDefault))
+  return offeredBy(agent).find(({ id, isDefault }) => (model ? id === model : isDefault))
 }
 
 /** Whether this agent would start with Ultracode, and if not, what's in the way. What was chosen is still there when that's gone. */
@@ -339,16 +431,9 @@ function ultracodeOf(seat: Seat, agent: Agent) {
   return { isOn: !obstacle && Boolean(read(chosen)[seat]?.[agent]?.ultracode), obstacle }
 }
 
-/** Who sits where, with the choices in the form. */
-function seatsInForm() {
-  const leader = read(lead)
-  const seats: Seat[] = read(form).reviewers === '2' ? ['lead', 'A', 'B'] : ['lead', 'A']
-  return seats.map((seat) => ({ seat, agent: (seat === 'lead' ? leader : leader === 'claude' ? 'codex' : 'claude') as Agent }))
-}
-
 async function start() {
   const { task } = read(form)
-  if (!task.trim() || isBusy() || isTooLong(task)) return
+  if (!task.trim() || isBusy() || read(asking) || isTooLong(task)) return
   const ultracode = seatsInForm().filter(({ seat, agent }) => agent === 'claude' && ultracodeOf(seat, agent).isOn).map(({ seat }) => seat)
   const request = { ...choices(), task, ultracode }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
@@ -367,7 +452,12 @@ async function start() {
       set(problem, '')
     }
   } catch (error) {
-    if (isStillHere()) set(problem, message(error))
+    if (isStillHere()) {
+      set(problem, message(error))
+      // One of the agents can be gone since the panel last asked.
+      listedFor = ''
+      void listModels(request.workspaceId)
+    }
   }
   set(isStarting, false)
 }
@@ -380,7 +470,9 @@ async function showPrompts(isOpen: boolean) {
   try {
     const found = await plugin.request('collab.prompts', choices())
     // Closed in the meantime, or asked again with other choices.
-    if (mine === promptsAsked) set(prompts, found)
+    if (mine !== promptsAsked) return
+    set(prompts, found)
+    set(edited, found.filter(({ isOwn }) => isOwn).map(({ role }) => role))
   } catch (error) {
     if (mine !== promptsAsked) return
     set(prompts, null)
@@ -394,7 +486,9 @@ function checkAgain() {
   void look()
 }
 
+/** Whoever goes on writing doesn't want it replaced, so an open question about that is over. */
 function edit(role: Role, text: string | undefined) {
+  set(asking, null)
   update(drafts, ({ [role]: _, ...others }) => (text === undefined ? others : { ...others, [role]: text }))
   update(refused, (now) => ({ ...now, [role]: '' }))
 }
@@ -406,6 +500,9 @@ async function savePrompt(role: Role) {
   } catch (error) {
     return update(refused, (now) => ({ ...now, [role]: message(error) }))
   }
+  // A look that's on its way doesn't know that yet. If it's the original again, the prompts say so.
+  lookAgain = true
+  update(edited, (now) => [...now.filter((other) => other !== role), role])
   await showPrompts(true)
   // Somebody may have gone on typing.
   if (read(drafts)[role] === text) edit(role, undefined)
@@ -415,11 +512,17 @@ async function savePrompt(role: Role) {
 async function chooseModel(seat: Seat, agent: Agent, change: Partial<ModelChoice>) {
   const { model, effort, ultracode } = { model: '', effort: '', ...read(chosen)[seat]?.[agent], ...change }
   const choice: ModelChoice = { model, effort, ...(ultracode ? { ultracode } : {}) }
-  update(chosen, (now) => ({ ...now, [seat]: { ...now[seat], [agent]: choice } }))
+  const now = read(chosen)
+  await keepChoice({ ...now, [seat]: { ...now[seat], [agent]: choice } }, () => plugin.request('collab.choose', { seat, agent, ...choice }))
+}
+
+/** Shows a choice at once, and saves it for every new task. */
+async function keepChoice(next: ChosenModels, save: () => Promise<null>) {
+  set(chosen, next)
   // A look that's on its way still has the old choice, so it has to look again.
   lookAgain = true
   try {
-    await plugin.request('collab.choose', { seat, agent, ...choice })
+    await save()
   } catch (error) {
     // Back to what's really saved.
     await look()
@@ -435,11 +538,6 @@ async function switchCommand(add: boolean) {
     set(hasCommand, !add)
     set(problem, message(error))
   }
-}
-
-function choose(change: () => void) {
-  change()
-  if (read(prompts)) void showPrompts(true)
 }
 
 function toggleRound({ id }: View, { number }: Round, open: boolean) {
@@ -460,7 +558,11 @@ async function letGoOn(runId: string, stops: string[]) {
 
 function newTask({ id, retry }: View) {
   // The form is empty after a start. If it isn't, the person has already changed the task.
-  if (retry && !read(form).task.trim()) set(form, retry)
+  if (retry && !read(form).task.trim()) {
+    const { task, goal, lead, reviewers: [A, B = team().B] } = retry
+    set(form, { task, goal, reviewers: String(retry.reviewers.length) })
+    seat(lead, { A, B })
+  }
   set(dismissed, id)
 }
 
@@ -473,9 +575,9 @@ function showRun() {
 
 function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: string }) {
   const { model = '', effort = '' } = read(chosen)[seat]?.[agent] ?? {}
-  // Reviewer B is right below A, and always the same agent.
-  const trouble = seat === 'B' ? '' : read(noModels)[agent]
-  const offered = read(models)[agent]
+  // Reviewer B is right below A, so with the same agent once is enough.
+  const trouble = seat === 'B' && team().A === agent ? '' : read(noModels)[agent]
+  const offered = offeredBy(agent)
   const usual = offered.find(({ isDefault }) => isDefault)
   // An effort needs a model, so choosing only an effort also chooses the model that's the default now.
   const current = modelOf(seat, agent)
@@ -515,7 +617,7 @@ function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: strin
           />
         </Box>
       </Box>
-      {trouble ? <Text tone="warning" size="xs">{`Orca couldn't list the models of ${NAMES[agent]}. Until it can, you can only start with its default one. ${trouble}`}</Text> : null}
+      {trouble ? <Text tone="warning" size="xs">{`Orca couldn't list the models of ${AGENTS[agent]}. Until it can, you can only start with its default one. ${trouble}`}</Text> : null}
     </Stack>
   )
 }
@@ -531,11 +633,39 @@ function UltracodeSwitch({ seat, agent }: { seat: Seat; agent: Agent }) {
   )
 }
 
-/** Who sits there, and what it starts with. */
-function SeatRow({ seat, agent, name, who, note = '' }: { seat: Seat; agent: Agent; name: string; who: string; note?: string }) {
+/** Right below the choice it's about. */
+function Question({ about }: { about: keyof Team }) {
+  const change = read(asking)
+  if (!change || !(about in change)) return null
+  const roles = editsFor(change)
+  const isPair = (change.reviewers ?? read(form).reviewers) === '2'
+  const whose = roles.map((role) => `the ${role === 'lead' ? 'lead' : isPair ? 'reviewers' : 'reviewer'}`).join(' and ')
+  const [text, it, original] = roles.length > 1 ? ['texts', 'them', 'originals'] : ['text', 'it', 'original']
+  const what = change.lead ? `${AGENTS[change.lead]} as the lead`
+    : change.reviewers ? (isPair ? 'two reviewers' : 'one reviewer')
+    : `${AGENTS[(change.A ?? change.B) as Agent]} as ${isPair ? `reviewer ${about}` : 'the reviewer'}`
+  return (
+    <Callout tone="warning" title={`Replace the ${text} you edited?`}>
+      <Text>{`You edited the ${text} for ${whose}. With ${what}, the ${original} would replace ${it}, and your edits would be gone for every new task. If you keep ${it}, check that ${it === 'it' ? 'it still fits' : 'they still fit'}.`}</Text>
+      <Row gap="sm" wrap>
+        <Button onPress={() => replaceEdits(change)}>{`Use the ${original}`}</Button>
+        <Button onPress={() => applyChange(change)}>{`Keep my ${text}`}</Button>
+        <Button variant="ghost" onPress={() => set(asking, null)}>Cancel</Button>
+      </Row>
+    </Callout>
+  )
+}
+
+/** Who sits there, and what it starts with. It only offers who can sit there, so with one there's nothing to choose. */
+function SeatRow({ seat, agent, agents, name, who, label, note }: { seat: 'lead' | 'A' | 'B'; agent: Agent; agents: Agent[]; name: string; who: string; label: string; note?: string }) {
+  const isChoice = agents.length > 1
   return (
     <Stack gap="xs">
-      <Text size="sm">{name} <Text muted size="xs">{`${NAMES[agent]}${note}`}</Text></Text>
+      <Text size="sm">{name} <Text muted size="xs">{[isChoice ? '' : AGENTS[agent], note].filter(Boolean).join(', ')}</Text></Text>
+      {isChoice ? (
+        <RadioGroup label={label} labelHidden orientation="horizontal" value={agent} options={optionsFor(agents)} onChange={(value) => changeTeam({ [seat]: value as Agent })} />
+      ) : null}
+      <Question about={seat} />
       <ModelLists seat={seat} agent={agent} who={who} />
       {agent === 'claude' ? <UltracodeSwitch seat={seat} agent={agent} /> : null}
     </Stack>
@@ -549,10 +679,10 @@ const rowsFor = (task: string) =>
 /** Below the task, and only one row until somebody wants more. */
 function RefineRow() {
   const chat = read(refining)
-  const agent = read(refiner)
+  const agent = ifAvailable(read(refiner))
   const other = read(otherTask)
   if (chat || read(isOpeningRefiner)) {
-    const name = NAMES[chat?.agent ?? agent]
+    const name = AGENTS[chat?.agent ?? agent]
     return (
       <Row gap="sm" wrap>
         {chat?.state === 'needs-user' ? <Text tone="danger" size="sm">{`${name} needs you in its tab`}</Text>
@@ -568,7 +698,7 @@ function RefineRow() {
         <Button
           size="sm"
           icon="lightbulb"
-          tooltip={`${NAMES[agent]} rewrites it for the model that leads. You can undo it.`}
+          tooltip={`${AGENTS[agent]} rewrites it for the model that leads. You can undo it.`}
           disabled={!read(form).task.trim() || read(isStarting)}
           onPress={refine}
         >
@@ -580,7 +710,7 @@ function RefineRow() {
       {other ? <Text muted size="xs">{other.isRefined ? 'This is your own text.' : `Refined for ${other.model}.`}</Text> : null}
       {read(isChoosingRefiner) ? (
         <Stack gap="xs">
-          <RadioGroup label="Who refines it" orientation="horizontal" value={agent} options={AGENT_OPTIONS} onChange={(value) => set(refiner, value as Agent)} />
+          <RadioGroup label="Who refines it" orientation="horizontal" value={agent} options={optionsFor(read(available))} onChange={(value) => set(refiner, value as Agent)} />
           <ModelLists seat="refiner" agent={agent} who="the refiner" />
         </Stack>
       ) : null}
@@ -642,8 +772,8 @@ function PromptSection({ prompt }: { prompt: Prompt }) {
 function Form({ last }: { last: View | null }) {
   const { task, reviewers, goal } = read(form)
   const fields = taskFields()
-  const leader = read(lead)
-  const opposite = leader === 'claude' ? 'codex' : 'claude'
+  const { lead: leader, A, B } = team()
+  const others = canReview(leader, read(available)) as Agent[]
   const isPair = reviewers === '2'
   // A folder without a branch can have several repositories inside. A long name is only at the top of the
   // panel, because Orca never breaks a word in what a choice means.
@@ -686,29 +816,29 @@ function Form({ last }: { last: View | null }) {
           },
           { value: 'plan', label: 'A plan only', description: 'Nothing in your project changes.' }
         ]}
-        onChange={(value) => choose(() => update(form, (now) => ({ ...now, goal: value })))}
+        onChange={(value) => {
+          update(form, (now) => ({ ...now, goal: value }))
+          if (read(prompts)) void showPrompts(true)
+        }}
       />
-      <Row gap="lg" align="start" wrap>
-        <RadioGroup
-          label="Who leads"
-          orientation="horizontal"
-          value={leader}
-          options={AGENT_OPTIONS}
-          onChange={(value) => choose(() => set(lead, value as Agent))}
-        />
+      <SeatRow seat="lead" agent={leader} agents={read(available)} name="Lead" who="the lead" label="Who leads" />
+      <Stack gap="xs">
         <RadioGroup
           label="Reviewers"
           orientation="horizontal"
           value={reviewers}
           options={[{ value: '1', label: '1' }, { value: '2', label: '2' }]}
-          onChange={(value) => choose(() => update(form, (now) => ({ ...now, reviewers: value })))}
+          onChange={(value) => changeTeam({ reviewers: value })}
         />
-      </Row>
-      <SeatRow seat="lead" agent={leader} name="Lead" who="the lead" />
-      <SeatRow seat="A" agent={opposite} name={isPair ? 'Reviewer A' : 'Reviewer'} who={isPair ? 'reviewer A' : 'the reviewer'} note=", always the opposite of the lead" />
-      {isPair ? <SeatRow seat="B" agent={opposite} name="Reviewer B" who="reviewer B" note=", with a different focus than A" /> : null}
+        <Question about="reviewers" />
+      </Stack>
+      <SeatRow
+        seat="A" agent={A} agents={others} name={isPair ? 'Reviewer A' : 'Reviewer'} who={isPair ? 'reviewer A' : 'the reviewer'}
+        label={isPair ? 'Who is reviewer A' : 'Who reviews'} note={others.length > 1 ? 'never the same agent as the lead' : 'always the opposite of the lead'}
+      />
+      {isPair ? <SeatRow seat="B" agent={B} agents={others} name="Reviewer B" who="reviewer B" label="Who is reviewer B" note="with a different focus than A" /> : null}
       <Row gap="sm">
-        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || isBusy()} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
+        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || isBusy() || read(asking) !== null} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
       <Text muted size="xs">
@@ -724,8 +854,7 @@ function Form({ last }: { last: View | null }) {
         <Stack gap="sm">
           <Switch label="Slash command" checked={read(hasCommand)} onChange={switchCommand} />
           <Text muted size="xs">
-            In a new chat, type /adversarial-collab (Claude Code) or $adversarial-collab (Codex) and what you want done. That chat
-            leads, and it can use the images you paste.
+            {`In a new chat, type /adversarial-collab (Claude Code${read(available).includes('antigravity') ? ' and Antigravity' : ''}) or $adversarial-collab (Codex) and what you want done. That chat leads, and it can use the images you paste.`}
           </Text>
         </Stack>
       </Collapsible>

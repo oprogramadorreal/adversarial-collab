@@ -36,17 +36,22 @@ try {
 const command = versions.map((folder) => join(folder, 'collab.mjs')).find((file) => existsSync(file))
 if (command) await import(pathToFileURL(command))
 else {
-  console.error("Adversarial Collab isn't installed in Orca any more. Install it again, or delete the adversarial-collab folders in ~/.claude/skills and ~/.agents/skills.")
+  console.error("Adversarial Collab isn't installed in Orca any more. Install it again, or delete the adversarial-collab folders in ~/.claude/skills, ~/.agents/skills and ~/.gemini/config/skills.")
   process.exitCode = 1
 }
 `
 
-/** Where Codex and Claude Code look for the slash command. */
-const commandFiles = () =>
-  ['.agents', '.claude'].map((folder) => join(homedir(), folder, 'skills', 'adversarial-collab', 'SKILL.md'))
+/** Where each agent looks for the slash command. */
+const FOLDERS = { codex: '.agents', claude: '.claude', antigravity: join('.gemini', 'config') }
+const commandFile = (agent) => join(homedir(), FOLDERS[agent], 'skills', 'adversarial-collab', 'SKILL.md')
+const commandFiles = () => Object.keys(FOLDERS).map(commandFile)
+/** Those that get one. Antigravity's folder is only made when Orca can start it. */
+const filesFor = (installed) => ['codex', 'claude', ...installed.filter((agent) => agent === 'antigravity')].map(commandFile)
 const MARK = '<!-- Added by the Adversarial Collab plugin for Orca, which keeps this file up to date. -->'
 const commandText = () => `${fillPrompt('command', { helper: quotedHelper() })}\n\n${MARK}\n`
 
+/** A link to nowhere is there too. */
+const isThere = (file) => Boolean(lstatSync(file, { throwIfNoEntry: false }))
 const isOurs = (text) => text.trimEnd().endsWith(MARK)
 /** There can be two copies of the plugin, and the command runs one of them. */
 const runsThisCopy = (text) => isOurs(text) && text.includes(quotedHelper())
@@ -76,13 +81,13 @@ function remove(file) {
 }
 
 /**
- * Changes the slash command for both agents. `change` turns what a file says into what it should say, and
- * nothing means no file. With a problem halfway, both say again what they said before.
+ * Changes the slash command for all agents. `change` turns what a file says into what it should say, and
+ * nothing means no file. With a problem halfway, all of them say again what they said before.
  */
 function changeCommand(change) {
   const files = commandFiles()
   const before = files.map(read)
-  const after = before.map(change)
+  const after = before.map((text, index) => change(text, files[index]))
   const put = (file, text) => (text ? write(file, text) : remove(file))
   let index = 0
   try {
@@ -103,12 +108,13 @@ export const hasCommand = () =>
     }
   })
 
-export function addCommand() {
-  // A link to nowhere is somebody's too.
-  const taken = commandFiles().find((file) => lstatSync(file, { throwIfNoEntry: false }) && !isOurs(read(file)))
+/** `installed` are the agents that Orca can start. */
+export function addCommand(installed) {
+  const files = filesFor(installed)
+  const taken = files.find((file) => isThere(file) && !isOurs(read(file)))
   if (taken) throw new Problem(`There's already another skill at ${dirname(taken)}. Move it away first.`)
   updateHelper()
-  changeCommand(commandText)
+  changeCommand((text, file) => (files.includes(file) || isOurs(text) ? commandText() : text))
 }
 
 export const removeCommand = () => changeCommand((text) => (runsThisCopy(text) ? '' : text))
@@ -118,10 +124,12 @@ function updateHelper() {
 }
 
 /** Every run starts with this, so these files follow the plugin when it's updated. */
-export function updateFiles() {
+export function updateFiles(installed) {
   updateHelper()
   try {
-    changeCommand((text) => (runsThisCopy(text) ? commandText() : text))
+    // Antigravity can come after the command was turned on.
+    const missing = hasCommand() && filesFor(installed).find((file) => file === commandFile('antigravity') && !isThere(file))
+    changeCommand((text, file) => (runsThisCopy(text) || file === missing ? commandText() : text))
   } catch {
     // The older text works too, and the next run tries again.
   }

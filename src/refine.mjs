@@ -1,9 +1,9 @@
 // Has an agent rewrite a task before it starts, in a chat of its own. The panel remembers which chat that
 // is, and asks here what came of it.
+import { AGENTS } from './agents.mjs'
 import { fitsInTheForm } from './fields.mjs'
 import { chosenModels, nameOfModel, setupsFor } from './models.mjs'
 import * as realOrca from './orca.mjs'
-import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { fillPrompt } from './prompts.mjs'
 import { titleOf } from './start.mjs'

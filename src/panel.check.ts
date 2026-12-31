@@ -1,6 +1,6 @@
 // Every state of the panel, for `orca plugin check .` and `orca plugin shot . --scenario <name>`.
 import { defineCheck } from 'orca/testing'
-import type { Model, Prompt, Review, View } from './protocol'
+import type { Agent, Model, Prompt, Review, View } from './protocol'
 
 const context = { workspaceId: 'identity:my-app', branch: 'main', displayName: 'my-app', terminals: [] }
 const workspace = { id: context.workspaceId, name: 'my-app', branch: 'main', isOnThisComputer: true }
@@ -9,8 +9,10 @@ const levels = (...values: string[]) => values.map((value) => ({ value, label: v
 const model = (id: string, label: string, isDefault = false, efforts = levels('low', 'medium', 'high', 'extra high', 'max')): Model => ({ id, label, isDefault, efforts, ultracode: /Opus|Fable/.test(label) })
 const models = {
   claude: { models: [model('opus', 'Opus 5.6', true), model('fable', 'Fable 5.2'), model('haiku', 'Haiku 4.5', false, [])], problem: '' },
-  codex: { models: [model('astra', 'GPT-6.3-Astra', true), model('luna', 'GPT-6-Luna')], problem: '' }
+  codex: { models: [model('astra', 'GPT-6.3-Astra', true), model('luna', 'GPT-6-Luna')], problem: '' },
+  antigravity: { models: [model('neon', 'Gemini Neon', true, levels('low', 'medium', 'high')), model('carbon', 'Gemini Carbon', false, levels('low', 'medium', 'high'))], problem: '' }
 }
+const { antigravity: _, ...withoutAntigravity } = models
 const prompt = (role: Prompt['role'], text: string, ...names: string[]): Prompt => ({
   role, text: `{{task}}\n\n${text}`, original: `{{task}}\n\n${text}`, isOwn: role === 'reviewer', problem: '',
   results: names.map((name) => ({ name, text: `(what you type above)\n\n${text}` }))
@@ -40,7 +42,7 @@ const working: View = {
   chats: ['lead', 'a', 'b'],
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Fable 5.2, High, Ultracode', doing: 'Waiting for the review', tone: 'accent' },
-    { name: 'Codex', role: 'Reviewer A', setup: null, doing: 'Reviewing', tone: 'accent' },
+    { name: 'Antigravity', role: 'Reviewer A', setup: null, doing: 'Reviewing', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer B', setup: 'GPT-6-Luna', doing: 'Reviewing', tone: 'accent' }
   ],
   finished: '',
@@ -56,12 +58,14 @@ const finished: View = {
   isApproved: true,
   notices: [{ tone: 'success', title: 'Approved', text: 'By both reviewers, on commit 9b7e310. Nothing was merged.' }],
   agents: [],
-  finished: 'Lead (Claude Code, Fable 5.2, High), Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)',
+  finished: 'Lead (Claude Code, Fable 5.2, High), Reviewer A (Antigravity), Reviewer B (Codex, GPT-6-Luna)',
   rounds: [approved, blocked]
 }
 
+/** What the panel hears when it looks. */
+const looking = (more = {}) => ({ workspace, run: null as View | null, paused: [], hasCommand: false, chosen: {}, edited: [], ...more })
 const seeing = (run: View | null, more = {}) => ({
-  requests: { 'collab.look': { workspace, run, paused: [], hasCommand: false, chosen: {} }, 'collab.models': models, 'collab.prompts': prompts, 'collab.reviews': reviews, ...more },
+  requests: { 'collab.look': looking({ run }), 'collab.models': models, 'collab.prompts': prompts, 'collab.reviews': reviews, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 
@@ -71,30 +75,26 @@ const refining = (more = {}) => ({
 })
 
 const twoReviewers = { form: { task: 'Add a CSV export to the reports page. Keep the current filters.', reviewers: '2', goal: 'pr' } }
+/** One reviewer of each agent that doesn't lead. */
+const oneOfEach = (A: Agent, B: Agent, more = {}) => ({ 'collab.look': looking({ chosen: { reviewers: { A, B }, ...more } }) })
 
 export default defineCheck({
   form: seeing(null),
   'Ultracode on for one reviewer, and not available for the other': {
-    ...seeing(null, { 'collab.look': { workspace, run: null, paused: [], hasCommand: false, chosen: { A: { claude: { model: '', effort: '', ultracode: true } }, B: { claude: { model: 'haiku', effort: '', ultracode: true } } } } }),
+    ...seeing(null, oneOfEach('claude', 'claude', { A: { claude: { model: '', effort: '', ultracode: true } }, B: { claude: { model: 'haiku', effort: '', ultracode: true } } })),
     persisted: { plugin: { lead: 'codex' }, workspace: twoReviewers }
   },
-  'form with text': {
-    ...seeing(null),
-    persisted: {
-      plugin: { lead: 'claude' },
-      workspace: twoReviewers
-    }
-  },
+  'form with text': { ...seeing(null, oneOfEach('antigravity', 'codex')), persisted: { plugin: { lead: 'claude' }, workspace: twoReviewers } },
+  'Antigravity leads': { ...seeing(null, oneOfEach('claude', 'codex')), persisted: { plugin: { lead: 'antigravity' }, workspace: twoReviewers } },
+  // Then there's only one agent for each reviewer, so nothing to choose.
+  'form without Antigravity': { ...seeing(null, { 'collab.models': withoutAntigravity }), persisted: { workspace: twoReviewers } },
   'form with a long task': {
     ...seeing(null),
     persisted: { workspace: { form: { ...twoReviewers.form, reviewers: '1', task: ['Add a CSV export to the reports page.', ...['Every row that matches the current filters, not only the visible page.', 'The same columns, in the same order.', 'Names with commas and quotes stay in one cell.', 'The file opens in Excel with the right accents.', 'A report without rows still has a header.'].map((line, index) => `${index + 1}. ${line}`)].join('\n\n') } } }
   },
   'form with models': {
     ...seeing(null, {
-      'collab.look': {
-        workspace, run: null, paused: [], hasCommand: false,
-        chosen: { lead: { claude: { model: 'fable', effort: 'extra high' } }, A: { codex: { model: 'astra', effort: 'max' } }, B: { codex: { model: 'gone', effort: 'low' } } }
-      }
+      ...oneOfEach('codex', 'codex', { lead: { claude: { model: 'fable', effort: 'extra high' } }, A: { codex: { model: 'astra', effort: 'max' } }, B: { codex: { model: 'gone', effort: 'low' } } })
     }),
     persisted: { workspace: twoReviewers }
   },
@@ -110,7 +110,7 @@ export default defineCheck({
   },
   'form for this branch': { ...seeing(null), persisted: { workspace: { form: { ...twoReviewers.form, reviewers: '1', goal: 'current-branch' } } } },
   'form without lists': seeing(null, {
-    'collab.models': { claude: models.claude, codex: { models: [], problem: 'Codex is signed out. Sign in, then try again.' } }
+    'collab.models': { ...models, codex: { models: [], problem: 'Codex is signed out. Sign in, then try again.' } }
   }),
   'editing a prompt': { ...seeing(null), persisted: { plugin: { drafts: { lead: prompts[0].text }, models: { of: context.workspaceId, claude: [], codex: [] } }, workspace: twoReviewers } },
   'form while another task runs': { ...seeing(working), persisted: { workspace: { dismissed: working.id } } },
@@ -144,7 +144,7 @@ export default defineCheck({
     ...finished,
     notices: [{ tone: 'danger', title: 'The lead needs you', text: 'Answer in its chat tab.' }, ...finished.notices],
     agents: [{ ...working.agents[0], ...needsYou }],
-    finished: 'Reviewer A (Codex), Reviewer B (Codex, GPT-6-Luna)'
+    finished: 'Reviewer A (Antigravity), Reviewer B (Codex, GPT-6-Luna)'
   }),
   'new commits since the approval': seeing({
     ...finished,
@@ -169,7 +169,7 @@ export default defineCheck({
     stops: ['r1a-ab12'],
     notices: [{ tone: 'warning', title: 'Reviewer A was stopped', text: "The lead can't ask for another review until you let it go on." }]
   }),
-  'an earlier task is paused': seeing(working, { 'collab.look': { workspace, run: working, paused: [{ id: 'login-3c4d', title: 'Fix the login page on small screens', who: 'Reviewer B was stopped', stops: ['r2b-ab12'] }], hasCommand: false, chosen: {} } }),
+  'an earlier task is paused': seeing(working, { 'collab.look': looking({ run: working, paused: [{ id: 'login-3c4d', title: 'Fix the login page on small screens', who: 'Reviewer B was stopped', stops: ['r2b-ab12'] }] }) }),
   'no agreement': seeing({
     ...finished,
     isApproved: false,
@@ -186,7 +186,7 @@ export default defineCheck({
       { tone: 'warning', title: 'Ultracode may be on for the lead', text: "Only if your Claude Code settings turn it on for every chat. This Claude Code can't turn it off for one chat, so update it to be sure. It said: Invalid argument: ultracode off" }
     ],
     pullRequests: [],
-    retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
+    retry: { task: 'Add a CSV export', lead: 'claude', reviewers: ['antigravity', 'codex'], goal: 'pr' }
   }),
   'could not start': seeing({
     ...finished,
@@ -196,10 +196,10 @@ export default defineCheck({
     finished: '',
     rounds: [],
     pullRequests: [],
-    retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
+    retry: { task: 'Add a CSV export', lead: 'claude', reviewers: ['antigravity', 'codex'], goal: 'pr' }
   }),
   'another computer': {
-    requests: { 'collab.look': { workspace: { ...workspace, isOnThisComputer: false }, run: null, paused: [], hasCommand: false, chosen: {} } },
+    requests: { 'collab.look': looking({ workspace: { ...workspace, isOnThisComputer: false } }) },
     events: [{ event: 'workspace.changed' as const, payload: { context } }]
   },
   'no workspace': { events: [{ event: 'workspace.changed' as const, payload: { context: null } }] }

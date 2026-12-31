@@ -17,8 +17,11 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 | What the agent that refines a prompt is told | [prompts/refiner.md](prompts/refiner.md) |
 | The slash command | [prompts/command.md](prompts/command.md) |
 | The panel | [src/panel.tsx](src/panel.tsx), and [src/view.mjs](src/view.mjs) for what it says about a run |
+| Which agents there are, and who can review whom | [src/agents.mjs](src/agents.mjs) |
 
 In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files and, when the work stays on this branch, how to commit and push. Nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
+
+The originals have to fit every team: any agent can lead, with one or two of the others as reviewers. `{{reviewer_a_agent}}` and `{{reviewer_b_agent}}` say who they are, and `{{lead_agent}}` who leads. `{{reviewer_agent}}` is all of them in the lead's text, and the one who reads it in the reviewers' text.
 
 What you save in the panel is only for you. It's in `~/.adversarial-collab/prompts`, and while a prompt says **(edited)** in the panel, your tasks don't use the one in this folder.
 
@@ -57,7 +60,8 @@ An update that needs new access has to be approved again by everyone who uses th
 | `collab.mjs` | The commands that the agents run: `start`, `ask`, `review`, `status` |
 | `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts, the original ones or a person's own |
 | `src/refine.mjs` | Opens the chat that refines a prompt, and finds the new text in what it says |
-| `src/models.mjs` | The model, effort and Ultracode chosen for each agent |
+| `src/agents.mjs` | The agents this works with, and who can review whom. The panel and Node both use it |
+| `src/models.mjs` | Who reviews, and the model, effort and Ultracode chosen for each agent |
 | `src/ultracode.mjs` | Turns Ultracode on or off in a Claude Code chat, before it gets its task |
 | `src/ask.mjs`, `src/review.mjs` | A message to the reviewers, and a round of verdicts |
 | `src/delivery.mjs` | Sends each message once and waits for the answers. Sends nothing to a reviewer that the user stopped |

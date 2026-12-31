@@ -6,7 +6,7 @@ import { before, describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { approve, assistant, block, commit, fakeGitHub, fakeOrca, folderWith, git, lateBy, newFolder, newProject, newRun, projectOnGitHub, tools, user, verdict, work, write } from './helpers.mjs'
+import { approve, assistant, block, commit, fakeGitHub, fakeOrca, folderWith, git, lateBy, newFolder, newProject, newRun, projectOnGitHub, tools, user, verdict, withAntigravity, work, write } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { review, verdictIn } from '../src/review.mjs'
 import { loadRun, resume, stopsOf, updateRun } from '../src/store.mjs'
@@ -78,6 +78,23 @@ describe('verdicts', { concurrency: 8 }, () => {
     assert.equal(loadRun(id).status, 'approved')
     const marks = orca.sent.map((message) => message.text.match(/^\[(\S+)\] Review request/)[1])
     assert.equal(new Set(marks).size, 4, 'every request has its own code')
+  })
+
+  test('two different agents both have to approve too, whoever leads', async () => {
+    for (const [lead, reviewers, names] of [
+      ['claude', ['antigravity', 'codex'], ['Antigravity', 'Codex']],
+      ['codex', ['claude', 'antigravity'], ['Claude Code', 'Antigravity']],
+      ['antigravity', ['codex', 'claude'], ['Codex', 'Claude Code']],
+      ['claude', ['antigravity', 'antigravity'], ['Antigravity', 'Antigravity']]
+    ]) {
+      const orca = withAntigravity(fakeOrca((text, chat) => (chat.id.endsWith('-1') ? approve : block)(text)))
+      const { id, again } = await planRun(null, { orca, lead, reviewers })
+      assert.match(await again(), new RegExp(`^BLOCKED[^]*Reviewer A \\(${names[0]}\\): APPROVE[^]*Reviewer B \\(${names[1]}\\): BLOCK`))
+      orca.answer = approve
+      assert.match(await again({ note: 'It is right, see the test.' }), /^APPROVED/)
+      assert.equal(loadRun(id).status, 'approved')
+      assert.deepEqual(orca.sent.map(({ id, agent }) => [id, agent]), [0, 1, 0, 1].map((index) => [`${reviewers[index]}-${index + 1}`, reviewers[index]]))
+    }
   })
 
   test("one reviewer can't give the other one's verdict", async () => {

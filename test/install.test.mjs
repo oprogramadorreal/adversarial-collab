@@ -7,11 +7,14 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { fakeOrca, newFolder } from './helpers.mjs'
+import { fakeOrca, newFolder, withAntigravity } from './helpers.mjs'
 import { addCommand, hasCommand, helperPath, pluginKey, removeCommand } from '../src/install.mjs'
 import { startRun } from '../src/start.mjs'
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)))
+/** Without Antigravity. */
+const BOTH = ['claude', 'codex']
+const ALL = [...BOTH, 'antigravity']
 const commandFiles = (home) => ['.agents', '.claude'].map((folder) => join(home, folder, 'skills', 'adversarial-collab', 'SKILL.md'))
 /** What the agents of an installed plugin run. */
 const commandOf = (home, owner = 'someone') => join(home, '.adversarial-collab', `${owner}.adversarial-collab`, 'collab.mjs')
@@ -19,7 +22,8 @@ const commandOf = (home, owner = 'someone') => join(home, '.adversarial-collab',
 /** Runs a command on a computer whose home folder is `home`. */
 const run = (home, file, ...args) =>
   new Promise((resolve) => {
-    const env = { ...process.env, HOME: home, USERPROFILE: home }
+    // It has no Orca, so what's on this computer makes no difference.
+    const env = { ...process.env, HOME: home, USERPROFILE: home, ORCA_CLI_COMMAND: join(home, 'not-installed') }
     execFile(process.execPath, [file, ...args], { env, encoding: 'utf8' }, (error, stdout, stderr) =>
       resolve({ code: error?.code ?? 0, text: (stdout + stderr).trim() })
     )
@@ -44,7 +48,7 @@ test('agents of an installed plugin always run the version that is installed now
   const home = newFolder("somebody's home")
   const orca = orcaPlugins()
   const first = orca.install('a')
-  assert.match((await run(home, first, 'setup')).text, /New Claude Code chats now have \/adversarial-collab/)
+  assert.equal((await run(home, first, 'setup')).text, 'New Claude Code chats now have /adversarial-collab, and new Codex chats have $adversarial-collab.')
   const command = commandOf(home)
   for (const file of commandFiles(home)) assert.ok(readFileSync(file, 'utf8').includes(`node "${command.replaceAll('\\', '/')}" start --brief`))
   assert.deepEqual(await run(home, command, 'status'), { code: 0, text: 'There are no runs yet.' })
@@ -108,20 +112,23 @@ test('a copy that runs from its own folder is used directly', () => {
 // ---- The slash command ---------------------------------------------------------------------------
 
 const [codex, claude] = commandFiles(homedir())
+/** Antigravity's own folder for skills. `.gemini` alone can also be from Gemini's command line. */
+const antigravity = join(homedir(), '.gemini', 'config', 'skills', 'adversarial-collab', 'SKILL.md')
 const areThere = (...files) => files.map((file) => existsSync(file))
-const startAnyRun = () =>
-  startRun({ task: 'x', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder() }, { orca: fakeOrca() })
+const startAnyRun = (orca = fakeOrca()) =>
+  startRun({ task: 'x', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder() }, { orca })
 const skillsOf = (file) => dirname(dirname(file))
 beforeEach(() => {
   for (const file of [codex, claude]) {
     mkdirSync(dirname(skillsOf(file)), { recursive: true })
     rmSync(skillsOf(file), { recursive: true, force: true })
   }
+  rmSync(join(homedir(), '.gemini'), { recursive: true, force: true })
 })
 
 test('the slash command can be added, kept up to date and removed', async () => {
   assert.equal(hasCommand(), false)
-  addCommand()
+  addCommand(BOTH)
   assert.equal(hasCommand(), true)
   const text = readFileSync(claude, 'utf8')
   assert.equal(readFileSync(codex, 'utf8'), text)
@@ -139,8 +146,55 @@ test('the slash command can be added, kept up to date and removed', async () => 
   assert.deepEqual(areThere(dirname(claude), codex, join(dirname(codex), 'notes.txt')), [false, false, true])
 })
 
+test('Antigravity gets the slash command too when Orca can start it, and nothing of its own before that', async () => {
+  addCommand(BOTH)
+  await startAnyRun()
+  assert.equal(existsSync(join(homedir(), '.gemini')), false)
+  removeCommand()
+
+  addCommand(ALL)
+  assert.deepEqual(areThere(codex, claude, antigravity), [true, true, true])
+  assert.equal(readFileSync(antigravity, 'utf8'), readFileSync(claude, 'utf8'))
+  writeFileSync(antigravity, readFileSync(claude, 'utf8').replace('# Adversarial collaboration', '# Something older'))
+  await startAnyRun()
+  assert.equal(readFileSync(antigravity, 'utf8'), readFileSync(claude, 'utf8'), 'kept up to date, also while Orca has it turned off')
+  removeCommand()
+  assert.deepEqual([hasCommand(), ...areThere(codex, claude, antigravity)], [false, false, false, false])
+})
+
+test('Antigravity that comes later gets it with the next task, if the command is on', async () => {
+  await startAnyRun(withAntigravity())
+  assert.deepEqual(areThere(codex, claude, antigravity), [false, false, false], 'nobody asked for it')
+  addCommand(BOTH)
+  await startAnyRun(withAntigravity())
+  assert.equal(readFileSync(antigravity, 'utf8'), readFileSync(claude, 'utf8'))
+  // One that somebody deleted from another agent stays away.
+  rmSync(claude)
+  await startAnyRun(withAntigravity())
+  assert.deepEqual(areThere(codex, claude, antigravity), [true, false, true])
+})
+
+test("what somebody else has in Antigravity's folder is left alone", async () => {
+  mkdirSync(dirname(antigravity), { recursive: true })
+  writeFileSync(antigravity, 'mine')
+  addCommand(BOTH)
+  await startAnyRun(withAntigravity())
+  assert.equal(readFileSync(antigravity, 'utf8'), 'mine')
+  assert.throws(() => addCommand(ALL), /already another skill at .*adversarial-collab/)
+  removeCommand()
+  assert.equal(readFileSync(antigravity, 'utf8'), 'mine')
+
+  rmSync(dirname(antigravity), { recursive: true })
+  mkdirSync(dirname(antigravity), { recursive: true })
+  symlinkSync(join(newFolder(), 'missing'), antigravity, 'junction')
+  addCommand(BOTH)
+  await startAnyRun(withAntigravity())
+  assert.equal(lstatSync(antigravity).isSymbolicLink(), true)
+  assert.equal(existsSync(claude), true)
+})
+
 test('if somebody deletes one of the two, the other can still be switched off', () => {
-  addCommand()
+  addCommand(BOTH)
   rmSync(claude)
   assert.equal(hasCommand(), true)
   removeCommand()
@@ -148,17 +202,17 @@ test('if somebody deletes one of the two, the other can still be switched off', 
 })
 
 test('it is added for both agents or for neither', () => {
-  addCommand()
+  addCommand(BOTH)
   const fromAnotherCopy = readFileSync(codex, 'utf8').replaceAll(helperPath(), '/another/copy/collab.mjs')
   removeCommand()
   rmSync(skillsOf(claude), { recursive: true })
   writeFileSync(skillsOf(claude), 'a file where the folder should be')
-  assert.throws(addCommand)
+  assert.throws(() => addCommand(BOTH))
   assert.equal(existsSync(codex), false)
 
   mkdirSync(dirname(codex), { recursive: true })
   writeFileSync(codex, fromAnotherCopy)
-  assert.throws(addCommand)
+  assert.throws(() => addCommand(BOTH))
   assert.equal(readFileSync(codex, 'utf8'), fromAnotherCopy)
 })
 
@@ -179,14 +233,14 @@ async function whileLocked(t, method, locked, action) {
 }
 
 test('it is removed for both agents or for neither', async (t) => {
-  addCommand()
+  addCommand(BOTH)
   const text = readFileSync(codex, 'utf8')
   await whileLocked(t, 'rmSync', claude, () => assert.throws(removeCommand, /It is locked/))
   assert.deepEqual([readFileSync(codex, 'utf8'), readFileSync(claude, 'utf8')], [text, text])
 })
 
 test('a task starts even when the command cannot be updated', async (t) => {
-  addCommand()
+  addCommand(BOTH)
   const older = readFileSync(codex, 'utf8').replace('# Adversarial collaboration', '# Something older')
   for (const file of [codex, claude]) writeFileSync(file, older)
   await whileLocked(t, 'renameSync', claude, startAnyRun)
@@ -196,7 +250,7 @@ test('a task starts even when the command cannot be updated', async (t) => {
 test('both agents can share one folder of skills', () => {
   const shared = newFolder('shared')
   for (const file of [codex, claude]) symlinkSync(shared, skillsOf(file), 'junction')
-  addCommand()
+  addCommand(BOTH)
   assert.equal(hasCommand(), true)
   removeCommand()
   assert.deepEqual(readdirSync(shared), [])
@@ -207,7 +261,7 @@ test("somebody else's command with the same name is left alone", async () => {
   for (const theirs of ['mine', `${readFileSync(join(repository, 'prompts', 'command.md'), 'utf8')}\nI changed this one.`]) {
     mkdirSync(dirname(claude), { recursive: true })
     writeFileSync(claude, theirs)
-    assert.throws(addCommand, /already another skill at .*adversarial-collab/)
+    assert.throws(() => addCommand(BOTH), /already another skill at .*adversarial-collab/)
     removeCommand()
     await startAnyRun()
     assert.equal(readFileSync(claude, 'utf8'), theirs)
@@ -218,16 +272,16 @@ test("somebody else's command with the same name is left alone", async () => {
 test('a link to nowhere is somebody else\'s too', () => {
   mkdirSync(dirname(claude), { recursive: true })
   symlinkSync(join(newFolder(), 'missing'), claude, 'junction')
-  assert.throws(addCommand, /already another skill/)
+  assert.throws(() => addCommand(BOTH), /already another skill/)
   assert.equal(lstatSync(claude).isSymbolicLink(), true)
 })
 
 test('when one cannot be read, nothing changes, and the panel and new tasks keep working', async () => {
-  addCommand()
+  addCommand(BOTH)
   rmSync(claude)
   mkdirSync(claude)
   assert.equal(hasCommand(), true)
-  for (const change of [addCommand, removeCommand]) assert.throws(change, /Can't read .*SKILL\.md \(EISDIR\)/)
+  for (const change of [() => addCommand(BOTH), removeCommand]) assert.throws(change, /Can't read .*SKILL\.md \(EISDIR\)/)
   await startAnyRun()
   assert.deepEqual(areThere(codex, claude), [true, true])
   rmSync(codex)
@@ -235,13 +289,13 @@ test('when one cannot be read, nothing changes, and the panel and new tasks keep
 })
 
 test('two copies of the plugin do not fight over it', async () => {
-  addCommand()
+  addCommand(BOTH)
   const other = readFileSync(codex, 'utf8').replaceAll(helperPath(), '/another/copy/collab.mjs')
   for (const file of [codex, claude]) writeFileSync(file, other)
   assert.equal(hasCommand(), false)
   removeCommand()
   await startAnyRun()
   assert.equal(readFileSync(codex, 'utf8'), other)
-  addCommand()
+  addCommand(BOTH)
   assert.equal(hasCommand(), true)
 })

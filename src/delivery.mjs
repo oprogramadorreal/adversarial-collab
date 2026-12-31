@@ -1,6 +1,6 @@
 // Carries messages to the reviewers' chats and brings their answers back.
 import { setTimeout as sleep } from 'node:timers/promises'
-import { AGENTS } from './orca.mjs'
+import { AGENTS } from './agents.mjs'
 import { Problem } from './problem.mjs'
 import { keepText, loadRun, stopsOf, updateRun } from './store.mjs'
 import { fitsInACommand } from './text.mjs'
@@ -22,7 +22,7 @@ export async function deliver(run, items, textFor, save, orca) {
   for (const [letter, item] of Object.entries(items)) {
     if (item.requestId || item.arrived || isDone(item)) continue
     await refuseIfStopped(run, [letter], save, orca)
-    const { sessionId, name } = reviewerOf(run, letter)
+    const { sessionId, name, agent } = reviewerOf(run, letter)
     if (!sessionId) throw new Problem(`${name} isn't open. ${run.problem ?? 'Try again in a moment.'}`)
     try {
       // A date without a request: the last command died while sending. The chat knows if it got there,
@@ -35,7 +35,7 @@ export async function deliver(run, items, textFor, save, orca) {
       } else {
         item.sentAt = Date.now()
         save()
-        item.requestId = await orca.send(sessionId, asMessage(run.id, item.mark, textFor(item)))
+        item.requestId = await orca.send(sessionId, asMessage(run.id, item.mark, textFor(item)), agent)
         sentIn(run).push({ letter, mark: item.mark, requestId: item.requestId })
       }
     } catch (error) {

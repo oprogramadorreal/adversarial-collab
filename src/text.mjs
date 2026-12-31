@@ -12,5 +12,5 @@ export function readText(file) {
 export const shortList = (names, separator = ', ') =>
   names.slice(0, 15).join(separator) + (names.length > 15 ? `${separator}and ${names.length - 15} more` : '')
 
-/** Windows takes about 32,000 characters per command, and quotes count twice. Longer texts travel as a file. */
-export const fitsInACommand = (text) => text.length + (text.match(/["\\]/g)?.length ?? 0) <= 28_000
+/** Windows takes about 32,000 characters per command. Quotes count twice, and so can a slash (see `asText`). Longer texts travel as a file. */
+export const fitsInACommand = (text) => text.length + (text.match(/["\\]|\s\//g)?.length ?? 0) <= 28_000

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
-import { assistant, fakeOrca, lateBy, newRun, tools, user } from './helpers.mjs'
+import { assistant, fakeOrca, lateBy, newRun, tools, user, withAntigravity } from './helpers.mjs'
 import { ask } from '../src/ask.mjs'
 
 const working = () => ({ working: true })
@@ -22,6 +22,13 @@ describe('asking a reviewer', { concurrency: 8 }, () => {
     assert.doesNotMatch(one, /Reviewer A/)
     assert.deepEqual(orca.sent.map((message) => message.id), ['codex-1', 'codex-2', 'codex-2'])
     await assert.rejects(ask(id, 'x', { orca, to: 'C' }), /no reviewer C, only A and B/)
+  })
+
+  test('two different agents each get the message as their own agent needs it', async () => {
+    const { id, orca } = await newRun({ orca: withAntigravity(), reviewers: ['antigravity', 'codex'] })
+    assert.match(await ask(id, 'Is /goal safe?', { orca }), /Reviewer A \(Antigravity\), answering you[^]*Reviewer B \(Codex\), answering you/)
+    assert.deepEqual(orca.sent.map(({ id, agent }) => [id, agent]), [['antigravity-1', 'antigravity'], ['codex-2', 'codex']])
+    assert.match(await ask(id, 'And you?', { orca, to: 'A' }), /^── Reviewer A \(Antigravity\), answering you ──\nFine\.$/)
   })
 
   test('repeating the command resumes, and never sends twice', async () => {

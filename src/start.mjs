@@ -1,46 +1,52 @@
 // Opens the reviewers and the lead, each in its own chat tab, and gives them their prompts.
 import { setTimeout as sleep } from 'node:timers/promises'
+import { AGENTS, canReview, namesOf, reviewersFor } from './agents.mjs'
 import * as realOrca from './orca.mjs'
-import { AGENTS } from './orca.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
 import { lookAt, lookInside, pushCommand, remoteFor, remotesOf } from './git.mjs'
 import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
-import { fill, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
+import { dropPrompts, fill, hasOwnPrompt, keepPrompt, originalPrompt, ownPrompt } from './prompts.mjs'
 import { createRun, keepText, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 import { switchUltracode } from './ultracode.mjs'
 
-const opposite = (agent) => (agent === 'claude' ? 'codex' : 'claude')
-const reviewersFor = (count) => (count === 2 ? ['A', 'B'].map((letter) => ({ letter, name: `Reviewer ${letter}` })) : [{ letter: 'A', name: 'Reviewer' }])
+/** Who has which seat, from one agent for each. */
+const seatsFor = (agents) =>
+  agents.map((agent, index) => {
+    const letter = 'AB'[index]
+    return { letter, name: agents.length === 1 ? 'Reviewer' : `Reviewer ${letter}`, agent }
+  })
 
 /** What a person chose for every new task. A task uses what this says at the moment it's started. */
-export const settingsNow = (goal) => ({ chosen: chosenModels(), texts: { lead: textFor('lead', goal), reviewer: textFor('reviewer', goal) } })
+export const settingsNow = () => ({ chosen: chosenModels(), texts: { lead: textOf('lead'), reviewer: textOf('reviewer') } })
 
 /**
+ * `reviewers` has the agent of each one. It can also be only how many, and then they're the ones chosen in the panel.
  * `leadChat` is set when the lead is a chat that's already open: only the reviewers open then, and
  * the lead's instructions come back in `leadPrompt` for that chat to read. `notes` is for the user.
  * `ultracode` has the seats where the panel shows it as on, and is left out when nobody used the panel.
  * `onCreated` gets the run before any chat opens. From then on, a failure is also saved in the run.
  * After `until`, nothing opens any more, because whoever asked has stopped waiting.
  */
-export async function startRun(request, { orca = realOrca, onCreated = () => {}, settings = settingsNow(request.goal), until = Infinity } = {}) {
+export async function startRun(request, { orca = realOrca, onCreated = () => {}, settings = settingsNow(), until = Infinity } = {}) {
   const { workspace, selector = `path:${workspace}`, leadChat = null } = request
   const task = request.task?.trim()
   if (!task) throw new Problem('Write what you want done first.')
-  const { lead, reviewerAgent, reviewers, goal, project, repos } = await settle(request)
+  const { chosen } = settings
   const installed = await orca.installedAgents()
-  for (const agent of [lead, reviewerAgent]) {
+  const { lead, reviewers, goal, project, repos } = await settle(request, chosen.reviewers, installed)
+  for (const agent of [lead, ...reviewers.map(({ agent }) => agent)]) {
     if (!installed.includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
   }
-  const { chosen, texts } = settings
+  const texts = Object.fromEntries(ROLES.map((role) => [role, usable(role, settings.texts[role], { lead, reviewers, goal })]))
   const nameOf = { lead: 'the lead', ...Object.fromEntries(reviewers.map(({ letter, name }) => [letter, reviewers.length === 1 ? 'the reviewer' : name])) }
   // A chat that's already open keeps the model it has.
   const setups = await setupsFor(
     [
       { seat: leadChat ? null : 'lead', agent: lead, who: nameOf.lead },
-      ...reviewers.map(({ letter }) => ({ seat: letter, agent: reviewerAgent, who: nameOf[letter] }))
+      ...reviewers.map(({ letter, agent }) => ({ seat: letter, agent, who: nameOf[letter] }))
     ],
     chosen,
     selector,
@@ -50,7 +56,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   const [leadSetup, ...reviewerSetups] = setups.map(({ leftOut, ...setup }) => setup)
   if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
 
-  updateFiles()
+  updateFiles(installed)
   const title = titleOf(task)
   const run = createRun({
     version: 1,
@@ -62,7 +68,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     goal,
     start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, changes: project?.changes ?? {} },
     lead: { agent: lead, sessionId: leadChat, ...leadSetup },
-    reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, agent: reviewerAgent, sessionId: null, ...reviewerSetups[index] })),
+    reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, sessionId: null, ...reviewerSetups[index] })),
     asks: [],
     rounds: []
   })
@@ -102,7 +108,7 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
 
   try {
     const promptsWith = (task) => {
-      const details = { lead, reviewerAgent, reviewers, goal, project, repos, run: run.id, task }
+      const details = { lead, reviewers, goal, project, repos, run: run.id, task }
       const [forLead] = fillFor('lead', texts.lead, leadChat ? { ...details, task: "The task is the user's request in this chat." } : details)
       const forReviewers = fillFor('reviewer', texts.reviewer, details)
       const areShort = [...forReviewers, ...(leadChat ? [] : [forLead])].every(({ text }) => fitsInACommand(text))
@@ -146,11 +152,16 @@ async function hasTask(sessionId, text, orca) {
   }
 }
 
-/** Checks the choices, and turns them into who does what in this project. */
-async function settle({ lead, goal, workspace, ...request }) {
-  const count = Number(request.reviewers ?? 1)
-  if (!Object.hasOwn(AGENTS, lead)) throw new Problem('The lead must be claude or codex.')
+/** Checks the choices, and turns them into who does what in this project. `picked` are the reviewers for when there's only a count. */
+async function settle({ lead, reviewers = 1, goal, workspace }, picked, installed) {
+  const known = Object.keys(AGENTS)
+  if (!known.includes(lead)) throw new Problem(`The lead must be ${known.slice(0, -1).join(', ')} or ${known.at(-1)}.`)
+  const count = Array.isArray(reviewers) ? reviewers.length : Number(reviewers)
   if (count !== 1 && count !== 2) throw new Problem('Choose 1 or 2 reviewers.')
+  const agents = Array.isArray(reviewers) ? reviewers : reviewersFor(lead, picked, installed).slice(0, count)
+  const unknown = agents.find((agent) => !known.includes(agent))
+  if (unknown !== undefined) throw new Problem(`There's no agent called "${unknown}". Choose from ${known.join(', ')}.`)
+  if (agents.includes(lead)) throw new Problem(`${AGENTS[lead]} leads this task, so it can't review it too. Choose another agent as the reviewer.`)
   if (!['pr', 'current-branch', 'plan'].includes(goal)) throw new Problem('The goal must be pr, current-branch or plan.')
   const [project, remotes] = goal === 'plan' ? [null, []] : await Promise.all([lookAt(workspace), remotesOf(workspace)])
   const repos = goal === 'plan' || project ? null : await lookInside(workspace, goal === 'current-branch')
@@ -160,8 +171,7 @@ async function settle({ lead, goal, workspace, ...request }) {
   }
   return {
     lead,
-    reviewerAgent: opposite(lead),
-    reviewers: reviewersFor(count),
+    reviewers: seatsFor(agents),
     // Without a remote there's nowhere to open a pull request, so the branch is the result. In a folder
     // with several repositories, that's settled for each one when it's reviewed.
     goal: goal === 'pr' && !repos && !(project && remotes.length) ? 'branch' : goal,
@@ -207,7 +217,7 @@ const NEEDED = {
 }
 
 /** The originals don't use all of these, but people's own texts can. */
-function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, task }) {
+function valuesFor({ lead, reviewers, goal, project, repos, run, task }) {
   const hasNoRepo = goal !== 'plan' && !project && !repos
   const changesInside = Object.entries(repos ?? {}).flatMap(([repo, project]) => Object.keys(project?.changes ?? {}).map((path) => `${repo}/${path}`))
   return {
@@ -215,7 +225,9 @@ function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, 
     ask: `node ${quotedHelper()} ask ${run} <file>`,
     review: `node ${quotedHelper()} review ${run}${goal === 'plan' ? ' <plan file>' : repos ? ' <repo folder>...' : ''}`,
     lead_agent: AGENTS[lead],
-    reviewer_agent: AGENTS[reviewerAgent],
+    reviewer_agent: namesOf(reviewers.map(({ agent }) => agent)),
+    reviewer_a_agent: AGENTS[reviewers[0].agent],
+    reviewer_b_agent: reviewers.length === 2 ? AGENTS[reviewers[1].agent] : '',
     user_changes: shortList(repos ? changesInside : Object.keys(project?.changes ?? {})),
     one: reviewers.length === 1,
     two: reviewers.length === 2,
@@ -227,7 +239,8 @@ function valuesFor({ lead, reviewerAgent, reviewers, goal, project, repos, run, 
     local_branch: goal === 'branch' && project !== null,
     no_repo: hasNoRepo,
     claude_leads: lead === 'claude',
-    codex_leads: lead === 'codex'
+    codex_leads: lead === 'codex',
+    antigravity_leads: lead === 'antigravity'
   }
 }
 
@@ -250,10 +263,12 @@ function fillFor(role, text, details, other = {}) {
   const { ask, review, ...shared } = valuesFor(details)
   const values = { ...shared, rules: rulesFor(role, details) }
   if (role === 'lead') return [{ name: 'Lead', text: fill(text, { ...values, ask, review, ...other }).trim() }]
-  return details.reviewers.map(({ letter, name }) => ({
+  return details.reviewers.map(({ letter, name, agent }) => ({
     name,
     text: fill(text, {
       ...values,
+      // In a text for the reviewers, it's the one who reads it.
+      reviewer_agent: AGENTS[agent],
       reviewer_name: values.one ? 'the reviewer' : name,
       reviewer_a: values.two && letter === 'A',
       reviewer_b: values.two && letter === 'B',
@@ -269,52 +284,61 @@ const inside = { 'my-app': changed }
 const PLACES = [['plan', null], ['pr', clean], ['pr', changed], ['branch', clean], ['branch', changed], ['branch', null], ['pr', null, inside]]
 const PLACES_ON_THIS_BRANCH = [['current-branch', clean], ['current-branch', changed], ['current-branch', null], ['current-branch', null, inside]]
 
+/** Everybody who can work together, as { lead, reviewers }. */
+const TEAMS = Object.keys(AGENTS).flatMap((lead) => {
+  const others = canReview(lead)
+  return [...others.map((agent) => [agent]), ...others.flatMap((A) => others.map((B) => [A, B]))].map((agents) => ({ lead, reviewers: seatsFor(agents) }))
+})
+
 /** A person can write anything in their own text. It has to work for every kind of task, not only the next one. */
-function check(role, text, places = [...PLACES, ...PLACES_ON_THIS_BRANCH]) {
+function check(role, text, teams = TEAMS, places = [...PLACES, ...PLACES_ON_THIS_BRANCH]) {
   if (text.length > LONGEST_TEXT) throw new Problem('This text is too long. It can have 16,000 characters.')
   // Nobody types these, so what's found afterwards was really filled in.
   const marks = Object.fromEntries(Object.keys(NEEDED[role]).map((name) => [name, `\uE000${name}\uE000`]))
-  for (const lead of Object.keys(AGENTS)) {
-    for (const count of [1, 2]) {
-      for (const [goal, project, repos = null] of places) {
-        const details = { lead, reviewerAgent: opposite(lead), reviewers: reviewersFor(count), goal, project, repos, run: 'a-name-as-long-as-they-can-be-1a2b', task: 'x' }
-        if (!fillFor(role, text, details).every((filled) => fitsInACommand(filled.text))) {
-          throw new Problem('This text is too long once every {{word}} in it is filled in.')
-        }
-        for (const filled of fillFor(role, text, details, marks)) {
-          const missing = Object.keys(marks).find((name) => !filled.text.includes(marks[name]))
-          if (missing) throw new Problem(`The text needs {{${missing}}} in every case. Without it, ${NEEDED[role][missing]}.`)
-        }
+  for (const { lead, reviewers } of teams) {
+    for (const [goal, project, repos = null] of places) {
+      const details = { lead, reviewers, goal, project, repos, run: 'a-name-as-long-as-they-can-be-1a2b', task: 'x' }
+      if (!fillFor(role, text, details).every((filled) => fitsInACommand(filled.text))) {
+        throw new Problem('This text is too long once every {{word}} in it is filled in.')
+      }
+      for (const filled of fillFor(role, text, details, marks)) {
+        const missing = Object.keys(marks).find((name) => !filled.text.includes(marks[name]))
+        if (missing) throw new Problem(`The text needs {{${missing}}} in every case. Without it, ${NEEDED[role][missing]}.`)
       }
     }
   }
 }
 
-/**
- * The person's own text for a role, or else the original. It can be from before version 1.3, when nobody
- * could choose `current-branch`. If it doesn't work for that, it still does for everything else.
- */
-function textFor(role, goal) {
-  const isOnThisBranch = goal === 'current-branch'
+/** The person's own text for a role, or else the original. */
+function textOf(role) {
   const own = ownPrompt(role)
-  if (own === null) return originalPrompt(role)
+  return { text: own ?? originalPrompt(role), isOwn: own !== null }
+}
+
+/**
+ * That text, if it works for this kind of task. A person's own one can be from before version 1.3, when nobody
+ * could choose `current-branch`, or from before 1.10, when Antigravity wasn't there. If it doesn't work for
+ * that, it still does for everything else.
+ */
+function usable(role, { text, isOwn }, { lead, reviewers, goal }) {
+  if (!isOwn) return text
+  const isOnThisBranch = goal === 'current-branch'
   try {
-    check(role, own, isOnThisBranch ? PLACES_ON_THIS_BRANCH : PLACES)
+    check(role, text, [{ lead, reviewers }], isOnThisBranch ? PLACES_ON_THIS_BRANCH : PLACES)
   } catch (error) {
     throw new Problem(`There's a problem in your own text for the ${role}${isOnThisBranch ? ' when the work stays on this branch' : ''}. ${error.message} Edit the prompt in the panel.`)
   }
-  return own
+  return text
 }
 
 /** Both roles' texts, and what each agent would get with these choices. Opens nothing. */
 export async function seePrompts(request) {
-  const details = { ...(await settle(request)), run: 'RUN-NAME', task: '(what you type above)' }
+  const details = { ...(await settle(request, chosenModels().reviewers)), run: 'RUN-NAME', task: '(what you type above)' }
   return ROLES.map((role) => {
-    const own = ownPrompt(role)
-    const original = originalPrompt(role)
-    const about = { role, text: own ?? original, original, isOwn: own !== null }
+    const { text, isOwn } = textOf(role)
+    const about = { role, text, original: originalPrompt(role), isOwn }
     try {
-      return { ...about, results: fillFor(role, textFor(role, request.goal), details), problem: '' }
+      return { ...about, results: fillFor(role, usable(role, { text, isOwn }, details), details), problem: '' }
     } catch (error) {
       if (!(error instanceof Problem)) throw error
       return { ...about, results: [], problem: error.message }
@@ -327,6 +351,15 @@ export function changePrompt(role, text) {
   if (!ROLES.includes(role)) throw new Problem("There's no such prompt.")
   check(role, text)
   keepPrompt(role, text)
+}
+
+/** Whose text the person has changed. */
+export const editedPrompts = () => ROLES.filter(hasOwnPrompt)
+
+/** From now on, every new task uses the original texts for these roles again. */
+export function resetPrompts(roles) {
+  if (!roles.every((role) => ROLES.includes(role))) throw new Problem("There's no such prompt.")
+  dropPrompts(roles)
 }
 
 /** The first line that says something, cut at a word. */

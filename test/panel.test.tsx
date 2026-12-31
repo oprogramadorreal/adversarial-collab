@@ -1,7 +1,7 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { ChosenModels, ModelChoice, Pause, Prompt, Refined, Review, View } from '../src/protocol'
+import type { Agent, ChosenModels, ModelChoice, Pause, Prompt, Refined, Review, Role, View } from '../src/protocol'
 import { MODELS } from './helpers.mjs'
 
 const TEXT = { label: 'What do you want done?' }
@@ -24,25 +24,38 @@ const approval: View = { ...over, isApproved: true, notices: [{ tone: 'success',
 let panel: TestPanel
 afterEach(() => panel?.unmount())
 
-/** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
+/** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. Antigravity is only there with `hasAntigravity`. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; paused?: Pause[]; branch?: string | null } = {}) {
+  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; texts?: Partial<Record<Role, string>>; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; paused?: Pause[]; branch?: string | null; hasAntigravity?: boolean } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
-    ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
+    ({ role, text: world.texts?.[role] ?? `${role} {{task}}`, original: `${role} {{task}}`, isOwn: world.texts?.[role] !== undefined, results, problem: '' })
   const host = mockHost({
     requests: {
       'collab.look': async ({ workspaceId }) => {
         await world.before?.('look', workspaceId)
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
-        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.run ?? null), paused: isElsewhere ? [] : (world.paused ?? []), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
+        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.run ?? null), paused: isElsewhere ? [] : (world.paused ?? []), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {}, edited: Object.keys(world.texts ?? {}) as Role[] }
       },
       'collab.models': async ({ workspaceId }) => {
         await world.before?.('models', workspaceId)
         return {
           claude: world.claude ?? { models: MODELS.claude, problem: '' },
-          codex: world.noCodex ? { models: [], problem: world.noCodex } : { models: MODELS.codex, problem: '' }
+          codex: world.noCodex ? { models: [], problem: world.noCodex } : { models: MODELS.codex, problem: '' },
+          ...(world.hasAntigravity ? { antigravity: { models: MODELS.antigravity, problem: '' } } : {})
         }
+      },
+      'collab.chooseReviewers': async (reviewers) => {
+        await world.before?.('chooseReviewers', reviewers)
+        if (world.refuse) throw new Error(world.refuse)
+        world.chosen = { ...world.chosen, reviewers }
+        return null
+      },
+      'collab.resetPrompts': async ({ roles }) => {
+        await world.before?.('resetPrompts', roles)
+        if (world.refuse) throw new Error(world.refuse)
+        world.texts = Object.fromEntries(Object.entries(world.texts ?? {}).filter(([role]) => !roles.includes(role as Role)))
+        return null
       },
       'collab.choose': async ({ seat, agent, ...choice }) => {
         await world.before?.('choose', seat)
@@ -73,14 +86,15 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
       'collab.prompts': async ({ lead, reviewers }) => {
         await world.before?.('prompts', lead)
         return [
-          promptFor('lead', [{ name: 'Lead', text: `${lead} leads` }]),
-          promptFor('reviewer', (reviewers === '2' ? ['Reviewer A', 'Reviewer B'] : ['Reviewer']).map((name) => ({ name, text: `${name} reviews` })))
+          promptFor('lead', [{ name: 'Lead', text: `${lead} leads ${reviewers.join(' and ')}` }]),
+          promptFor('reviewer', (reviewers.length === 2 ? ['Reviewer A', 'Reviewer B'] : ['Reviewer']).map((name) => ({ name, text: `${name} reviews` })))
         ]
       },
       'collab.changePrompt': async ({ role, text }) => {
         await world.before?.('changePrompt', text)
         if (world.refuse) throw new Error(world.refuse)
-        world.own = text === `${role} {{task}}` ? '' : text
+        const { [role]: _, ...others } = world.texts ?? {}
+        world.texts = text === `${role} {{task}}` ? others : { ...others, [role]: text }
         return null
       },
       'collab.command': ({ add }) => (world.command ? world.command(add) : add)
@@ -100,14 +114,16 @@ test('starting a task sends every choice, empties the form and shows the run', a
   await open()
   await panel.type(TEXT, 'Add a CSV export')
   await panel.select({ label: 'Who leads' }, 'codex')
-  assert.ok(sees(/^Lead Codex$/) && sees(/^Reviewer Claude Code, always the opposite of the lead$/) && sees(/Opens two chat tabs here: the lead in front, and the reviewer behind it/))
+  assert.equal(panel.valueOf({ label: 'Who leads' }), 'codex')
+  assert.ok(sees(/^Reviewer Claude Code, always the opposite of the lead$/) && sees(/Opens two chat tabs here: the lead in front, and the reviewer behind it/))
   await panel.select({ label: 'Reviewers' }, '2')
   assert.ok(sees(/^Reviewer A Claude Code, always/) && sees(/^Reviewer B Claude Code, with a different focus than A$/) && sees(/Opens three chat tabs here: the lead in front, and the reviewers behind it/))
   await panel.select({ label: 'Finish with' }, 'plan')
   await panel.press({ role: 'button', text: 'Start' })
   assert.deepEqual(asked('collab.start').map(({ input }) => input), [
-    { task: 'Add a CSV export', lead: 'codex', reviewers: '2', goal: 'plan', workspaceId: here.id, ultracode: [] }
+    { task: 'Add a CSV export', lead: 'codex', reviewers: ['claude', 'claude'], goal: 'plan', workspaceId: here.id, ultracode: [] }
   ])
+  assert.ok(!draws('Antigravity'), 'nobody hears about an agent that is not there')
   assert.ok(sees('Add a CSV export') && sees('Writing its own take'))
   assert.deepEqual(panel.persisted.workspace.form, { task: '', reviewers: '1', goal: 'pr' })
   assert.equal(panel.persisted.plugin.lead, 'codex')
@@ -222,7 +238,7 @@ test('a finished task is one press away', async () => {
 })
 
 test('a lead that may be working is not started twice by accident', async () => {
-  const run: View = { ...running, isOver: true, mayStillWork: true, retry: { task: 'Add a CSV export', reviewers: '2', goal: 'plan' } }
+  const run: View = { ...running, isOver: true, mayStillWork: true, retry: { task: 'Add a CSV export', lead: 'claude', reviewers: ['codex', 'codex'], goal: 'plan' } }
   await open({ run })
   assert.ok(sees('Working') && !sees('Try again'))
   await panel.press({ role: 'button', text: 'New task' })
@@ -234,14 +250,136 @@ test('a lead that may be working is not started twice by accident', async () => 
 })
 
 test('Try again puts the same request back in the form', async () => {
-  const retry = { task: 'Fix it all', reviewers: '2', goal: 'plan' }
-  await open({ run: { ...over, retry } })
+  const retry = { task: 'Fix it all', lead: 'codex' as const, reviewers: ['antigravity', 'claude'] as Agent[], goal: 'plan' }
+  await open({ run: { ...over, retry }, hasAntigravity: true })
   await panel.press({ role: 'button', text: 'Try again' })
   assert.deepEqual([TEXT, { label: 'Reviewers' }, { label: 'Finish with' }].map((query) => panel.valueOf(query)), ['Fix it all', '2', 'plan'])
+  assert.deepEqual(team(), ['codex', 'antigravity', 'claude'], 'also after somebody chose other agents in another workspace')
   await panel.type(TEXT, 'Fix half of it', { replace: true })
   await panel.press({ role: 'button', text: 'Back to the last task' })
   await panel.press({ role: 'button', text: 'Try again' })
   assert.equal(panel.valueOf(TEXT), 'Fix half of it', 'what was changed since then must stay')
+})
+
+const LEADS = { label: 'Who leads' }
+const COUNT = { label: 'Reviewers' }
+const ALONE = { label: 'Who reviews' }
+const A = { label: 'Who is reviewer A' }
+const B = { label: 'Who is reviewer B' }
+/** Who leads and who reviews, as the form shows it. */
+const team = () => [LEADS, ...(panel.valueOf(COUNT) === '2' ? [A, B] : [ALONE])].map((query) => panel.valueOf(query))
+const canBe = (query: { label: string }) => (panel.find(query)?.props.options as { value: string }[]).map(({ value }) => value)
+const pair = (task = '') => ({ form: { task, reviewers: '2', goal: 'pr' } })
+
+test('each reviewer can be any agent that does not lead', async () => {
+  const world: Parameters<typeof open>[0] = { hasAntigravity: true, persisted: { workspace: pair('Fix it') } }
+  await open(world)
+  assert.deepEqual(team(), ['claude', 'codex', 'codex'])
+  assert.deepEqual([LEADS, A, B].map(canBe), [['claude', 'codex', 'antigravity'], ['codex', 'antigravity'], ['codex', 'antigravity']])
+  assert.ok(sees(/^Reviewer A never the same agent as the lead$/) && sees(/^Reviewer B with a different focus than A$/))
+  await panel.select(A, 'antigravity')
+  assert.deepEqual([team(), optionsOf(model('reviewer A'))[0], optionsOf(model('reviewer B'))[0]], [['claude', 'antigravity', 'codex'], 'Gemini Neon, default', 'GPT-6.3-Astra, default'])
+  assert.deepEqual(asked('collab.chooseReviewers').map(({ input }) => input), [{ A: 'antigravity', B: 'codex' }])
+  await press('Start')
+  assert.deepEqual([asked('collab.start')[0].input.lead, asked('collab.start')[0].input.reviewers], ['claude', ['antigravity', 'codex']])
+  assert.deepEqual(world.chosen?.reviewers, { A: 'antigravity', B: 'codex' }, 'and the next task starts from that')
+  isClean()
+})
+
+test('a new lead trades places with the reviewer it was, and nobody else moves', async () => {
+  await open({ hasAntigravity: true, persisted: { workspace: pair() }, chosen: { reviewers: { A: 'codex', B: 'antigravity' }, A: { codex: { model: 'luna', effort: '' } } } })
+  await panel.select(LEADS, 'codex')
+  assert.deepEqual(team(), ['codex', 'claude', 'antigravity'])
+  assert.deepEqual([canBe(A), canBe(B)], [['claude', 'antigravity'], ['claude', 'antigravity']])
+  await panel.select(LEADS, 'antigravity')
+  assert.deepEqual(team(), ['antigravity', 'claude', 'codex'])
+  await panel.select(LEADS, 'claude')
+  assert.deepEqual(team(), ['claude', 'antigravity', 'codex'])
+  await panel.select(A, 'codex')
+  assert.equal(panel.valueOf(model('reviewer A')), 'luna', 'every agent keeps its own model in that seat')
+  await panel.select(LEADS, 'codex')
+  assert.deepEqual(team(), ['codex', 'claude', 'claude'], 'two of the same agent are fine')
+  isClean()
+})
+
+test('no way through the form makes the lead its own reviewer', async () => {
+  await open({ hasAntigravity: true, persisted: { workspace: pair('Fix it') } })
+  const everybody = ['claude', 'codex', 'antigravity']
+  for (const lead of [...everybody, ...[...everybody].reverse()]) {
+    await panel.select(LEADS, lead)
+    for (const count of ['1', '2']) {
+      await panel.select(COUNT, count)
+      for (const seat of count === '2' ? [A, B] : [ALONE]) {
+        for (const agent of canBe(seat)) {
+          await panel.select(seat, agent)
+          const [leader, ...reviewers] = team()
+          assert.ok(leader === lead && !reviewers.includes(leader) && !canBe(seat).includes(lead), `${team()}`)
+        }
+      }
+    }
+  }
+  isClean()
+})
+
+test('the second reviewer is remembered while there is only one', async () => {
+  await open({ hasAntigravity: true, persisted: { workspace: pair() }, chosen: { reviewers: { A: 'codex', B: 'antigravity' } } })
+  await panel.select(COUNT, '1')
+  assert.deepEqual([team(), panel.find(B)], [['claude', 'codex'], null])
+  await panel.select(ALONE, 'antigravity')
+  await panel.select(ALONE, 'codex')
+  await panel.select(COUNT, '2')
+  assert.deepEqual(team(), ['claude', 'codex', 'antigravity'])
+})
+
+test('an agent that is gone gives its place to one that is there, and gets it back', async () => {
+  const world: Parameters<typeof open>[0] & object = {
+    hasAntigravity: false, chosen: { reviewers: { A: 'antigravity', B: 'antigravity' } }, start: () => { throw new Error("Orca can't find Antigravity on this computer.") },
+    persisted: { plugin: { lead: 'claude', available: ['claude', 'codex', 'antigravity'] }, workspace: pair('Fix it') }
+  }
+  await open(world)
+  assert.ok(!draws('Antigravity') && sees(/^Reviewer A Codex, always the opposite of the lead$/))
+  assert.equal(asked('collab.chooseReviewers').length, 0, 'what was chosen is still saved')
+  world.hasAntigravity = true
+  await goTo(elsewhere)
+  await panel.select(COUNT, '2')
+  assert.deepEqual(team(), ['claude', 'antigravity', 'antigravity'])
+  // Turned off since the panel last asked: the refused start says so, and the form follows.
+  world.hasAntigravity = false
+  await panel.type(TEXT, 'Fix it', { submit: true })
+  assert.ok(sees("Orca can't find Antigravity on this computer.") && !panel.find(A))
+  world.start = undefined
+  await panel.submit(TEXT)
+  assert.deepEqual(asked('collab.start').map(({ input }) => input.reviewers), [['antigravity', 'antigravity'], ['codex', 'codex']])
+  isClean()
+})
+
+test('a lead that is gone does not lead', async () => {
+  await open({ persisted: { plugin: { lead: 'antigravity', refiner: 'antigravity' }, workspace: { form: { task: 'Fix it', reviewers: '1', goal: 'pr' } } } })
+  assert.equal(panel.valueOf(LEADS), 'claude')
+  await press('Refine prompt')
+  assert.deepEqual([asked('collab.refine')[0].input.lead, asked('collab.refine')[0].input.agent], ['claude', 'claude'])
+  await press('Stop waiting')
+  await press('Start')
+  assert.deepEqual([asked('collab.start')[0].input.lead, asked('collab.start')[0].input.reviewers], ['claude', ['codex']])
+})
+
+test('Antigravity can lead, refine, and start from a chat', async () => {
+  await open({ hasAntigravity: true, persisted: { workspace: pair('Fix it') } })
+  await panel.select(LEADS, 'antigravity')
+  assert.deepEqual([team(), switches()], [['antigravity', 'codex', 'codex'], []], 'only Claude Code has Ultracode')
+  await panel.toggle({ label: 'Start from a chat instead' })
+  assert.ok(sees(/type \/adversarial-collab \(Claude Code and Antigravity\) or \$adversarial-collab \(Codex\)/))
+  await panel.press({ label: 'Choose who refines it' })
+  await panel.select({ label: 'Who refines it' }, 'antigravity')
+  await press('Refine prompt')
+  assert.deepEqual([asked('collab.refine')[0].input.lead, asked('collab.refine')[0].input.agent], ['antigravity', 'antigravity'])
+  isClean()
+})
+
+test('a choice of reviewers that could not be saved goes back', async () => {
+  await open({ hasAntigravity: true, refuse: 'The disk is full.' })
+  await panel.select(ALONE, 'antigravity')
+  assert.deepEqual([team(), sees('The disk is full.')], [['claude', 'codex'], true])
 })
 
 test('the prompts follow the choices while they are open', async () => {
@@ -251,9 +389,9 @@ test('the prompts follow the choices while they are open', async () => {
   await panel.toggle({ label: 'Lead' })
   assert.ok(draws('claude leads') && draws('Reviewer reviews'))
   await panel.select({ label: 'Who leads' }, 'codex')
-  assert.ok(draws('codex leads'))
+  assert.ok(draws('codex leads claude'))
   await panel.select({ label: 'Reviewers' }, '2')
-  assert.ok(draws('Reviewer A reviews') && draws('Reviewer B reviews'))
+  assert.ok(draws('codex leads claude and claude') && draws('Reviewer A reviews') && draws('Reviewer B reviews'))
   await panel.toggle(PROMPTS)
   await panel.select({ label: 'Who leads' }, 'claude')
   assert.equal(asked('collab.prompts').length, 3)
@@ -331,6 +469,153 @@ test('an unfinished text is still there after the sidebar was closed', async () 
   assert.equal(panel.find(LEAD_TEXT), null, 'closing it is enough to get it out of the way')
   await panel.toggle(PROMPTS)
   assert.equal(panel.valueOf(LEAD_TEXT), 'Half a sent')
+  isClean()
+})
+
+const QUESTION = /^Replace the texts? you edited\?$/
+const isAsking = () => panel.findAll({ type: 'Callout' }).some(({ props }) => QUESTION.test(String(props.title)))
+const CHANGES: [string, { label: string }, string, unknown[]][] = [
+  ['the lead', LEADS, 'codex', ['codex', 'claude', 'antigravity']],
+  ['how many review', COUNT, '1', ['claude', 'codex']],
+  ['reviewer A', A, 'antigravity', ['claude', 'antigravity', 'antigravity']],
+  ['reviewer B', B, 'codex', ['claude', 'codex', 'codex']]
+]
+/** Three agents, two reviewers, and a text of the lead that's saved, or that somebody is still writing. */
+const edited = (isSaved: boolean): Parameters<typeof open>[0] & object => ({
+  hasAntigravity: true, chosen: { reviewers: { A: 'codex', B: 'antigravity' } }, ...(isSaved ? { texts: { lead: 'Mine: {{task}}' } } : {}),
+  persisted: { workspace: pair('Fix it'), ...(isSaved ? {} : { plugin: { drafts: { lead: 'Half of mine' } } }) }
+})
+const BEFORE = ['claude', 'codex', 'antigravity']
+/** The text that the change is about, wherever it is now. */
+const mine = (world: { texts?: Partial<Record<Role, string>> }) => world.texts?.lead ?? (panel.persisted.plugin.drafts as { lead?: string } | undefined)?.lead
+
+for (const isSaved of [true, false]) {
+  const which = isSaved ? 'a saved text' : 'an unfinished text'
+  test(`${which} is never replaced without a yes, and Cancel changes nothing`, async () => {
+    for (const [what, query, value] of CHANGES) {
+      const world = edited(isSaved)
+      await open(world)
+      const text = mine(world)
+      await panel.select(query, value)
+      assert.ok(isAsking() && sees(/^You edited the text for the lead\. With .*, the original would replace it, and your edits would be gone for every new task\./), what)
+      const isUntouched = () => assert.deepEqual([team(), mine(world), asked('collab.resetPrompts').length, asked('collab.chooseReviewers').length], [BEFORE, text, 0, 0], what)
+      isUntouched()
+      assert.equal(isOff('Start'), true, what)
+      await panel.submit(TEXT)
+      assert.equal(asked('collab.start').length, 0, `${what}: nothing starts before the answer`)
+      await press('Cancel')
+      isUntouched()
+      assert.deepEqual([isAsking(), isOff('Start')], [false, false], what)
+      // The same choice as before is no question either.
+      await panel.select(query, value)
+      await panel.select(query, String(panel.valueOf(query)))
+      isUntouched()
+      assert.equal(isAsking(), false, what)
+      isClean()
+      await panel.unmount()
+    }
+  })
+
+  test(`${which} gives way to the original after a yes`, async () => {
+    for (const [what, query, value, after] of CHANGES) {
+      const world = edited(isSaved)
+      await open(world)
+      await panel.select(query, value)
+      await press('Use the original')
+      assert.deepEqual([team(), mine(world), isAsking()], [after, undefined, false], what)
+      assert.deepEqual(asked('collab.resetPrompts').map(({ input }) => input), [{ roles: ['lead'] }], what)
+      // From here on, there's nothing to lose.
+      await panel.select(LEADS, 'antigravity')
+      assert.equal(isAsking(), false, what)
+      isClean()
+      await panel.unmount()
+    }
+  })
+
+  test(`${which} can also stay with the new choice`, async () => {
+    for (const [what, query, value, after] of CHANGES) {
+      const world = edited(isSaved)
+      await open(world)
+      const text = mine(world)
+      await panel.select(query, value)
+      await press('Keep my text')
+      assert.deepEqual([team(), mine(world), isAsking(), asked('collab.resetPrompts').length], [after, text, false, 0], what)
+      isClean()
+      await panel.unmount()
+    }
+  })
+}
+
+test('it only asks about a text that the change would replace', async () => {
+  // The reviewers' text says who leads and how many they are, but not which agents they are.
+  const world = { ...edited(false), persisted: { workspace: pair() }, texts: { reviewer: 'Mine: {{task}}' } as Partial<Record<Role, string>> }
+  await open(world)
+  await panel.select(A, 'antigravity')
+  assert.deepEqual([team(), isAsking()], [['claude', 'antigravity', 'antigravity'], false])
+  await panel.select(COUNT, '1')
+  assert.ok(isAsking() && sees(/^You edited the text for the reviewer\. With one reviewer, /))
+  await press('Cancel')
+  await panel.select(LEADS, 'codex')
+  assert.ok(sees(/^You edited the text for the reviewers\. With Codex as the lead, /))
+  world.texts = { ...world.texts, lead: 'Also mine: {{task}}' }
+  await panel.post('collab.changed', null)
+  assert.ok(sees(/^You edited the texts for the lead and the reviewers\. With Codex as the lead, the originals would replace them, .* If you keep them, check that they still fit\.$/))
+  await press('Use the originals')
+  assert.deepEqual([asked('collab.resetPrompts')[0].input, world.texts, team()[0]], [{ roles: ['lead', 'reviewer'] }, {}, 'codex'])
+  isClean()
+})
+
+test('other choices never ask, and neither does an editor where nothing was changed', async () => {
+  await open({ hasAntigravity: true, persisted: { workspace: pair() } })
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  await panel.select(LEADS, 'codex')
+  assert.deepEqual([team()[0], isAsking(), panel.valueOf(LEAD_TEXT)], ['codex', false, 'lead {{task}}'])
+  await panel.type(LEAD_TEXT, 'Mine', { replace: true })
+  await panel.select({ label: 'Finish with' }, 'plan')
+  await panel.select(model('reviewer A'), 'haiku')
+  assert.equal(isAsking(), false)
+  await panel.select(LEADS, 'claude')
+  assert.equal(isAsking(), true)
+  // Whoever goes on writing wants to keep it.
+  await panel.type(LEAD_TEXT, ' more')
+  assert.deepEqual([isAsking(), team()[0], panel.valueOf(LEAD_TEXT)], [false, 'codex', 'Mine more'])
+  isClean()
+})
+
+test('the open prompts show what each agent gets after the answer', async () => {
+  const world = edited(true)
+  await open(world)
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead (edited)' })
+  await panel.select(B, 'codex')
+  assert.ok(draws('claude leads codex and antigravity'), 'still for who is chosen now')
+  await press('Use the original')
+  assert.ok(draws('claude leads codex and codex') && panel.find({ label: 'Lead' }) && !panel.find({ label: 'Lead (edited)' }))
+  isClean()
+})
+
+test('when the originals cannot be put back, nothing changes', async () => {
+  for (const isSaved of [true, false]) {
+    const world = { ...edited(isSaved), refuse: 'The disk is full.' }
+    await open(world)
+    const text = mine(world)
+    await panel.select(LEADS, 'codex')
+    await press('Use the original')
+    assert.deepEqual([team(), mine(world), sees('The disk is full.')], [BEFORE, text, true])
+    await panel.unmount()
+  }
+})
+
+test('an answer that comes after somebody went elsewhere changes no team there', async () => {
+  await open({ ...edited(true), before: (name) => name === 'resetPrompts' && soon() })
+  await panel.select(COUNT, '1')
+  await Promise.all([press('Use the original'), goTo(elsewhere)])
+  await soon()
+  assert.deepEqual([sees('other, branch dev'), isAsking()], [true, false])
+  await goTo(here)
+  assert.deepEqual(team(), BEFORE)
   isClean()
 })
 

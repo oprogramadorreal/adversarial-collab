@@ -4,7 +4,7 @@ import { deactivate, workerWith } from '../src/worker.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { commit, fakeOrca, folderWith, newFolder, newProject, withoutPrograms, work, write } from './helpers.mjs'
+import { commit, fakeOrca, folderWith, newFolder, newProject, withAntigravity, withoutPrograms, work, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -29,7 +29,7 @@ async function open(paths: string[], { hostId = 'local', ids = paths.map((_, ind
   worker = await mountWorker({ default: workerWith(cli), deactivate }, { host })
   return cli
 }
-const request = { task: 'Add a CSV export', lead: 'claude' as const, reviewers: '1', goal: 'plan', ultracode: [] }
+const request = { task: 'Add a CSV export', lead: 'claude' as const, reviewers: ['codex' as const], goal: 'plan', ultracode: [] }
 
 async function until(isTrue: () => boolean) {
   for (let i = 0; i < 100 && !isTrue(); i++) await sleep(20)
@@ -38,7 +38,7 @@ async function until(isTrue: () => boolean) {
 
 test('a run shows up at once, and then as its chats open', async () => {
   const cli = await open([newFolder()])
-  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, paused: [], hasCommand: false, chosen: {} })
+  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, paused: [], hasCommand: false, chosen: {}, edited: [] })
   const view = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   assert.deepEqual(view.agents.map(({ doing }) => doing), ['Opening', 'Opening'])
   await until(() => loadRun(view.id).status === 'running')
@@ -111,11 +111,11 @@ test('a project on another computer is left alone', async () => {
 
 test('the preview shows one prompt for each agent', async () => {
   await open([newProject()])
-  const see = () => worker.request('collab.prompts', { lead: 'codex', reviewers: '2', goal: 'pr', workspaceId: 'identity:0' })
+  const see = () => worker.request('collab.prompts', { lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'pr', workspaceId: 'identity:0' })
   const [lead, reviewer] = await see()
   assert.deepEqual([lead, reviewer].map(({ role, isOwn }) => [role, isOwn]), [['lead', false], ['reviewer', false]])
   assert.deepEqual([...lead.results, ...reviewer.results].map(({ name }) => name), ['Lead', 'Reviewer A', 'Reviewer B'])
-  assert.match(lead.results[0].text, /two Claude Code agents/)
+  assert.match(lead.results[0].text, /- Reviewer A is Claude Code\.[^]*- Reviewer B is Antigravity\./)
 
   assert.equal(await worker.request('collab.changePrompt', { role: 'reviewer', text: 'Look at {{task}}. {{rules}}' }), null)
   assert.match((await see())[1].results[1].text, /^Look at \(what you type above\)\. The lead makes all the changes\./)
@@ -124,11 +124,40 @@ test('the preview shows one prompt for each agent', async () => {
   assert.equal((await see())[1].isOwn, false)
 })
 
+test('Antigravity is only there when Orca can start it, and then it can do everything', async () => {
+  const cli = await open([newFolder()])
+  const offered = async () => Object.keys(await worker.request('collab.models', { workspaceId: 'identity:0' }))
+  assert.deepEqual(await offered(), ['claude', 'codex'])
+  await assert.rejects(worker.request('collab.start', { ...request, reviewers: ['antigravity'], workspaceId: 'identity:0' }), /can't find Antigravity on this computer/)
+  withAntigravity(cli)
+  assert.deepEqual(await offered(), ['claude', 'codex', 'antigravity'])
+  await assert.rejects(worker.request('collab.start', { ...request, reviewers: ['antigravity', 'claude'], workspaceId: 'identity:0' }), /Claude Code leads this task, so it can't review it too/)
+  const { id, agents } = await worker.request('collab.start', { ...request, lead: 'antigravity', reviewers: ['claude', 'codex'], workspaceId: 'identity:0' })
+  assert.deepEqual(agents.map(({ name, role }) => `${name} ${role}`), ['Antigravity Lead', 'Claude Code Reviewer A', 'Codex Reviewer B'])
+  await until(() => loadRun(id).status === 'running')
+  assert.deepEqual(cli.launched.map(({ agent }) => agent), ['claude', 'codex', 'antigravity'])
+  cli.installed = ['codex']
+  assert.deepEqual(await offered(), ['claude', 'codex'], 'one alone is no team, and the usual one says what is missing')
+})
+
+test('who reviews and whose text was changed are there at the next look', async () => {
+  await open([newFolder()])
+  assert.equal(await worker.request('collab.chooseReviewers', { A: 'antigravity', B: 'codex' }), null)
+  for (const role of ['lead', 'reviewer'] as const) await worker.request('collab.changePrompt', { role, text: `{{task}} {{rules}}${role === 'lead' ? ' {{ask}} {{review}}' : ''}` })
+  const { chosen, edited } = await worker.request('collab.look', {})
+  assert.deepEqual([chosen.reviewers, edited], [{ A: 'antigravity', B: 'codex' }, ['lead', 'reviewer']])
+  assert.equal(await worker.request('collab.resetPrompts', { roles: ['lead'] }), null)
+  assert.deepEqual((await worker.request('collab.look', {})).edited, ['reviewer'])
+  await worker.request('collab.resetPrompts', { roles: ['lead', 'reviewer'] })
+  assert.deepEqual((await worker.request('collab.look', {})).edited, [])
+  await worker.request('collab.chooseReviewers', { A: 'codex', B: 'codex' })
+})
+
 test('a model that was chosen in the panel is there at the next look, and at the start', async () => {
   const cli = await open([newFolder()])
   const choice = { model: 'luna', effort: 'high' }
   assert.equal(await worker.request('collab.choose', { seat: 'A', agent: 'codex', ...choice }), null)
-  assert.deepEqual((await worker.request('collab.look', {})).chosen, { A: { codex: choice } })
+  assert.deepEqual((await worker.request('collab.look', {})).chosen.A, { codex: choice })
   const { id, agents } = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   assert.deepEqual(agents.map(({ setup }) => setup), [null, 'GPT-6-Luna, High'])
   await until(() => loadRun(id).status === 'running')
@@ -212,7 +241,7 @@ test('what is changed after Start is for the next task', async () => {
   assert.equal(cli.launched[0].model, 'luna')
   assert.ok(!cli.launched[0].prompt.startsWith('Mine'))
   await choose('')
-  const [, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: '1', goal: 'plan', workspaceId: 'identity:0' })
+  const [, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: ['codex'], goal: 'plan', workspaceId: 'identity:0' })
   assert.equal(reviewer.isOwn, true)
   await worker.request('collab.changePrompt', { role: 'reviewer', text: reviewer.original })
 })
@@ -231,7 +260,7 @@ test('work on this branch starts from the panel, and is checked with a text of y
   await assert.rejects(start('current-branch'), /your own text for the reviewer when the work stays on this branch/)
   const plan = await start('plan')
   await until(() => loadRun(plan.id).status === 'running')
-  const [, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: '1', goal: 'plan', workspaceId: 'identity:0' })
+  const [, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: ['codex'], goal: 'plan', workspaceId: 'identity:0' })
   await worker.request('collab.changePrompt', { role: 'reviewer', text: reviewer.original })
 })
 
@@ -245,7 +274,7 @@ test("one agent's models are listed even when the other one can't", async () => 
     return list(agent)
   }
   const { claude, codex } = await worker.request('collab.models', { workspaceId: 'identity:0' })
-  assert.deepEqual(claude.models.map(({ label }) => label), ['Opus 5.6', 'Haiku 4.5'])
+  assert.deepEqual(claude?.models.map(({ label }) => label), ['Opus 5.6', 'Haiku 4.5'])
   assert.deepEqual(codex, { models: [], problem: 'Codex is signed out.' })
   assert.deepEqual(asked, [['claude', 'identity:0'], ['codex', 'identity:0']])
 })

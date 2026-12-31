@@ -6,9 +6,6 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pluginKey } from './install.mjs'
 
-/** The two agents this works with, by the ID Orca uses. */
-export const AGENTS = { claude: 'Claude Code', codex: 'Codex' }
-
 export class OrcaError extends Error {
   constructor(code, message, data) {
     super(message)
@@ -38,7 +35,7 @@ export function orcaExecutable({ env = process.env, platform = process.platform,
 }
 
 const SANDBOXED =
-  "Your sandbox blocked the connection to Orca. Run the same command again with escalated permissions."
+  "Your sandbox blocked the connection to Orca. Run the same command again outside of it, with escalated permissions."
 
 /** Values go as --flag=value, which is safe for any text, including text that starts with dashes. */
 function call(args, timeoutMs = 30_000) {
@@ -98,10 +95,17 @@ async function callChat(args, timeoutMs) {
   }
 }
 
+/**
+ * Antigravity runs a /command anywhere in a message, also when the text only talks about it. An invisible
+ * character after the slash prevents that, and Antigravity takes it out before the model reads the text. Orca
+ * does the same with what it adds to a chat. A path has more slashes, so it stays as it is.
+ */
+const asText = (agent, text) => (agent === 'antigravity' ? text.replace(/(^|\s)\/(?=[^\s/]+(?!\S))/g, '$1/\u200B') : text)
+
 /** Opens an agent as a chat tab and gives it its first message, if there is one. Orca only takes an effort together with a model. */
 export async function launchChat({ agent, workspace, prompt, model, effort, focus = false }) {
   const args = ['agent', 'launch', `--agent=${agent}`, '--surface=chat', `--worktree=${workspace}`]
-  if (prompt) args.push(`--prompt=${prompt}`)
+  if (prompt) args.push(`--prompt=${asText(agent, prompt)}`)
   if (model) args.push(`--model=${model}`)
   if (model && effort) args.push(`--effort=${effort}`)
   if (focus) args.push('--focus')
@@ -118,16 +122,16 @@ export async function launchChat({ agent, workspace, prompt, model, effort, focu
   if (outcome.kind !== 'structured') {
     throw new OrcaError('not_a_chat', `Orca opened a terminal instead of a chat: ${receipt.detail}`)
   }
-  if (result.prompt?.outcome === 'not-delivered') await send(outcome.sessionId, prompt)
+  if (result.prompt?.outcome === 'not-delivered') await send(outcome.sessionId, prompt, agent)
   if (result.prompt?.outcome === 'unconfirmed') {
     throw new OrcaError('prompt_unconfirmed', "Orca restarted while opening the chat and can't say if its first message arrived. Look at the new tab.")
   }
   return outcome.sessionId
 }
 
-/** Puts a message in a chat, behind whatever it's doing now. Returns the ID to wait on. */
-export async function send(sessionId, text) {
-  const args = ['agent', 'send', `--id=orca_session_id:${sessionId}`, `--text=${text}`]
+/** Puts a message in a chat, behind whatever it's doing now. `agent` is who works in that chat. Returns the ID to wait on. */
+export async function send(sessionId, text, agent) {
+  const args = ['agent', 'send', `--id=orca_session_id:${sessionId}`, `--text=${asText(agent, text)}`]
   try {
     return (await callChat(args, 60_000)).receipt.requestId
   } catch (error) {
