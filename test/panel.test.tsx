@@ -1,14 +1,14 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { ChosenModels, ModelChoice, Prompt, Refined, Review, View } from '../src/protocol'
+import type { ChosenModels, ModelChoice, Pause, Prompt, Refined, Review, View } from '../src/protocol'
 import { MODELS } from './helpers.mjs'
 
 const TEXT = { label: 'What do you want done?' }
 const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThisComputer: true }
 const running: View = {
-  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, mayStillWork: false, notices: [],
+  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, mayStillWork: false, notices: [], stops: [],
   chats: ['lead-id', 'reviewer-id'],
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', doing: 'Working', tone: 'accent' },
@@ -26,7 +26,7 @@ afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; branch?: string | null } = {}) {
+  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; own?: string; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; paused?: Pause[]; branch?: string | null } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
     ({ role, text: (role === 'lead' && world.own) || `${role} {{task}}`, original: `${role} {{task}}`, isOwn: role === 'lead' && Boolean(world.own), results, problem: '' })
   const host = mockHost({
@@ -35,7 +35,7 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
         await world.before?.('look', workspaceId)
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
-        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.run ?? null), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
+        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.run ?? null), paused: isElsewhere ? [] : (world.paused ?? []), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {} }
       },
       'collab.models': async ({ workspaceId }) => {
         await world.before?.('models', workspaceId)
@@ -58,6 +58,12 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
       'collab.refined': async (input) => {
         await world.before?.('refined', input)
         return world.refined ?? { state: 'working', text: '' }
+      },
+      'collab.resume': async (input) => {
+        await world.before?.('resume', input)
+        if (world.refuse) throw new Error(world.refuse)
+        world.run = running
+        return null
       },
       'collab.reviews': async (input) => {
         await world.before?.('reviews', input)
@@ -705,6 +711,37 @@ test('a run shows how it is going and who is doing what', async () => {
   assert.ok(sees('Opus 5.6, High') && sees(/works in its own chat tab/))
   assert.ok(sees('Claude Code Lead') && sees('Working') && sees('Codex Reviewer') && sees('Writing its own take'))
   assert.ok(sees('Started 12m ago') && !sees('Reviews'))
+  isClean()
+})
+
+test('a stopped reviewer goes on only when the person presses the button', async () => {
+  const LET = { role: 'button', text: 'Let it go on' }
+  const paused: View = { ...running, stops: ['r1-ab12'], notices: [{ tone: 'warning', title: 'The reviewer was stopped', text: 'The lead waits.' }] }
+  const world: Parameters<typeof open>[0] = { run: paused, refuse: 'Tell the lead in its tab.' }
+  await open(world)
+  assert.ok(sees('The lead waits.') && panel.find(LET))
+  assert.equal(asked('collab.resume').length, 0)
+  await panel.press(LET)
+  assert.ok(sees('Tell the lead in its tab.'))
+  world.refuse = ''
+  await panel.press(LET)
+  assert.deepEqual(asked('collab.resume').map(({ input }) => input), [1, 2].map(() => ({ runId: running.id, stops: ['r1-ab12'] })))
+  assert.equal(panel.find(LET), null)
+  assert.ok(!sees('Tell the lead in its tab.'))
+  isClean()
+})
+
+test('paused tasks that the panel does not show can go on too', async () => {
+  const pause = (id: string, title: string): Pause => ({ id, title, who: 'The reviewer was stopped', stops: ['r1-' + id] })
+  const world: Parameters<typeof open>[0] = { run: { ...running, stops: ['r1'] }, paused: [pause(running.id, 'Add a CSV export'), pause('old-1a2b', 'Fix the login')] }
+  await open(world)
+  assert.ok(sees('Paused tasks') && sees('Fix the login') && sees('The reviewer was stopped. Task old-1a2b'))
+  assert.equal(panel.findAll({ role: 'button', text: 'Let it go on' }).length, 2, 'the one on screen has its own')
+  await panel.press({ role: 'button', text: 'New task' })
+  assert.ok(sees('The reviewer was stopped. Task ' + running.id), 'it can also go on while the form is there')
+  world.paused = []
+  await panel.post('collab.changed', null)
+  assert.ok(!sees('Paused tasks'))
   isClean()
 })
 

@@ -45,7 +45,7 @@ describe('without an open pull request', { concurrency: 4 }, () => {
 
     const second = addAndPush(folder)
     orca.answer = block
-    assert.match(await check(), new RegExp(`^BLOCKED: commit ${second} .*round 2 of 3`))
+    assert.match(await check(), new RegExp(`^BLOCKED: commit ${second} .*round 2`))
     assert.match(orca.sent[1].text, new RegExp(`git diff ${start.head} ${second}\n`), 'still everything since the start')
     assert.equal(loadRun(id).status, 'running', 'the old approval is gone')
   })
@@ -298,7 +298,7 @@ describe('with an open pull request', { concurrency: 4 }, () => {
     await assert.rejects(check(), isLate)
     assert.equal(orca.sent.length, 1)
     onGitHub(folder, [{ repo, headRefOid: second }])
-    assert.match(await check(), new RegExp(`^APPROVED: commit ${second} .*round 2 of 3`))
+    assert.match(await check(), new RegExp(`^APPROVED: commit ${second} .*round 2`))
   })
 
   test('one that is opened during the review changes nothing about the approval', async () => {
@@ -310,7 +310,7 @@ describe('with an open pull request', { concurrency: 4 }, () => {
       onGitHub(folder, [{ repo, headRefOid: head }])
       return approve(text)
     }
-    assert.match(await check(), new RegExp(`^APPROVED: .*round 1 of 3[^]*the latest commit of ${LINK} is still ${head} `))
+    assert.match(await check(), new RegExp(`^APPROVED: .*round 1[^]*the latest commit of ${LINK} is still ${head} `))
     assert.deepEqual(loadRun(id).pullRequests, { '': LINK })
   })
 

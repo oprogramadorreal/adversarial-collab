@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { reviewsOf, viewOf } from '../src/view.mjs'
+import { pauseOf, reviewsOf, viewOf } from '../src/view.mjs'
 
 const NOW = 1_000_000_000
 const COMMIT = '4f1c2ab9d0e14f1c2ab9d0e14f1c2ab9d0e14f1c'
@@ -15,7 +15,6 @@ const run = (more) => ({
   goal: 'pr',
   lead: { agent: 'claude', sessionId: 'lead' },
   reviewers: [{ letter: 'A', name: 'Reviewer', agent: 'codex', sessionId: 'a' }],
-  maxRounds: 3,
   asks: [],
   rounds: [],
   ...more
@@ -201,7 +200,21 @@ describe('what the panel says about the run', () => {
     assert.match(text(commit('api', 'main'), commit('docs', 'main'), commit('site', 'dev')), /The work is on main, dev\.$/)
   })
 
-  test('no agreement', () => {
+  test('a reviewer that the user stopped, until they let it go on', () => {
+    const stopped = { letter: 'A', mark: 'r1a-ab12', stopped: true }
+    const paused = (message, more = { rounds: [round(1, 'blocked')] }) => see({ ...two, ...more, sent: [message] }, { lead: 'done', a: 'done', b: 'done' })
+    assert.deepEqual(paused(stopped).stops, ['r1a-ab12'])
+    assert.deepEqual(paused(stopped).notices.map(({ title }) => title), ['Reviewer A was stopped'], 'and not that the lead stopped, because it has to wait')
+    assert.deepEqual([paused({ ...stopped, resumed: true })].map(({ stops, notices }) => [stops, notices[0].title]), [[[], 'The lead stopped']])
+    const approved = { status: 'approved', goal: 'plan', rounds: [round(1, 'approved', { plan: '# The plan' })] }
+    const { isApproved, isOver, plan } = paused(stopped, approved)
+    assert.deepEqual([isApproved, isOver, plan], [false, false, null], 'an approval waits too')
+    assert.equal(paused({ ...stopped, resumed: true }, approved).plan, '# The plan')
+    assert.deepEqual(pauseOf(run({ ...two, sent: [stopped] })), { id: run().id, title: run().title, who: 'Reviewer A was stopped', stops: ['r1a-ab12'] })
+    assert.equal(pauseOf(run()), null)
+  })
+
+  test('no agreement, from before there was no limit', () => {
     const { notices, isOver, isApproved, rounds } = see({ status: 'needs-human', rounds: [1, 2, 3].map((number) => round(number, 'blocked')) })
     assert.deepEqual([notices[0].title, notices[0].tone, isOver, isApproved], ['No agreement after 3 rounds', 'warning', true, false])
     assert.deepEqual(rounds.map(({ number, isOpen }) => [number, isOpen]), [[3, true], [2, false], [1, false]], 'the last reasons are there to decide with')

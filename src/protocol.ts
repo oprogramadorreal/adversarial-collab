@@ -40,6 +40,8 @@ export type View = {
   mayStillWork: boolean
   /** Who needs the person, and then how the run ended. */
   notices: { tone: Tone; title: string; text: string }[]
+  /** The messages that somebody stopped a reviewer on. Until the person lets it go on, the lead can't write to it. */
+  stops: string[]
   /** Orca's IDs of all its chats. Any of them can need the person, also after the end. */
   chats: string[]
   /** When the run is over, only those that still do something. The others are in `finished`, in words. */
@@ -52,18 +54,23 @@ export type View = {
   retry: { task: string; reviewers: string; goal: string } | null
 }
 
+/** A task that waits until the person lets a stopped reviewer go on. */
+export type Pause = { id: string; title: string; who: string; stops: string[] }
+
 /** What a reviewer wrote in a round, as Markdown. */
 export type Review = { name: string; verdict: string; tone: Tone; text: string }
 
 declare module 'orca' {
   interface PluginRequests {
-    /** The workspace and its newest run. Without an ID, it's the workspace in front. */
+    /** The workspace, its newest run, and every run in it that's paused. Without an ID, it's the workspace in front. */
     'collab.look': {
       input: { workspaceId?: string }
-      output: { workspace: Workspace | null; run: View | null; hasCommand: boolean; chosen: ChosenModels }
+      output: { workspace: Workspace | null; run: View | null; paused: Pause[]; hasCommand: boolean; chosen: ChosenModels }
     }
     /** Answers as soon as the run exists. The chats open after that. `ultracode` has those that show it as on. */
     'collab.start': { input: Choices & { workspaceId: string; task: string; ultracode: Seat[] }; output: View }
+    /** Lets reviewers go on after these stops, and tells the lead. Only the panel can do this, because an agent can run every command. */
+    'collab.resume': { input: { runId: string; stops: string[] }; output: null }
     /** What the reviewers wrote in a round that's over. */
     'collab.reviews': { input: { runId: string; number: number }; output: Review[] }
     /** Opens a chat that rewrites the task for the lead. Answers when the chat is open. */

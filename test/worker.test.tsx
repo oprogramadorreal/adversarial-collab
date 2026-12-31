@@ -38,7 +38,7 @@ async function until(isTrue: () => boolean) {
 
 test('a run shows up at once, and then as its chats open', async () => {
   const cli = await open([newFolder()])
-  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, hasCommand: false, chosen: {} })
+  assert.deepEqual(await worker.request('collab.look', {}), { workspace: { id: 'identity:0', name: 'app-0', branch: 'main', isOnThisComputer: true }, run: null, paused: [], hasCommand: false, chosen: {} })
   const view = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   assert.deepEqual(view.agents.map(({ doing }) => doing), ['Opening', 'Opening'])
   await until(() => loadRun(view.id).status === 'running')
@@ -281,6 +281,48 @@ test('in a folder with several repositories, each approved branch is watched', a
   assert.equal((await notice())?.title, 'Approved')
   commit(join(folder, 'site'), 'app.js', 'export const answer = 43\n')
   assert.match((await notice())?.text ?? '', /^They're in site\. The approval was for commits /)
+})
+
+test('only the panel lets a stopped reviewer go on, and then the lead hears it once', async () => {
+  const cli = await open([newFolder()])
+  const { id } = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+  await until(() => loadRun(id).status === 'running')
+  const stop = (mark: string) => updateRun(id, (run: any) => {
+    run.sent = [...(run.sent ?? []), { letter: 'A', mark, ended: true, stopped: true }]
+  })
+  await stop('r1-ab12')
+  const stops = (await worker.request('collab.look', {})).run?.stops ?? []
+  assert.deepEqual(stops, ['r1-ab12'])
+  await worker.request('collab.resume', { runId: id, stops })
+  await worker.request('collab.resume', { runId: id, stops })
+  assert.deepEqual((await worker.request('collab.look', {})).run?.stops, [])
+  assert.deepEqual(cli.sent.map((message: { id: string }) => message.id), ['claude-2'])
+  assert.match(cli.sent[0].text, /^I pressed "Let it go on" .* so the reviewer can get messages and reviews again\. Go on with the task /)
+  assert.ok(cli.sent[0].text.includes(id))
+
+  await stop('r2-ab12')
+  cli.chats.get('claude-2').isGone = true
+  await assert.rejects(worker.request('collab.resume', { runId: id, stops: ['r2-ab12'] }), /The reviews can go on, but the lead may not know it yet/)
+  assert.deepEqual((await worker.request('collab.look', {})).run?.stops, [], 'it still goes on')
+})
+
+test('an earlier task can go on while the panel shows a newer one', async () => {
+  const cli = await open([newFolder(), newFolder()])
+  const start = async () => {
+    const { id } = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
+    await until(() => loadRun(id).status === 'running')
+    await sleep(20)
+    return id
+  }
+  const [older, newer] = [await start(), await start()]
+  for (const id of [older, newer]) await updateRun(id, (run: any) => { run.sent = [{ letter: 'A', mark: 'r1-' + id.slice(-4), ended: true, stopped: true }] })
+  const { run, paused } = await worker.request('collab.look', {})
+  assert.equal(run?.id, newer)
+  assert.deepEqual(paused.map(({ id, who }) => [id, who]), [[newer, 'The reviewer was stopped'], [older, 'The reviewer was stopped']])
+  assert.deepEqual((await worker.request('collab.look', { workspaceId: 'identity:1' })).paused, [])
+  await worker.request('collab.resume', { runId: older, stops: paused[1].stops })
+  assert.deepEqual((await worker.request('collab.look', {})).paused.map(({ id }) => id), [newer])
+  assert.deepEqual(cli.sent.map((message: { id: string }) => message.id), ['claude-2'], 'only its own lead hears it')
 })
 
 test('the panel can read what the reviewers wrote', async () => {

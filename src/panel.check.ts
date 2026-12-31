@@ -34,6 +34,7 @@ const working: View = {
   startedAt: ago(48),
   isOver: false,
   isApproved: false,
+  stops: [],
   mayStillWork: false,
   notices: [],
   chats: ['lead', 'a', 'b'],
@@ -60,7 +61,7 @@ const finished: View = {
 }
 
 const seeing = (run: View | null, more = {}) => ({
-  requests: { 'collab.look': { workspace, run, hasCommand: false, chosen: {} }, 'collab.models': models, 'collab.prompts': prompts, 'collab.reviews': reviews, ...more },
+  requests: { 'collab.look': { workspace, run, paused: [], hasCommand: false, chosen: {} }, 'collab.models': models, 'collab.prompts': prompts, 'collab.reviews': reviews, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 
@@ -74,7 +75,7 @@ const twoReviewers = { form: { task: 'Add a CSV export to the reports page. Keep
 export default defineCheck({
   form: seeing(null),
   'Ultracode on for one reviewer, and not available for the other': {
-    ...seeing(null, { 'collab.look': { workspace, run: null, hasCommand: false, chosen: { A: { claude: { model: '', effort: '', ultracode: true } }, B: { claude: { model: 'haiku', effort: '', ultracode: true } } } } }),
+    ...seeing(null, { 'collab.look': { workspace, run: null, paused: [], hasCommand: false, chosen: { A: { claude: { model: '', effort: '', ultracode: true } }, B: { claude: { model: 'haiku', effort: '', ultracode: true } } } } }),
     persisted: { plugin: { lead: 'codex' }, workspace: twoReviewers }
   },
   'form with text': {
@@ -91,7 +92,7 @@ export default defineCheck({
   'form with models': {
     ...seeing(null, {
       'collab.look': {
-        workspace, run: null, hasCommand: false,
+        workspace, run: null, paused: [], hasCommand: false,
         chosen: { lead: { claude: { model: 'fable', effort: 'extra high' } }, A: { codex: { model: 'astra', effort: 'max' } }, B: { codex: { model: 'gone', effort: 'low' } } }
       }
     }),
@@ -163,6 +164,12 @@ export default defineCheck({
     pullRequests: [],
     plan: '# CSV export\n\n1. Export every filtered row, not only the visible page.\n2. Quote cells that hold commas.'
   }),
+  'a reviewer was stopped': seeing({
+    ...working,
+    stops: ['r1a-ab12'],
+    notices: [{ tone: 'warning', title: 'Reviewer A was stopped', text: "The lead can't ask for another review until you let it go on." }]
+  }),
+  'an earlier task is paused': seeing(working, { 'collab.look': { workspace, run: working, paused: [{ id: 'login-3c4d', title: 'Fix the login page on small screens', who: 'Reviewer B was stopped', stops: ['r2b-ab12'] }], hasCommand: false, chosen: {} } }),
   'no agreement': seeing({
     ...finished,
     isApproved: false,
@@ -192,7 +199,7 @@ export default defineCheck({
     retry: { task: 'Add a CSV export', reviewers: '2', goal: 'pr' }
   }),
   'another computer': {
-    requests: { 'collab.look': { workspace: { ...workspace, isOnThisComputer: false }, run: null, hasCommand: false, chosen: {} } },
+    requests: { 'collab.look': { workspace: { ...workspace, isOnThisComputer: false }, run: null, paused: [], hasCommand: false, chosen: {} } },
     events: [{ event: 'workspace.changed' as const, payload: { context } }]
   },
   'no workspace': { events: [{ event: 'workspace.changed' as const, payload: { context: null } }] }

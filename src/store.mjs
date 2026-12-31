@@ -125,6 +125,20 @@ export async function updateRun(id, change) {
   }
 }
 
+/**
+ * The messages that the user stopped a reviewer on, and hasn't let it go on since. `run.sent` has every message
+ * that Orca took. Rounds and questions replace theirs, so a stop is only safe there.
+ */
+export const stopsOf = (run) => (run.sent ?? []).filter(({ stopped, resumed }) => stopped && !resumed)
+
+/** The user lets reviewers go on, after exactly these stops. One that came later still counts. Returns whose they were. */
+export const resume = (id, marks) =>
+  updateRun(id, (run) => {
+    const lifted = stopsOf(run).filter(({ mark }) => marks.includes(mark))
+    for (const message of lifted) message.resumed = true
+    return run.reviewers.filter(({ letter }) => lifted.some((message) => message.letter === letter))
+  })
+
 /** Only a lead that has its task runs a command, whatever Orca said about sending it. */
 export function leadHasTask(run) {
   if (run.lead.step !== 'sending') return

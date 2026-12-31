@@ -1,8 +1,8 @@
 // `ask`: a message from the lead to one or both reviewers, and what they answer.
-import { collect, deliver, isDone, label, noAnswer, stillWorking, WAIT_SECONDS } from './delivery.mjs'
+import { collect, deliver, isDone, label, noAnswer, pausedText, stillWorking, WAIT_SECONDS } from './delivery.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { leadHasTask, loadRun, shortId, updateRun } from './store.mjs'
+import { leadHasTask, loadRun, shortId, stopsOf, updateRun } from './store.mjs'
 
 /** Asking the same thing again picks up where the last call stopped, or shows the same answers. */
 export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = realOrca } = {}) {
@@ -19,7 +19,11 @@ export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = 
       run.asks.push({ number, message, to: Object.fromEntries(letters.map((letter) => [letter, newItem(number)])) })
       save()
     }
-    await deliver(run, find(run).to, () => `Message from the lead\n\n${message.trim()}`, save, orca)
+    const { to: items, number } = find(run)
+    // The user stopped its answer and then let it go on, so the same command asks again.
+    const isResumed = ({ mark }) => run.sent?.some((message) => message.mark === mark && message.resumed)
+    for (const letter of letters) if (isResumed(items[letter])) items[letter] = newItem(number)
+    await deliver(run, items, () => `Message from the lead\n\n${message.trim()}`, save, orca)
     return find(run)
   })
   const isRepeat = Object.values(asked.to).every((item) => item.reply)
@@ -36,16 +40,17 @@ export async function ask(id, message, { to, waitSeconds = WAIT_SECONDS, orca = 
   })
   if (!Object.values(items).every(isDone)) return stillWorking(run, items, needs)
 
+  const stopped = letters.filter((letter) => stopsOf(run).some((message) => message.letter === letter))
   const parts = Object.entries(items).flatMap(([letter, { reply, earlier, failed }]) => {
     const who = label(run, letter)
     const isFirst = !run.asks.some((item) => item.number < asked.number && item.to[letter])
     // The first answer comes with what the reviewer thought before it saw anything from the lead.
     return [
       isFirst && earlier && `── ${who}, its own take before seeing yours ──\n${earlier}`,
-      `── ${who}, answering you ──\n${reply ?? `${noAnswer(failed)} Look at its tab, then run the same command to ask again.`}`
+      `── ${who}, answering you ──\n${reply ?? `${noAnswer(failed)}${stopped.includes(letter) ? '' : ' Look at its tab, then run the same command to ask again.'}`}`
     ]
   })
-  return [isRepeat && 'You asked exactly this before, so this is the same answer. To ask again, change the message.', ...parts]
+  return [isRepeat && 'You asked exactly this before, so this is the same answer. To ask again, change the message.', ...parts, stopped.length && pausedText(run, stopped)]
     .filter(Boolean)
     .join('\n\n')
 }

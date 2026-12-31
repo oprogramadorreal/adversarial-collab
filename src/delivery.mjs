@@ -2,7 +2,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { keepText, loadRun, updateRun } from './store.mjs'
+import { keepText, loadRun, stopsOf, updateRun } from './store.mjs'
 import { fitsInACommand } from './text.mjs'
 import { withoutUltracode } from './ultracode.mjs'
 
@@ -21,6 +21,7 @@ export const isDone = (item) => Boolean(item.reply || item.failed)
 export async function deliver(run, items, textFor, save, orca) {
   for (const [letter, item] of Object.entries(items)) {
     if (item.requestId || item.arrived || isDone(item)) continue
+    await refuseIfStopped(run, [letter], save, orca)
     const { sessionId, name } = reviewerOf(run, letter)
     if (!sessionId) throw new Problem(`${name} isn't open. ${run.problem ?? 'Try again in a moment.'}`)
     try {
@@ -35,6 +36,7 @@ export async function deliver(run, items, textFor, save, orca) {
         item.sentAt = Date.now()
         save()
         item.requestId = await orca.send(sessionId, asMessage(run.id, item.mark, textFor(item)))
+        sentIn(run).push({ letter, mark: item.mark, requestId: item.requestId })
       }
     } catch (error) {
       // The other reviewer can still get its message.
@@ -43,6 +45,53 @@ export async function deliver(run, items, textFor, save, orca) {
     }
     save()
   }
+}
+
+/** A task from before version 1.9 has no list yet. It starts with what nobody has an answer to. */
+const sentIn = (run) =>
+  (run.sent ??= [...run.asks.map(({ to }) => to), ...run.rounds.map(({ verdicts }) => verdicts)]
+    .flatMap(Object.entries)
+    .filter(([, item]) => item.requestId && !isDone(item))
+    .map(([letter, { mark, requestId }]) => ({ letter, mark, requestId })))
+
+/** The first end that anybody saw stays, whatever Orca says about it later. */
+function keepEnd(run, requestId, { hasEnded, stopped }) {
+  const message = sentIn(run).find((other) => other.requestId === requestId)
+  if (!message || message.ended || !hasEnded) return
+  message.ended = true
+  if (stopped) message.stopped = true
+}
+
+/**
+ * Finds the reviewers that the user stopped, and those that are still busy. The user can have stopped one when
+ * no command was waiting, so this asks about every message that nobody saw the end of. If Orca can't be
+ * asked, the lead can't go on either.
+ */
+async function findStops(run, letters, save, orca) {
+  const busy = new Set()
+  for (const { letter, requestId, ended } of [...sentIn(run)]) {
+    if (ended || !letters.includes(letter)) continue
+    const turn = await turnOfRequest(requestId, Date.now(), orca).catch((error) => {
+      // Without its chat there's nobody to start again. Sending finds that out, too.
+      if (orca.isGone(error)) return {}
+      throw error
+    })
+    if (turn.isRunning) busy.add(letter)
+    keepEnd(run, requestId, turn)
+    // Before the next one, because asking about that can fail.
+    save()
+  }
+  return { stopped: letters.filter((letter) => stopsOf(run).some((message) => message.letter === letter)), busy: [...busy] }
+}
+
+/**
+ * A reviewer that the user stopped gets nothing new until they let it go on. Returns who is still busy with
+ * an earlier message, because those can still be stopped.
+ */
+export async function refuseIfStopped(run, letters, save, orca) {
+  const { stopped, busy } = await findStops(run, letters, save, orca)
+  if (stopped.length) throw new Problem(pausedText(run, stopped))
+  return busy
 }
 
 /** Every message starts with its mark. That's how it's found again in the chat. */
@@ -65,7 +114,11 @@ export async function collect(id, itemsOf, { until, orca, isAnswer }) {
   const needs = {}
   const waits = Object.entries(itemsOf(run)).map(async ([letter, item]) => {
     if (isDone(item)) return
-    const { waiting, needsUser, ...answer } = await answerTo(reviewerOf(run, letter).sessionId, item, { until, orca, isAnswer })
+    const { waiting, needsUser, ...answer } = await answerTo(reviewerOf(run, letter).sessionId, item, {
+      until, orca, isAnswer,
+      // At once, because this command can end before it knows the rest.
+      onEnd: (turn) => updateRun(id, (saved) => keepEnd(saved, item.requestId, turn))
+    })
     if (waiting) {
       needs[letter] = needsUser
       return
@@ -82,16 +135,19 @@ export async function collect(id, itemsOf, { until, orca, isAnswer }) {
   return needs
 }
 
-async function answerTo(sessionId, item, { until, orca, isAnswer = () => false }) {
+async function answerTo(sessionId, item, { until, orca, onEnd, isAnswer = () => false }) {
   const deadline = item.sentAt + ANSWER_WITHIN_MINUTES * 60_000
   const end = Math.min(until, deadline)
   let needsUser = null
   let sawItRunning = false
+  let sawItEnd = false
   let quietChecks = 0
   let emptyChecks = 0
   do {
     try {
       const turn = item.requestId ? await turnOfRequest(item.requestId, end, orca) : {}
+      if (turn.hasEnded && !sawItEnd) await onEnd(turn)
+      sawItEnd ||= Boolean(turn.hasEnded)
       if (turn.failed) return { failed: turn.failed }
       needsUser = turn.needsUser ?? null
       if (turn.isRunning) {
@@ -133,7 +189,8 @@ const LOST = {
 
 /**
  * What Orca knows about the turn that took a message. Nothing at all means it can't tell. `isSure`
- * means it was only about this message, and ended well.
+ * means it was only about this message, and ended well. `stopped` means that somebody stopped it, removed
+ * the message or cleared the chat. Agents have no command for that, so it was the user.
  */
 async function turnOfRequest(requestId, until, orca) {
   const seconds = Math.min(30, Math.max(1, Math.ceil((until - Date.now()) / 1000)))
@@ -141,10 +198,12 @@ async function turnOfRequest(requestId, until, orca) {
   if (status === 'timed_out') return { isRunning: true, needsUser: blockedOn }
   if (status === 'done') {
     const endedWell = outcome === 'success'
-    return { hasEnded: true, cut: endedWell ? null : outcome, isSure: endedWell && turn !== 'shared' }
+    return { hasEnded: true, cut: endedWell ? null : outcome, stopped: outcome === 'cancellation', isSure: endedWell && turn !== 'shared' }
   }
   const failed = message ?? LOST[status] ?? LOST[reason]
-  return failed ? { failed } : {}
+  if (!failed) return {}
+  const stopped = status === 'fenced' || reason === 'removed'
+  return { failed, stopped, hasEnded: stopped || status === 'refused' }
 }
 
 /**
@@ -186,9 +245,13 @@ export function label(run, letter) {
 
 export const noAnswer = (failed) => ['No answer.', failed, 'Silence is not agreement.'].filter(Boolean).join(' ')
 
+export const pausedText = (run, letters) =>
+  `PAUSED: it looks like the user stopped ${letters.map((letter) => label(run, letter)).join(' and ')}, so it gets no new messages or reviews. Tell the user and wait. Only they can let it go on, with the button in the Adversarial Collab panel. Don't work around this.`
+
 export function stillWorking(run, items, needs) {
   const lines = Object.entries(items).map(([letter, item]) => {
     const needsUser = needs[letter]
+    if (stopsOf(run).some((message) => message.letter === letter)) return `- It looks like the user stopped ${label(run, letter)}. Tell them that it only goes on when they press the button in the Adversarial Collab panel.`
     if (isDone(item)) return `- ${label(run, letter)} is done. You'll get its answer with the rest.`
     if (needsUser === 'permission') return `- ${label(run, letter)} is waiting for the user to approve something in its tab. Tell them.`
     if (needsUser) return `- ${label(run, letter)} is waiting for the user to answer a question in its tab. Tell them.`

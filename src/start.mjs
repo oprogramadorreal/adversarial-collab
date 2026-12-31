@@ -12,8 +12,6 @@ import { createRun, keepText, updateRun } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 import { switchUltracode } from './ultracode.mjs'
 
-export const MAX_ROUNDS = 3
-
 const opposite = (agent) => (agent === 'claude' ? 'codex' : 'claude')
 const reviewersFor = (count) => (count === 2 ? ['A', 'B'].map((letter) => ({ letter, name: `Reviewer ${letter}` })) : [{ letter: 'A', name: 'Reviewer' }])
 
@@ -65,7 +63,6 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, changes: project?.changes ?? {} },
     lead: { agent: lead, sessionId: leadChat, ...leadSetup },
     reviewers: reviewers.map((reviewer, index) => ({ ...reviewer, agent: reviewerAgent, sessionId: null, ...reviewerSetups[index] })),
-    maxRounds: MAX_ROUNDS,
     asks: [],
     rounds: []
   })

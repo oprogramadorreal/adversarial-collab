@@ -2,7 +2,7 @@
 import { isDone } from './delivery.mjs'
 import { AGENTS } from './orca.mjs'
 import { withoutVerdict } from './review.mjs'
-import { branchesOf, commitsOf, pullRequestsOf } from './store.mjs'
+import { branchesOf, commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
 
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
@@ -11,7 +11,9 @@ const STILL_OPENING_MS = 5 * 60_000
 /** `chats` is Orca's list of open agents, and `tips` the newest commit of each approved branch. */
 export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
   const isStuck = run.status === 'starting' && now - run.createdAt > STILL_OPENING_MS
-  const status = isStuck ? 'failed' : run.status
+  const stops = stopsOf(run)
+  // Nothing counts as approved while the lead has to wait for the person.
+  const status = isStuck ? 'failed' : stops.length && run.status === 'approved' ? 'running' : run.status
   const isOver = !['starting', 'running'].includes(status)
   /** Nobody knows if the lead got its task: Orca's answer to that got lost, or whoever was starting it is gone. */
   const mayStillWork = status === 'failed' && run.lead.step === 'sending'
@@ -50,7 +52,8 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     isOver,
     isApproved: ending?.tone === 'success',
     mayStillWork,
-    notices: [...waitingForYou(agents, status), ending, isOver && !mayStillWork ? null : maybeUltracode(run)].filter(Boolean),
+    notices: [...waitingForYou(agents, status, stops.length > 0), stoppedByYou(run, stops), ending, isOver && !mayStillWork ? null : maybeUltracode(run)].filter(Boolean),
+    stops: stops.map(({ mark }) => mark),
     chats: [run.lead, ...run.reviewers].map(({ sessionId }) => sessionId).filter(Boolean),
     // After the end, only those that still do something or need something get a row of their own.
     agents: agents.filter((agent) => !isIdle(agent) && !(isOver && agent.state === 'unopened')).map(({ line }) => line),
@@ -58,10 +61,16 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     // While they work, what each agent is doing says enough.
     rounds: isOver ? run.rounds.filter(({ result }) => result).map((round) => roundLine(run, round, status)).reverse() : [],
     pullRequests: linksOf(run),
-    plan: approvedRound(run)?.plan ?? null,
+    plan: approvedRound({ ...run, status })?.plan ?? null,
     // What to put back in the form when it has to be started again.
     retry: status === 'failed' ? { task: run.task, reviewers: String(run.reviewers.length), goal: run.goal === 'branch' ? 'pr' : run.goal } : null
   }
+}
+
+/** What the panel needs to let a task go on while it shows something else. Null when nothing is stopped. */
+export function pauseOf(run) {
+  const stops = stopsOf(run)
+  return stops.length ? { id: run.id, title: run.title, who: stoppedByYou(run, stops).title, stops: stops.map(({ mark }) => mark) } : null
 }
 
 /** The pull requests of the newest round. The run can know others, from repositories that are no longer in the review. */
@@ -97,7 +106,7 @@ function reviewerWork(run, reviewer) {
 }
 
 /** What can't go on without the person. It comes before everything else, also when the run is over. */
-function waitingForYou(agents, status) {
+function waitingForYou(agents, status, isPaused) {
   const thoseIn = (...states) => agents.filter(({ state }) => states.includes(state)).map(({ line: { role } }) => inText(role))
   const notices = []
   const asking = thoseIn('blocked', 'waiting')
@@ -109,10 +118,17 @@ function waitingForYou(agents, status) {
   if (closed.length === 1) notices.push({ tone: 'danger', title: capital(`${closed[0]}'s tab is closed`), text: 'The task may not go on without it.' })
   if (closed.length > 1) notices.push({ tone: 'danger', title: `The tabs of ${inWords(closed)} are closed`, text: 'The task may not go on without them.' })
   // While a reviewer still has something to do, a lead that ended its turn can be waiting for that.
-  if (agents[0].state === 'done' && !thoseIn('working', 'blocked', 'waiting').length) {
+  if (agents[0].state === 'done' && !isPaused && !thoseIn('working', 'blocked', 'waiting').length) {
     notices.push({ tone: 'warning', title: 'The lead stopped', text: 'Look at its chat tab to see why.' })
   }
   return notices
+}
+
+/** The lead waits until the person presses the button. */
+function stoppedByYou({ reviewers }, stops) {
+  const names = reviewers.filter(({ letter }) => stops.some((message) => message.letter === letter)).map(({ name }) => inText(name))
+  if (!names.length) return null
+  return { tone: 'warning', title: capital(`${inWords(names)} ${names.length > 1 ? 'were' : 'was'} stopped`), text: "The lead can't ask for another review until you let it go on." }
 }
 
 const UNCLEAR = {
@@ -176,6 +192,7 @@ function endingOf(run, status, isStuck, tips) {
     const text = isStuck ? 'Orca closed while the chats were opening. Close any tab that did open, then try again.' : run.problem
     return { tone: 'danger', title: "It couldn't start", text }
   }
+  // Up to version 1.8, a run stopped after a few rounds without an approval.
   if (status === 'needs-human') {
     return { tone: 'warning', title: `No agreement after ${run.rounds.length} rounds`, text: "The lead's tab has both sides. You decide." }
   }
