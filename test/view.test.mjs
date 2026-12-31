@@ -223,7 +223,7 @@ describe('what the panel says about the run', () => {
   test('a start that failed can be tried again with the same request', () => {
     const view = see({ status: 'failed', problem: "Orca can't open it", goal: 'branch' })
     assert.equal(view.notices.at(-1).text, "Orca can't open it")
-    assert.deepEqual(view.retry, { task: 'Add a CSV export', reviewers: '1', goal: 'pr' })
+    assert.deepEqual(view.retry, { task: 'Add a CSV export', lead: 'claude', reviewers: ['codex'], goal: 'pr' })
     assert.equal(see().retry, null)
     for (const goal of ['pr', 'current-branch', 'plan']) assert.equal(see({ status: 'failed', goal }).retry.goal, goal)
   })
@@ -233,6 +233,6 @@ describe('what the panel says about the run', () => {
     assert.deepEqual(see(starting, {}, { now: NOW + 60_000 }).notices, [])
     const stuck = see(starting, {}, { now: NOW + 6 * 60_000 })
     assert.match(stuck.notices[0].text, /Orca closed while the chats were opening/)
-    assert.deepEqual([stuck.isOver, stuck.retry.reviewers], [true, '2'])
+    assert.deepEqual([stuck.isOver, stuck.retry.reviewers], [true, ['codex', 'codex']])
   })
 })

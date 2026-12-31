@@ -1,8 +1,9 @@
 // What the panel can ask worker.mjs, and what it hears back.
-export type Agent = 'claude' | 'codex'
+export type Agent = 'claude' | 'codex' | 'antigravity'
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 
-export type Choices = { lead: Agent; reviewers: string; goal: string }
+/** `reviewers` has the agent of each one, so one or two of them. None is the lead's. */
+export type Choices = { lead: Agent; reviewers: Agent[]; goal: string }
 export type Workspace = { id: string; name: string; branch: string | null; isOnThisComputer: boolean }
 
 /** Who can have a model of their own. One reviewer alone is A. */
@@ -10,7 +11,10 @@ export type Seat = 'lead' | 'A' | 'B' | 'refiner'
 export type Model = { id: string; label: string; isDefault: boolean; efforts: { value: string; label: string }[]; ultracode: boolean }
 /** Empty means that it's up to Orca. Ultracode is only there when it's on, also while the model doesn't have it. */
 export type ModelChoice = { model: string; effort: string; ultracode?: boolean }
-export type ChosenModels = Partial<Record<Seat, Partial<Record<Agent, ModelChoice>>>>
+/** Also who reviews. Before anybody chooses, that's up to `reviewersFor`. */
+export type ChosenModels = Partial<Record<Seat, Partial<Record<Agent, ModelChoice>>>> & { reviewers?: { A: Agent; B: Agent } }
+/** Only of agents that can be chosen here. */
+export type ModelLists = Partial<Record<Agent, { models: Model[]; problem: string }>>
 
 /** The chat that refines a task, the tag around its answer, and what to call the model that the prompt is for. */
 export type Refiner = { sessionId: string; mark: string; model: string }
@@ -51,7 +55,7 @@ export type View = {
   rounds: { number: number; title: string; summary: string; detail: string; startedAt: number | null; isOpen: boolean }[]
   pullRequests: { url: string; label: string }[]
   plan: string | null
-  retry: { task: string; reviewers: string; goal: string } | null
+  retry: (Choices & { task: string }) | null
 }
 
 /** A task that waits until the person lets a stopped reviewer go on. */
@@ -62,10 +66,10 @@ export type Review = { name: string; verdict: string; tone: Tone; text: string }
 
 declare module 'orca' {
   interface PluginRequests {
-    /** The workspace, its newest run, and every run in it that's paused. Without an ID, it's the workspace in front. */
+    /** The workspace, its newest run, every run in it that's paused, and whose text the person has changed. Without an ID, it's the workspace in front. */
     'collab.look': {
       input: { workspaceId?: string }
-      output: { workspace: Workspace | null; run: View | null; paused: Pause[]; hasCommand: boolean; chosen: ChosenModels }
+      output: { workspace: Workspace | null; run: View | null; paused: Pause[]; hasCommand: boolean; chosen: ChosenModels; edited: Role[] }
     }
     /** Answers as soon as the run exists. The chats open after that. `ultracode` has those that show it as on. */
     'collab.start': { input: Choices & { workspaceId: string; task: string; ultracode: Seat[] }; output: View }
@@ -77,14 +81,18 @@ declare module 'orca' {
     'collab.refine': { input: { workspaceId: string; task: string; lead: Agent; agent: Agent }; output: Refiner }
     /** How far that chat is, right now. */
     'collab.refined': { input: { sessionId: string; mark: string }; output: Refined }
-    /** Takes a second or two, because Orca asks both agents. */
-    'collab.models': { input: { workspaceId: string }; output: Record<Agent, { models: Model[]; problem: string }> }
+    /** Who can be chosen, with their models. Takes a second or two, because Orca asks all of them. */
+    'collab.models': { input: { workspaceId: string }; output: ModelLists }
     /** Remembers a model for every new task. */
     'collab.choose': { input: ModelChoice & { seat: Seat; agent: Agent }; output: null }
+    /** Remembers who reviews in every new task. */
+    'collab.chooseReviewers': { input: { A: Agent; B: Agent }; output: null }
     'collab.prompts': { input: Choices & { workspaceId: string }; output: Prompt[] }
     /** Every new task uses this text from now on. Refuses one that wouldn't work. */
     'collab.changePrompt': { input: { role: Role; text: string }; output: null }
-    /** Adds the slash command to both agents, or removes it. Answers whether it's there now. */
+    /** Makes these texts the original ones again, all of them or none. */
+    'collab.resetPrompts': { input: { roles: Role[] }; output: null }
+    /** Adds the slash command to the agents, or removes it. Answers whether it's there now. */
     'collab.command': { input: { add: boolean }; output: boolean }
   }
   interface PluginPanelEvents {

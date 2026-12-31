@@ -1,27 +1,30 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fakeOrca, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
+import { fakeOrca, folderWith, git, newFolder, newProject, TEAMS, withAntigravity, write } from './helpers.mjs'
 import { fill, originalPrompt } from '../src/prompts.mjs'
-import { changePrompt, seePrompts, startRun, titleOf } from '../src/start.mjs'
+import { changePrompt, editedPrompts, resetPrompts, seePrompts, startRun, titleOf } from '../src/start.mjs'
 
 async function prompts(options) {
-  const orca = fakeOrca()
+  const orca = withAntigravity()
   await startRun({ task: 'Fix the {{answer}} & "quotes".\n- keep $HOME', reviewers: 1, goal: 'pr', ...options }, { orca })
   const lead = orca.launched.find((chat) => chat.focus)
   return { lead: lead.prompt, reviewers: orca.launched.filter((chat) => !chat.focus).map((chat) => chat.prompt) }
 }
 
-test('every combination gives clean prompts for the right agents', async () => {
+const NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
+
+test('every kind of task gives clean prompts', async () => {
   const places = { remote: newProject(), local: newProject({ remote: false }), folder: newFolder('plain') }
-  for (const lead of ['claude', 'codex']) {
-    for (const reviewers of [1, 2]) {
+  for (const [lead, ...teams] of [['claude', ['codex'], ['antigravity', 'codex']], ['codex', ['claude'], ['claude', 'claude']], ['antigravity', ['codex'], ['codex', 'claude']]]) {
+    for (const agents of teams) {
+      const reviewers = agents.length
       for (const goal of ['pr', 'plan']) {
         await Promise.all(Object.entries(places).map(async ([place, workspace]) => {
-          const name = `${lead} ${reviewers} ${goal} ${place}`
-          const made = await prompts({ lead, reviewers, goal, workspace })
+          const name = `${lead} ${agents} ${goal} ${place}`
+          const made = await prompts({ lead, reviewers: agents, goal, workspace })
           assert.equal(made.reviewers.length, reviewers, name)
           for (const text of [made.lead, ...made.reviewers]) {
             assert.ok(text.includes('Fix the {{answer}} & "quotes".\n- keep $HOME'), `${name}: the task is untouched`)
@@ -30,11 +33,10 @@ test('every combination gives clean prompts for the right agents', async () => {
           }
           assert.equal(/generated images/.test(made.lead), lead === 'claude', `${name}: images only when Claude leads`)
           assert.equal(/images/.test(made.reviewers[0]), lead === 'claude', name)
-          assert.equal(/escalated permissions/.test(made.lead), lead === 'codex', name)
+          assert.equal(/Run it with escalated permissions: your sandbox can't reach Orca\./.test(made.lead), lead === 'codex', name)
+          assert.equal(/Run it outside your sandbox, which can't reach Orca\./.test(made.lead), lead === 'antigravity', name)
           assert.match(made.lead, /ask for another verdict on your own, as many times as it takes\. Don't ask me if you should continue/, name)
           assert.doesNotMatch(made.lead + made.reviewers, /\b(two|three|\d) rounds/, name)
-          assert.match(made.lead, lead === 'claude' ? /Codex agent/ : /Claude Code agent/, name)
-          assert.match(made.reviewers[0], lead === 'claude' ? /Claude Code agent leads/ : /Codex agent leads/, name)
           assert.equal(/draft PR/.test(made.lead), goal === 'pr' && place === 'remote', `${name}: PR only with a remote`)
           assert.equal(/no remote/.test(made.lead), goal === 'pr' && place === 'local', name)
           assert.equal(/isn't a Git repository/.test(made.lead), goal === 'pr' && place === 'folder', name)
@@ -54,6 +56,84 @@ test('every combination gives clean prompts for the right agents', async () => {
   }
 })
 
+test('the lead knows who reviews, and each reviewer knows who leads, in every team', async () => {
+  for (const [lead, reviewers] of TEAMS) {
+    const name = `${lead} ${reviewers}`
+    const made = await prompts({ lead, reviewers, goal: 'plan', workspace: newFolder(), task: 'Fix it' })
+    const [A, B] = reviewers.map((agent) => NAMES[agent])
+    if (B) {
+      assert.ok(made.lead.includes(`You lead this task. You have two reviewers, each open in its own tab:
+- Reviewer A is ${A}. It looks hardest at correctness and regressions.
+- Reviewer B is ${B}. It looks hardest at edge cases, operational risks and what I actually asked for.`), name)
+      assert.match(made.lead, /Brainstorm with both of them, .* until all three of you agree that it's ready\./, name)
+      assert.match(made.lead, /Both answer, unless you add `--to A` or `--to B`\./, name)
+      assert.match(made.lead, /ready when all three of you agree on the latest version/, name)
+      assert.doesNotMatch(made.lead, /Your reviewer is|you both/, name)
+    } else {
+      assert.ok(made.lead.includes(`You lead this task. Your reviewer is ${A}, open in its own tab.`), name)
+      assert.match(made.lead, /Brainstorm with them, .* until you agree that it's ready\. .*[^]*ready when you both agree on the latest version/, name)
+      assert.doesNotMatch(made.lead, /two reviewers|Reviewer [AB]|all three|--to/, name)
+    }
+    const others = Object.values(NAMES).filter((other) => ![A, B].includes(other))
+    for (const other of others) assert.ok(!made.lead.includes(other), `${name}: nobody else is named`)
+    for (const [index, text] of made.reviewers.entries()) {
+      const who = B ? `Reviewer ${'AB'[index]}` : 'the reviewer'
+      assert.ok(text.startsWith(`You are ${who} on this task. ${NAMES[lead]} leads it from its own tab.`), name)
+      assert.equal(/Look hardest at correctness and regressions, but/.test(text), Boolean(B) && index === 0, name)
+      assert.equal(/Look hardest at edge cases, operational risks/.test(text), Boolean(B) && index === 1, name)
+    }
+
+    // And the panel shows exactly that, before anything starts.
+    const [leadPrompt, reviewerPrompt] = await seePrompts({ lead, reviewers, goal: 'plan' })
+    const shown = [...leadPrompt.results, ...reviewerPrompt.results].map(({ text }) => text.replace('(what you type above)', 'Fix it').replaceAll('RUN-NAME', 'fix-it-xxxx'))
+    assert.deepEqual(shown, [made.lead, ...made.reviewers].map((text) => text.replaceAll(/fix-it-\w{4}/g, 'fix-it-xxxx')), name)
+  }
+})
+
+test("a person's own text can name the agents, and one from before Antigravity still works", async () => {
+  changePrompt('lead', '{{task}} {{rules}} {{ask}} {{review}} Reviewed by {{reviewer_agent}}: {{reviewer_a_agent}}{{#if two}}, {{reviewer_b_agent}}{{/if}}.')
+  changePrompt('reviewer', '{{task}} {{rules}} I am {{reviewer_agent}}, {{lead_agent}} leads.')
+  const endsOf = async (lead, reviewers) => {
+    const made = await prompts({ lead, reviewers, goal: 'plan', workspace: newFolder(), task: 'Fix it' })
+    return [made.lead.match(/Reviewed by .*/)[0], ...made.reviewers.map((text) => text.match(/I am .*/)[0])]
+  }
+  assert.deepEqual(await endsOf('claude', ['antigravity', 'codex']), ['Reviewed by Antigravity and Codex: Antigravity, Codex.', 'I am Antigravity, Claude Code leads.', 'I am Codex, Claude Code leads.'])
+  assert.deepEqual(await endsOf('antigravity', ['codex', 'codex']), ['Reviewed by Codex: Codex, Codex.', 'I am Codex, Antigravity leads.', 'I am Codex, Antigravity leads.'])
+  assert.deepEqual(await endsOf('codex', ['claude']), ['Reviewed by Claude Code: Claude Code.', 'I am Claude Code, Codex leads.'])
+
+  // It's fine as long as one of those two leads, so that's still possible.
+  const old = '{{task}} {{rules}} {{#if claude_leads}}{{ask}} {{review}}{{/if}}{{#if codex_leads}}{{ask}} {{review}}{{/if}}'
+  assert.throws(() => changePrompt('lead', old), /needs \{\{ask\}\} in every case/, 'a new text has to work with every agent')
+  write(join(homedir(), '.adversarial-collab', 'prompts'), 'lead.md', old)
+  const options = { goal: 'plan', workspace: newFolder(), task: 'Fix it' }
+  assert.match((await prompts({ ...options, lead: 'claude', reviewers: ['antigravity', 'codex'] })).lead, /^Fix it .* ask fix-it/)
+  await assert.rejects(prompts({ ...options, lead: 'antigravity', reviewers: 1 }), /your own text for the lead\. The text needs \{\{ask\}\} in every case/)
+  resetPrompts(['lead', 'reviewer'])
+})
+
+test('both texts become the originals again together, or neither does', () => {
+  assert.deepEqual(editedPrompts(), [])
+  changePrompt('lead', LEAD)
+  assert.deepEqual(editedPrompts(), ['lead'])
+  changePrompt('reviewer', '{{task}} {{rules}}')
+  assert.deepEqual(editedPrompts(), ['lead', 'reviewer'])
+  assert.throws(() => resetPrompts(['lead', 'command']), /no such prompt/)
+  assert.deepEqual(editedPrompts(), ['lead', 'reviewer'])
+  resetPrompts(['reviewer'])
+  assert.deepEqual(editedPrompts(), ['lead'])
+  // One that can't be deleted: a folder in its place.
+  mkdirSync(ownFile('reviewer'))
+  try {
+    assert.throws(() => resetPrompts(['lead', 'reviewer']))
+    assert.ok(readFileSync(ownFile('lead'), 'utf8').startsWith('My own words.'), 'the other one is still there')
+  } finally {
+    rmSync(ownFile('reviewer'), { recursive: true })
+  }
+  resetPrompts(['lead', 'reviewer'])
+  assert.deepEqual(editedPrompts(), [])
+  resetPrompts(['lead'])
+})
+
 test('work on this branch gives clean prompts that never ask for a new branch or pull request', async () => {
   const branch = (project) => (git(project, 'switch', '-qc', 'my-branch'), project)
   const places = {
@@ -62,7 +142,7 @@ test('work on this branch gives clean prompts that never ask for a new branch or
     several: folderWith({ api: newProject(), site: newProject({ remote: false }) }),
     folder: newFolder('plain')
   }
-  for (const [lead, reviewers] of [['claude', 1], ['codex', 2]]) {
+  for (const [lead, reviewers] of [['claude', ['antigravity']], ['codex', ['claude', 'claude']], ['antigravity', ['claude', 'codex']]]) {
     await Promise.all(Object.entries(places).map(async ([place, workspace]) => {
       const name = `${lead} ${reviewers} ${place}`
       const made = await prompts({ lead, reviewers, goal: 'current-branch', workspace })

@@ -1,6 +1,6 @@
 // Fills in the prompts. Two kinds of tags: {{name}} and {{#if name}} … {{else}} … {{/if}}.
 // They come from prompts/*.md, or from the person's own version in ~/.adversarial-collab/prompts.
-import { mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Problem } from './problem.mjs'
 import { dataFolder, replaceFile } from './store.mjs'
@@ -55,12 +55,26 @@ export function ownPrompt(name) {
   }
 }
 
+/** Without reading it, because the panel asks all the time. */
+export const hasOwnPrompt = (name) => existsSync(ownFile(name))
+
 /** The original isn't kept, so it goes on changing with the plugin. */
 export function keepPrompt(name, text) {
   const file = ownFile(name)
   if (tidy(text) === originalPrompt(name)) return rmSync(file, { force: true })
   mkdirSync(dirname(file), { recursive: true })
   replaceFile(file, `${tidy(text)}\n`)
+}
+
+/** The originals again, for all of these or for none of them. */
+export function dropPrompts(names) {
+  const before = names.map((name) => [name, ownPrompt(name)])
+  try {
+    for (const name of names) rmSync(ownFile(name), { force: true })
+  } catch (error) {
+    for (const [name, text] of before) if (text !== null && !hasOwnPrompt(name)) keepPrompt(name, text)
+    throw error
+  }
 }
 
 export const fillPrompt = (name, values) => fill(originalPrompt(name), values, `prompts/${name}.md`).trim()

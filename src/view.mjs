@@ -1,6 +1,6 @@
 // What the panel says about a run. It's told what Orca and Git know, and calls neither.
+import { AGENTS } from './agents.mjs'
 import { isDone } from './delivery.mjs'
-import { AGENTS } from './orca.mjs'
 import { withoutVerdict } from './review.mjs'
 import { branchesOf, commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
@@ -63,7 +63,7 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     pullRequests: linksOf(run),
     plan: approvedRound({ ...run, status })?.plan ?? null,
     // What to put back in the form when it has to be started again.
-    retry: status === 'failed' ? { task: run.task, reviewers: String(run.reviewers.length), goal: run.goal === 'branch' ? 'pr' : run.goal } : null
+    retry: status === 'failed' ? { task: run.task, lead: run.lead.agent, reviewers: run.reviewers.map(({ agent }) => agent), goal: run.goal === 'branch' ? 'pr' : run.goal } : null
   }
 }
 

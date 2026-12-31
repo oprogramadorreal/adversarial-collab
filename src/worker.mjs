@@ -3,14 +3,14 @@
 import { execFile } from 'node:child_process'
 import { mkdirSync, watch } from 'node:fs'
 import { join, relative } from 'node:path'
+import { agentsToOffer } from './agents.mjs'
 import { tipOf } from './git.mjs'
 import { addCommand, hasCommand, removeCommand } from './install.mjs'
-import { chooseModel, chosenModels } from './models.mjs'
+import { chooseModel, chooseReviewers, chosenModels } from './models.mjs'
 import * as realOrca from './orca.mjs'
-import { AGENTS } from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { refine, refined } from './refine.mjs'
-import { changePrompt, seePrompts, settingsNow, startRun } from './start.mjs'
+import { changePrompt, editedPrompts, resetPrompts, seePrompts, settingsNow, startRun } from './start.mjs'
 import { commitsOf, listRuns, loadRun, resume, runsFolder } from './store.mjs'
 import { approvedRound, pauseOf, reviewsOf, viewOf } from './view.mjs'
 
@@ -28,7 +28,7 @@ export const workerWith = (cli) => (orca) => {
 
   orca.panels.handle('collab.look', async ({ workspaceId }) => {
     const found = await findWorkspace(orca, workspaceId)
-    const always = { hasCommand: hasCommand(), chosen: chosenModels() }
+    const always = { hasCommand: hasCommand(), chosen: chosenModels(), edited: editedPrompts() }
     if (!found) return { workspace: null, run: null, paused: [], ...always }
     const { id, name, branch, path, isOnThisComputer } = found
     const runs = isOnThisComputer ? listRuns().filter((item) => relative(item.workspace, path) === '') : []
@@ -38,7 +38,7 @@ export const workerWith = (cli) => (orca) => {
 
   orca.panels.handle('collab.models', async ({ workspaceId }) => {
     const selector = selectorOf(await localWorkspace(orca, workspaceId))
-    const lists = Object.keys(AGENTS).map(async (agent) => {
+    const lists = agentsToOffer(await cli.installedAgents()).map(async (agent) => {
       const answer = await cli.models(agent, selector).then((models) => ({ models, problem: '' }), ({ message }) => ({ models: [], problem: message }))
       return [agent, answer]
     })
@@ -47,12 +47,16 @@ export const workerWith = (cli) => (orca) => {
 
   orca.panels.handle('collab.choose', ({ seat, agent, ...choice }) => chooseModel(seat, agent, choice) ?? null)
 
+  orca.panels.handle('collab.chooseReviewers', (reviewers) => chooseReviewers(reviewers) ?? null)
+
   orca.panels.handle('collab.prompts', async ({ workspaceId, ...choices }) => {
     const { path } = await localWorkspace(orca, workspaceId)
     return seePrompts({ ...choices, workspace: path })
   })
 
   orca.panels.handle('collab.changePrompt', ({ role, text }) => changePrompt(role, text) ?? null)
+
+  orca.panels.handle('collab.resetPrompts', ({ roles }) => resetPrompts(roles) ?? null)
 
   orca.panels.handle('collab.refine', async ({ workspaceId, ...request }) =>
     refine({ ...request, workspace: selectorOf(await localWorkspace(orca, workspaceId)) }, cli)
@@ -64,7 +68,7 @@ export const workerWith = (cli) => (orca) => {
     // All of this before the first wait: a second start has to see the first one, and what's changed after
     // Start is for the next task.
     if (starting.has(workspaceId)) throw new Problem('A task is already starting here. It shows up in a moment.')
-    const settings = settingsNow(request.goal)
+    const settings = settingsNow()
     // The panel waits 120 seconds. Closing it is no reason to stop: whoever pressed Start still wants the task.
     const until = Date.now() + 110_000
     starting.add(workspaceId)
@@ -95,8 +99,14 @@ export const workerWith = (cli) => (orca) => {
 
   orca.panels.handle('collab.reviews', ({ runId, number }) => reviewsOf(loadRun(runId), number))
 
-  orca.panels.handle('collab.command', ({ add }) => {
-    if (add) addCommand()
+  let switches = 0
+  orca.panels.handle('collab.command', async ({ add }) => {
+    const mine = ++switches
+    // Without an answer from Orca, the next task adds what's missing.
+    const installed = add ? await cli.installedAgents().catch(() => []) : []
+    // Somebody can switch it off again while Orca answers.
+    if (mine !== switches) return hasCommand()
+    if (add) addCommand(installed)
     else removeCommand()
     return hasCommand()
   })

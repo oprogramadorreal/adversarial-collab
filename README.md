@@ -2,9 +2,9 @@
 
 # Adversarial Collab
 
-A plugin for [Orca](https://orca.dev) that makes Claude Code and Codex check each other's work.
+A plugin for [Orca](https://orca.dev) that makes Claude Code, Codex and Antigravity check each other's work.
 
-You write a task. One agent leads and does the work, and the other one looks for what's wrong with it. They go back and forth in open chat tabs until the reviewer approves the exact final commit. You can watch all of it and step in at any time.
+You write a task. One agent leads and does the work, and one or two others look for what's wrong with it. They go back and forth in open chat tabs until every reviewer approves the exact final commit. You can watch all of it and step in at any time.
 
 <table>
   <tr>
@@ -15,7 +15,7 @@ You write a task. One agent leads and does the work, and the other one looks for
     <td valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="images/form-dark.png">
-        <img src="images/form-light.png" width="360" alt="The form in Orca's sidebar: what you want done, a button to refine it, what to finish with, who leads, how many reviewers, the model and effort of each agent, and a switch for Ultracode.">
+        <img src="images/form-light.png" width="360" alt="The form in Orca's sidebar: what you want done, a button to refine it, what to finish with, who leads and who the two reviewers are, the model and effort of each agent, and a switch for Ultracode.">
       </picture>
     </td>
     <td valign="top">
@@ -29,7 +29,7 @@ You write a task. One agent leads and does the work, and the other one looks for
 
 ## Install
 
-You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and [Node.js](https://nodejs.org) 22 or newer. For pull requests on GitHub, also the [GitHub CLI](https://cli.github.com), signed in. Your project has to be on the same computer, not on a server or in WSL.
+You need Orca 1.4.316 or newer, at least two of Claude Code, Codex and Antigravity (signed in), Git, and [Node.js](https://nodejs.org) 22 or newer. For pull requests on GitHub, also the [GitHub CLI](https://cli.github.com), signed in. Your project has to be on the same computer, not on a server or in WSL.
 
 1. In Orca, open **Settings → Plugins** and choose **Add plugin → From a Git URL…**
 2. Paste `https://github.com/oprogramadorreal/adversarial-collab`, then press **Continue** and **Install**.
@@ -40,9 +40,11 @@ You need Orca 1.4.316 or newer, Claude Code and Codex (both signed in), Git, and
 1. Open your project in Orca and press **Ctrl+Alt+J**, or **Cmd+Option+J** on a Mac. It's also in the right sidebar.
 2. Write what you want done, as you would to a single agent. If you like, [let an agent refine it](#refine-the-prompt) first.
 3. Choose what to finish with: a pull request, commits on the branch you're on, or only a plan.
-4. Choose who leads, and one or two reviewers. The reviewers are always the other agent.
+4. Choose who leads, and one or two reviewers. A reviewer can be any agent except the one that leads, and two reviewers can be the same agent or different ones.
 5. Choose a model and an effort for each agent, or leave them as they are to use your defaults. For Claude Code you can also turn on [Ultracode](#ultracode).
 6. Press **Start**.
+
+You can choose the agents that Orca finds on your computer and that are turned on in **Settings → Agents**. If you only have two of them, the one that doesn't lead reviews. If you make a reviewer the lead, the two trade places.
 
 Every agent opens in its own chat tab: the lead in front, the reviewers behind it. You can watch them talk to each other, and write to them like in any other chat. The panel shows what each of them is doing. When an agent needs you, that comes first. When the task is over, open a round under **Reviews** to read what each reviewer wrote.
 
@@ -72,13 +74,15 @@ This is the way to include images. First turn on **Slash command** in the panel.
 /adversarial-collab Make the settings page look like this screenshot
 ```
 
-In Codex it's `$adversarial-collab`. The chat you type it in leads, with the model it already has, and with Ultracode only if it's on there. The reviewers get what you chose in the panel. You can add things like "with two reviewers", "on this branch" or "just the plan".
+In Codex it's `$adversarial-collab`. The chat you type it in leads, with the model it already has, and with Ultracode only if it's on there. The reviewers are the ones you chose in the panel, with their models. You can add things like "with two reviewers", "with Codex as the reviewer", "on this branch" or "just the plan".
 
 ### Change what the agents are told
 
-Open **See and edit the prompts** below the form. There's one text for the lead and one for the reviewers. Press **Edit**, change what you like, and press **Save**. Every new task uses your text, also one that you start from a chat.
+Open **See and edit the prompts** below the form. There's one text for the lead and one for the reviewers, and you see what each agent gets with what you chose in the form. Press **Edit**, change what you like, and press **Save**. Every new task uses your text, also one that you start from a chat.
 
 Words like `{{task}}` are filled in when a task starts. If you take out one that the agents can't do without, the panel tells you. An update of the plugin leaves your text alone, and **Original text** brings back the one that comes with the plugin.
+
+The original texts always fit who leads, who reviews and how many they are. Yours may not. So if you've changed a text and then choose other agents or another number of reviewers, the panel asks what you want: use the original, keep your text, or cancel and leave everything as it was.
 
 ## What happens
 
@@ -95,9 +99,9 @@ If your project has no remote, you get a local branch. If it's a folder with sev
 ## Good to know
 
 - **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less, and Ultracode uses a lot more. There's no limit on how often they go back and forth, so tell the lead to stop when it's enough.
-- **An approval isn't a guarantee.** It means the other agent tried to break the work and couldn't. Take a look before you merge.
+- **An approval isn't a guarantee.** It means the reviewers tried to break the work and couldn't. Take a look before you merge.
 - **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository.
-- **Where your data goes:** Claude and Codex get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.
+- **Where your data goes:** the agents you choose get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.
 
 ## Update
 

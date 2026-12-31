@@ -1,4 +1,4 @@
-You are {{reviewer_name}} on this task. A {{lead_agent}} agent leads it from its own tab. It will write to you here, to brainstorm and to have its work reviewed.
+You are {{reviewer_name}} on this task. {{lead_agent}} leads it from its own tab. It will write to you here, to brainstorm and to have its work reviewed.
 
 **The user's request**
 

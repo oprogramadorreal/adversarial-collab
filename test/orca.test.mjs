@@ -1,10 +1,14 @@
 // The real command line, with Node standing in for orca.exe: a preloaded script answers for it.
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
-import { newFolder } from './helpers.mjs'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { newFolder, write } from './helpers.mjs'
 import * as orca from '../src/orca.mjs'
+import { loadRun } from '../src/store.mjs'
 
 const folder = newFolder()
 const answers = join(folder, 'answers.json')
@@ -52,6 +56,21 @@ test('any text arrives as it was written', async () => {
   reply(accepted('request-1'))
   assert.equal(await orca.send('chat-1', AWKWARD), 'request-1')
   assert.ok(called()[1].includes(`--text=${AWKWARD}`))
+})
+
+test('Antigravity gets a /command in a text as a text, and everything else as it was written', async () => {
+  const text = 'See /grill-me, or\n/goal and "/plan".\nNot: C:/a/b, /usr/bin, a/b, 1 / 2, https://example.com/x, src/**/*.ts /'
+  const plain = text.replace('/grill-me', '/\u200Bgrill-me').replace('/goal', '/\u200Bgoal')
+  reply(chat({ outcome: 'not-delivered' }), accepted('request-1'), accepted('request-2'))
+  await orca.launchChat({ agent: 'antigravity', workspace: 'id:x', prompt: text })
+  await orca.send('chat-1', text, 'antigravity')
+  assert.deepEqual(called().map((args) => args.find((arg) => /^--(prompt|text)=/.test(arg))), [`--prompt=${plain}`, `--text=${plain}`, `--text=${plain}`])
+  // The others only run one at the start of a message, and this plugin turns Ultracode on with that.
+  for (const agent of ['claude', 'codex', undefined]) {
+    reply(accepted('request-3'))
+    await orca.send('chat-1', text, agent)
+    assert.ok(called().at(-1).includes(`--text=${text}`), agent)
+  }
 })
 
 test('a model and an effort reach the chat, and an effort alone does not', async () => {
@@ -136,12 +155,37 @@ test('problems are put in words', async () => {
   reply(ok({ outcome: { kind: 'terminal', handle: 't' }, receipt: { detail: 'Chats are off.' } }))
   await assert.rejects(orca.launchChat({ agent: 'claude', workspace: 'id:x', prompt: 'Hi' }), /terminal instead of a chat: Chats are off/)
   reply(failed('runtime_access_denied', 'EPERM'))
-  await assert.rejects(orca.agents(), /Run the same command again with escalated permissions/)
+  await assert.rejects(orca.agents(), /Run the same command again outside of it, with escalated permissions/)
   reply('not json')
   await assert.rejects(orca.agents(), /an answer I can't read\. not json/)
   process.env.ORCA_CLI_COMMAND = join(folder, 'missing.exe')
   await assert.rejects(orca.agents(), /Can't find Orca's command line/)
   process.env.ORCA_CLI_COMMAND = process.execPath
+})
+
+test('a chat can start a task and say how many review it, or who', async () => {
+  const brief = write(folder, 'brief.md', 'Fix it')
+  const installed = ok({ agents: ['claude', 'codex', 'antigravity'].map((id) => ({ id })) })
+  const start = async (me, ...more) => {
+    writeFileSync(calls, '')
+    reply(ok({ agents: [{ orcaSessionId: 'me', agent: me, worktreeId: `repo::${folder}` }] }), installed, ...[1, 2].flatMap(() => [chat(), ok({})]))
+    const collab = fileURLToPath(new URL('../collab.mjs', import.meta.url))
+    const { stdout } = await promisify(execFile)(process.execPath, [collab, 'start', '--brief', brief, '--goal', 'plan', ...more], { env: { ...process.env, ORCA_AGENT_SESSION_ID: 'me' } })
+    const { lead, reviewers } = loadRun(stdout.match(/ ask (\S+) <file>/)[1])
+    assert.deepEqual([lead.agent, lead.sessionId], [me, 'me'])
+    const launched = called().filter(([command]) => command === 'launch').map((args) => args.find((arg) => arg.startsWith('--agent=')).slice(8))
+    assert.deepEqual(launched, reviewers.map(({ agent }) => agent))
+    return { launched, stdout }
+  }
+  const { launched, stdout } = await start('claude', '--reviewers', 'antigravity,codex')
+  assert.deepEqual(launched, ['antigravity', 'codex'])
+  assert.match(stdout, /^The reviewers are open\.[^]*- Reviewer A is Antigravity\.[^]*- Reviewer B is Codex\./)
+  assert.deepEqual((await start('antigravity', '--reviewers', 'Codex')).launched, ['codex'])
+  assert.deepEqual((await start('claude', '--reviewers', '2')).launched, ['codex', 'codex'])
+  assert.deepEqual((await start('claude')).launched, ['codex'])
+  await assert.rejects(start('codex', '--reviewers', 'claude,codex'), /Codex leads this task, so it can't review it too/)
+  await assert.rejects(start('codex', '--reviewers', 'gemini'), /no agent called "gemini"/)
+  await assert.rejects(start('codex', '--reviewers', '3'), /Choose 1 or 2 reviewers/)
 })
 
 test("the worker finds the command line in the app it's running in", () => {

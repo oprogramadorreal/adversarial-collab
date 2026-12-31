@@ -3,8 +3,8 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, test } from 'node:test'
-import { fakeOrca, newFolder, write } from './helpers.mjs'
-import { chooseModel, chosenModels } from '../src/models.mjs'
+import { fakeOrca, newFolder, withAntigravity, write } from './helpers.mjs'
+import { chooseModel, chooseReviewers, chosenModels } from '../src/models.mjs'
 import { startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
 
@@ -23,6 +23,31 @@ test('each agent starts with the model and effort chosen for it', async () => {
   assert.deepEqual(launched(both), [['codex', 'luna', 'low'], ['codex', 'astra', ''], ['claude', 'opus', 'max']])
   assert.deepEqual([both.run.lead, ...both.run.reviewers].map(({ setup }) => setup), ['Opus 5.6, Max', 'GPT-6-Luna, Low', 'GPT-6.3-Astra'])
   assert.deepEqual(launched(await start()), [['codex', 'luna', 'low'], ['claude', 'opus', 'max']], 'one reviewer alone is A')
+})
+
+test('two reviewers of different agents each start with the model chosen for that seat and that agent', async () => {
+  chooseModel('A', 'antigravity', { model: 'carbon', effort: 'high' })
+  chooseModel('A', 'codex', { model: 'luna', effort: 'low' })
+  chooseModel('B', 'codex', { model: 'astra', effort: '' })
+  const { run, orca } = await start({ reviewers: ['antigravity', 'codex'] }, withAntigravity())
+  assert.deepEqual(launched({ orca }), [['antigravity', 'carbon', 'high'], ['codex', 'astra', ''], ['claude', undefined, undefined]])
+  assert.deepEqual(run.reviewers.map(({ setup }) => setup), ['Gemini Carbon, High', 'GPT-6.3-Astra'])
+})
+
+test('who reviews is remembered next to the models, for a start that only says how many', async () => {
+  chooseModel('A', 'codex', { model: 'luna', effort: '' })
+  chooseReviewers({ A: 'antigravity', B: 'codex' })
+  assert.deepEqual(chosenModels(), { A: { codex: { model: 'luna', effort: '' } }, reviewers: { A: 'antigravity', B: 'codex' } })
+  chooseModel('A', 'codex', { model: '', effort: '' })
+  assert.deepEqual(chosenModels().reviewers, { A: 'antigravity', B: 'codex' })
+  assert.throws(() => chooseReviewers({ A: 'antigravity', B: 'gemini' }), /no such agent/)
+  const agents = async (more, orca) => launched(await start(more, orca)).map(([agent]) => agent)
+  assert.deepEqual(await agents({ reviewers: 2 }, withAntigravity()), ['antigravity', 'codex', 'claude'])
+  assert.deepEqual(await agents({ reviewers: 1 }, withAntigravity()), ['antigravity', 'claude'])
+  // Whoever leads can't review, and neither can an agent that isn't there any more.
+  assert.deepEqual(await agents({ reviewers: 2, lead: 'codex' }, withAntigravity()), ['antigravity', 'claude', 'codex'])
+  assert.deepEqual(await agents({ reviewers: 2, lead: 'antigravity' }, withAntigravity()), ['claude', 'codex', 'antigravity'])
+  assert.deepEqual(await agents({ reviewers: 2 }), ['codex', 'codex', 'claude'])
 })
 
 test('nothing chosen is up to Orca, and costs no question', async () => {

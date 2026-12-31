@@ -173,6 +173,7 @@ export function fakeOrca(answer = () => 'Fine.') {
     /** Claude Code's own commands, which aren't messages. `answerCommand` is like `answer`. */
     commands: [],
     answerCommand: (text) => (text.endsWith(' off') ? 'Ultracode off. Effort stays high.' : ULTRACODE_ON),
+    /** Without Antigravity, as on most computers. */
     installed: ['claude', 'codex'],
     /** Which chat can't open: 1 is the first. */
     failToLaunch: 0,
@@ -192,9 +193,10 @@ export function fakeOrca(answer = () => 'Fine.') {
     async rename(id, name) {
       chats.get(id).name = name
     },
-    async send(id, text) {
+    async send(id, text, agent) {
       if (chats.get(id).isGone) throw gone()
       const chat = chats.get(id)
+      if (agent && agent !== chat.agent) throw new Error(`${id} isn't ${agent}`)
       if (text.startsWith('/')) {
         orca.commands.push({ id, text })
         chat.entries.push(user(text))
@@ -210,7 +212,7 @@ export function fakeOrca(answer = () => 'Fine.') {
       const { crash } = orca
       orca.crash = ''
       if (crash === 'before') throw new Error('died before sending')
-      orca.sent.push({ id, text })
+      orca.sent.push({ id, text, agent })
       const requestId = `request-${orca.sent.length}`
       chat.entries.push(user(text))
       requests.set(requestId, { chat, text, at: chat.entries.length })
@@ -251,8 +253,20 @@ export const MODELS = {
   codex: [
     { id: 'astra', label: 'GPT-6.3-Astra', isDefault: true, efforts: levels('low', 'high', 'ultra'), ultracode: false },
     { id: 'luna', label: 'GPT-6-Luna', isDefault: false, efforts: levels('low', 'high'), ultracode: false }
+  ],
+  antigravity: [
+    { id: 'neon', label: 'Gemini Neon', isDefault: true, efforts: levels('low', 'medium', 'high'), ultracode: false },
+    { id: 'carbon', label: 'Gemini Carbon', isDefault: false, efforts: levels('low', 'medium', 'high'), ultracode: false }
   ]
 }
+
+/** An Orca that can also start Antigravity. */
+export const withAntigravity = (orca = fakeOrca()) => Object.assign(orca, { installed: ['claude', 'codex', 'antigravity'] })
+/** Everybody who can work together, as [lead, reviewers]. */
+export const TEAMS = ['claude', 'codex', 'antigravity'].flatMap((lead, _, all) => {
+  const others = all.filter((agent) => agent !== lead)
+  return [...others.map((A) => [A]), ...others.flatMap((A) => others.map((B) => [A, B]))].map((reviewers) => [lead, reviewers])
+})
 
 const gone = () => Object.assign(new Error('No agent with this ID.'), { code: 'agent_unknown' })
 

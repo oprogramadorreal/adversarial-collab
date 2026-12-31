@@ -1,8 +1,8 @@
-// Which model each agent starts with, and how much effort it puts in. That's a choice for every new task, so
-// it's kept in ~/.adversarial-collab/models.json, where the panel and the slash command both find it.
+// Which agents review, which model each agent starts with, and how much effort it puts in. Those are choices for
+// every new task, so they're in ~/.adversarial-collab/models.json, where the panel and the slash command find them.
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { AGENTS } from './orca.mjs'
+import { AGENTS } from './agents.mjs'
 import { Problem } from './problem.mjs'
 import { dataFolder, replaceFile } from './store.mjs'
 
@@ -10,7 +10,7 @@ const file = () => join(dataFolder(), 'models.json')
 /** Who has a choice of their own. One reviewer alone is A. */
 const SEATS = ['lead', 'A', 'B', 'refiner']
 
-/** { lead: { claude: { model, effort, ultracode } }, A: { codex: … } }. What isn't there is up to Orca. */
+/** { reviewers: { A: 'codex', B: … }, lead: { claude: { model, effort, ultracode } }, A: { codex: … } }. What isn't there is up to Orca. */
 export function chosenModels() {
   try {
     return JSON.parse(readFileSync(file(), 'utf8')) ?? {}
@@ -20,11 +20,21 @@ export function chosenModels() {
   }
 }
 
-/** Each seat has a choice for both agents, because either of them can lead. Nothing chosen takes the choice back. */
+/** Each seat has a choice for every agent, because any of them can sit there. Nothing chosen takes the choice back. */
 export function chooseModel(seat, agent, { model, effort, ultracode }) {
   if (!SEATS.includes(seat) || !Object.hasOwn(AGENTS, agent)) throw new Problem("There's no such agent in a task.")
   const chosen = chosenModels()
   chosen[seat] = { ...chosen[seat], [agent]: model || ultracode ? { model, effort, ...(ultracode && { ultracode: true }) } : undefined }
+  save(chosen)
+}
+
+/** Who reviews. It can be the agent that leads the next task, from a chat. Then `reviewersFor` finds another one. */
+export function chooseReviewers({ A, B }) {
+  if (![A, B].every((agent) => Object.hasOwn(AGENTS, agent))) throw new Problem("There's no such agent.")
+  save({ ...chosenModels(), reviewers: { A, B } })
+}
+
+function save(chosen) {
   mkdirSync(dataFolder(), { recursive: true })
   replaceFile(file(), JSON.stringify(chosen, null, 2))
 }

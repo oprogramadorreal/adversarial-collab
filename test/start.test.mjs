@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import { join } from 'node:path'
-import { fakeOrca, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
+import { fakeOrca, folderWith, git, newFolder, newProject, TEAMS, withAntigravity, write } from './helpers.mjs'
 import { seePrompts, startRun } from '../src/start.mjs'
 import { listRuns, loadRun } from '../src/store.mjs'
 
 const request = (more) => ({ task: 'Add a CSV export', lead: 'claude', reviewers: 1, goal: 'plan', workspace: newFolder(), ...more })
 
 describe('starting a run', { concurrency: 4 }, () => {
-  test('the reviewer is the other agent, opens first, and only the lead takes the focus', async () => {
+  test('without Antigravity, the reviewer is the other agent, opens first, and only the lead takes the focus', async () => {
     for (const [lead, reviewer] of [['claude', 'codex'], ['codex', 'claude']]) {
       const orca = fakeOrca()
       const created = []
@@ -44,6 +44,40 @@ describe('starting a run', { concurrency: 4 }, () => {
     assert.deepEqual(orca.launched.map((chat) => chat.agent), ['codex', 'codex', 'claude'])
     assert.deepEqual([...orca.chats.values()].map((chat) => chat.name.split(':')[0]), ['Reviewer A', 'Reviewer B', 'Lead'])
     assert.deepEqual(loadRun(id).reviewers.map(({ letter, sessionId }) => [letter, sessionId]), [['A', 'codex-1'], ['B', 'codex-2']])
+  })
+
+  test('any agent can lead, with any of the others as each reviewer, always in chats of their own', async () => {
+    assert.equal(TEAMS.length, 18)
+    for (const [lead, reviewers] of TEAMS) {
+      const name = `${lead} ${reviewers}`
+      const orca = withAntigravity()
+      const { id } = await startRun(request({ lead, reviewers }), { orca })
+      assert.deepEqual(orca.launched.map(({ agent, focus }) => [agent, focus]), [...reviewers.map((agent) => [agent, false]), [lead, true]], name)
+      const run = loadRun(id)
+      assert.equal(run.lead.agent, lead, name)
+      assert.deepEqual(run.reviewers.map(({ letter, name, agent, sessionId }) => [letter, name, agent, sessionId]), reviewers.map((agent, index) =>
+        ['AB'[index], reviewers.length === 1 ? 'Reviewer' : `Reviewer ${'AB'[index]}`, agent, orca.launched[index].id]), name)
+      assert.equal(new Set([run.lead, ...run.reviewers].map(({ sessionId }) => sessionId)).size, reviewers.length + 1, name)
+    }
+  })
+
+  test('the agent that leads never reviews, whoever asks for it and with any model', async () => {
+    const orca = withAntigravity()
+    orca.installedAgents = async () => ['claude', 'codex', 'antigravity']
+    const workspace = newFolder()
+    for (const [lead, name] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']]) {
+      const other = lead === 'claude' ? 'codex' : 'claude'
+      for (const reviewers of [[lead], [lead, other], [other, lead], [lead, lead]]) {
+        for (const leadChat of [null, 'my-chat']) {
+          await assert.rejects(startRun(request({ lead, reviewers, leadChat, workspace }), { orca }), {
+            message: `${name} leads this task, so it can't review it too. Choose another agent as the reviewer.`
+          })
+        }
+        await assert.rejects(seePrompts(request({ lead, reviewers })), /can't review it too/)
+      }
+    }
+    assert.equal(orca.launched.length, 0)
+    assert.equal(listRuns().some((run) => run.workspace === workspace), false)
   })
 
   test('if a reviewer cannot open, the lead never starts', async () => {
@@ -142,8 +176,11 @@ describe('starting a run', { concurrency: 4 }, () => {
     const orca = fakeOrca()
     const fails = (more, message) => assert.rejects(startRun(request(more), { orca }), message)
     await fails({ task: '  \n' }, /Write what you want done/)
-    await fails({ lead: 'gemini' }, /claude or codex/)
-    await fails({ reviewers: 3 }, /1 or 2 reviewers/)
+    await fails({ lead: 'gemini' }, /The lead must be claude, codex or antigravity\./)
+    for (const reviewers of [3, 0, [], ['codex', 'codex', 'codex']]) await fails({ reviewers }, /1 or 2 reviewers/)
+    await fails({ reviewers: ['codex', 'gemini'] }, /There's no agent called "gemini"\. Choose from claude, codex, antigravity\./)
+    await fails({ reviewers: ['antigravity'] }, /can't find Antigravity on this computer/)
+    await fails({ lead: 'antigravity' }, /can't find Antigravity on this computer/)
     await fails({ goal: 'merge' }, /pr, current-branch or plan/)
     orca.installed = ['claude']
     await fails({}, /can't find Codex/)

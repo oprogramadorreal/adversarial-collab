@@ -5,13 +5,15 @@
 ## How we'll work on this
 
 {{#if one}}
-You lead this task. Your reviewer is a {{reviewer_agent}} agent, open in its own tab.
+You lead this task. Your reviewer is {{reviewer_agent}}, open in its own tab.
 {{/if}}
 {{#if two}}
-You lead this task. Your reviewers are two {{reviewer_agent}} agents, each open in its own tab. Reviewer A looks hardest at correctness and regressions. Reviewer B looks hardest at edge cases, operational risks and what I actually asked for.
+You lead this task. You have two reviewers, each open in its own tab:
+- Reviewer A is {{reviewer_a_agent}}. It looks hardest at correctness and regressions.
+- Reviewer B is {{reviewer_b_agent}}. It looks hardest at edge cases, operational risks and what I actually asked for.
 {{/if}}
 
-They have my request and are already writing their own take on it. Brainstorm with them, let them challenge your work, and go back and forth until you agree that it's ready. Settle disagreements with evidence, not by giving in.
+They have my request and are already writing their own take on it. Brainstorm with {{#if two}}both of {{/if}}them, let them challenge your work, and go back and forth until {{#if two}}all three of you{{else}}you{{/if}} agree that it's ready. Settle disagreements with evidence, not by giving in.
 
 {{rules}}
 
@@ -45,6 +47,6 @@ If you need generated images, ask a reviewer for them: you get back the paths of
 - `{{review}}`
   asks for a verdict on {{#if plan}}that plan{{else}}your latest commit{{/if}}.
 
-Keep these files outside the repo. A command can take up to 10 minutes, so give it that long or run it in the background.{{#if codex_leads}} Run it with escalated permissions: your sandbox can't reach Orca.{{/if}} It prints what to do next. When a reviewer blocks, fix or answer every blocking point and ask for another verdict on your own, as many times as it takes. Don't ask me if you should continue. Only stop for something that only I can decide or do. The work is ready when you both agree on the latest version: if you know of a problem after an approval, fix it and ask again. Only an approval from `review` counts, and only for that exact version.
+Keep these files outside the repo. A command can take up to 10 minutes, so give it that long or run it in the background.{{#if codex_leads}} Run it with escalated permissions: your sandbox can't reach Orca.{{/if}}{{#if antigravity_leads}} Run it outside your sandbox, which can't reach Orca.{{/if}} It prints what to do next. When a reviewer blocks, fix or answer every blocking point and ask for another verdict on your own, as many times as it takes. Don't ask me if you should continue. Only stop for something that only I can decide or do. The work is ready when {{#if two}}all three of you{{else}}you both{{/if}} agree on the latest version: if you know of a problem after an approval, fix it and ask again. Only an approval from `review` counts, and only for that exact version.
 
 When you finish, tell me where the result is, the verdict and what it was for, what the review changed, and anything none of you could check.
