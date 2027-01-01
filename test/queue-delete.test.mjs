@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject } from './helpers.mjs'
-import { isOn, newHub, newQueue, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
+import { ago, isOn, newHub, newQueue, startedEarlier, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { updateRun } from '../src/store.mjs'
 
@@ -70,14 +70,11 @@ describe('deleting its branch', { concurrency: 6 }, () => {
   async function withOldBranch({ before = 3_600_000, startsOn = 'main' } = {}) {
     const folder = newProject()
     const hub = newHub(folder)
-    process.env.GIT_COMMITTER_DATE = new Date(Date.now() - before).toISOString()
-    try {
+    ago(before, () => {
       git(folder, 'switch', '-qc', 'release')
       commit(folder, 'release.js', 'export {}\n')
       git(folder, 'push', '-qu', 'origin', 'release')
-    } finally {
-      delete process.env.GIT_COMMITTER_DATE
-    }
+    })
     git(folder, 'switch', '-q', startsOn)
     const world = await newQueue({ folder, hub })
     git(folder, 'switch', '-q', 'release')
@@ -119,7 +116,8 @@ describe('deleting its branch', { concurrency: 6 }, () => {
 
   test('nor is the one on GitHub when only the one here is new', async () => {
     const { folder, hub, orca, first, isLeft } = await withOldBranch()
-    git(folder, 'switch', '-qc', 'work', '--track', 'origin/release')
+    await startedEarlier(first)
+    ago(30_000, () => git(folder, 'switch', '-qc', 'work', '--track', 'origin/release'))
     commit(folder, 'more.js', 'export {}\n')
     git(folder, 'push', '-q', 'origin', 'HEAD:release')
     assert.match(await review(first, { orca }), /^APPROVED/)
@@ -134,6 +132,8 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     assert.equal(hub.tip('a'), a)
   })
 
+  const BROUGHT_BACK = "a was merged, but it can't be deleted. Somebody seems to have made it again after that task was approved. Delete it yourself, or edit this task to leave it."
+
   test('one that somebody brought back is not deleted a second time, when the start had to wait after the first', async () => {
     const world = await waitingForMerge({ deleteBranch: true })
     const { folder, hub, first, second, a, change, chatOf, waiting, started } = world
@@ -142,24 +142,35 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     chatOf(first).state = 'done'
     const isLeft = () => [hub.tip('a'), git(folder, 'for-each-ref', '--format=%(objectname)', 'refs/heads/a')]
     assert.deepEqual(isLeft(), [null, ''])
-    const bringBack = (make) => {
-      process.env.GIT_COMMITTER_DATE = new Date(Date.now() + 3_600_000).toISOString()
-      try {
-        make('branch', 'a', a)
-      } finally {
-        delete process.env.GIT_COMMITTER_DATE
-      }
-    }
-    const why = "a was merged, but it can't be deleted. Somebody made it again after that task was approved. Delete it yourself, or edit this task to leave it."
-    bringBack(hub.git)
-    assert.equal(await waiting(second), why)
+    hub.git('branch', 'a', a)
+    assert.equal(await waiting(second), BROUGHT_BACK)
     assert.deepEqual(isLeft(), [a, ''])
     hub.git('branch', '-D', 'a')
-    bringBack((...args) => git(folder, ...args))
-    assert.equal(await waiting(second), why)
+    git(folder, 'branch', 'a', a)
+    assert.equal(await waiting(second), BROUGHT_BACK)
     await change(second, { deleteBranch: false })
     await started(second)
     assert.deepEqual(isLeft(), [null, a])
+  })
+
+  test('nor one that comes back here while GitHub deletes it there', async () => {
+    const { folder, hub, second, a, waiting } = await waitingForMerge({ deleteBranch: true })
+    git(folder, 'switch', '-q', '--detach')
+    git(folder, 'branch', '-qD', 'a')
+    hub.merge('a', '--merge')
+    hub.change({ madeMeanwhile: 'a' })
+    assert.equal(await waiting(second), BROUGHT_BACK)
+    assert.deepEqual([hub.tip('a'), git(folder, 'rev-parse', 'a')], [null, a])
+  })
+
+  test('nor when nobody can tell if it came back before or after the approval, because GitHub took so long to answer', async () => {
+    const { hub, second, a, waiting } = await waitingForMerge({ deleteBranch: true })
+    hub.merge('a', '--merge')
+    hub.git('branch', '-D', 'a')
+    hub.git('branch', 'a', a)
+    hub.change({ slowBy: 10_000 })
+    assert.equal(await waiting(second), BROUGHT_BACK)
+    assert.equal(hub.tip('a'), a)
   })
 
   test('without a word about when the task was approved, it stays too', async () => {

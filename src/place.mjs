@@ -113,8 +113,8 @@ export async function deleteBranch(folder, { branch, name, commit, startedOn, re
     throw new Problem(`${name} was merged, but it can't be deleted. ${why} Delete it yourself, or edit this task to leave it.`)
   }
   const refuseUnlessNew = (made) => {
-    if (!made || !until || made < since || [branch, name].includes(startedOn)) refuse('It was there before that task, or nobody knows when it was made.')
-    if (made > until) refuse('Somebody made it again after that task was approved.')
+    if (!made || !until || made.earliest < since || [branch, name].includes(startedOn)) refuse('It was there before that task, or nobody knows when it was made.')
+    if (made.latest > until) refuse('Somebody seems to have made it again after that task was approved.')
   }
   if ([branch, name].includes(main)) refuse("It's the default branch.")
   if (isFork) refuse("It's in a fork.")
@@ -122,16 +122,18 @@ export async function deleteBranch(folder, { branch, name, commit, startedOn, re
     const tip = await tipOf(folder, branch)
     if (tip && tip !== commit) refuse('It has other commits here now.')
     if ((await git(folder, 'worktree', 'list', '--porcelain'))?.split('\n').includes(`branch refs/heads/${branch}`)) refuse("It's checked out in some folder.")
+    if (tip) refuseUnlessNew(await madeHere(folder, branch))
     return tip
   }
-  if (await lookHere()) refuseUnlessNew(await madeHere(folder, branch))
+  await lookHere()
   const { url } = pullRequest
   const tip = await tipOnGitHub(folder, url, name)
   if (tip) {
     if (tip !== commit) refuse('It has other commits on GitHub now.')
-    refuseUnlessNew(await madeOnGitHub(folder, url, name))
     const others = await openPullRequestsWith(folder, url, name)
     if (others.length) refuse(`Another open pull request needs it: ${shortList(others)}.`)
+    // Last, because GitHub itself only makes sure of the commit.
+    refuseUnlessNew(await madeOnGitHub(folder, url, name))
     await deleteOnGitHub(folder, url, name, commit).catch((error) => refuse(error.message))
   }
   // What a fetch left behind from there.

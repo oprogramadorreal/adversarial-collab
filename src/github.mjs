@@ -127,8 +127,8 @@ export async function tipOnGitHub(folder, url, branch) {
 }
 
 /**
- * When a branch was made there, by this computer's clock and at the earliest, or null when GitHub doesn't know. It keeps
- * a list of what happened to every branch, with the newest first.
+ * When a branch was made there, by this computer's clock, as the earliest and the latest moment, or null when GitHub
+ * doesn't know. It keeps a list of what happened to every branch, with the newest first.
  */
 export async function madeOnGitHub(folder, url, branch) {
   const { hostname, pathname } = new URL(repositoryOf(url))
@@ -138,11 +138,12 @@ export async function madeOnGitHub(folder, url, branch) {
     if (/HTTP 404/.test(error.message)) return ''
     throw error
   })
+  const answered = Date.now()
   if (!said) return null
   const now = Date.parse(/^date: (.+)$/im.exec(said)?.[1] ?? '')
   const made = Date.parse(JSON.parse(said.slice(said.search(/^\[/m)))[0]?.timestamp ?? '')
-  // Its clock only says the second, so it can have been almost one later there.
-  return made + asked - now - 1000 || null
+  // Both only say the second, and nobody knows when between the question and the answer it looked at its clock.
+  return Number.isFinite(made - now) ? { earliest: made - now + asked - 1000, latest: made - now + answered + 1000 } : null
 }
 
 const DELETE = 'mutation($id: ID!, $name: GitRefname!, $from: GitObjectID!, $to: GitObjectID!) { updateRefs(input: { repositoryId: $id, refUpdates: [{ name: $name, beforeOid: $from, afterOid: $to }] }) { clientMutationId } }'

@@ -4,7 +4,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { approve, block, commit, git, newProject, write } from './helpers.mjs'
-import { anotherRemote, isOn, newHub, newQueue, startedEarlier, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
+import { ago, anotherRemote, isOn, newHub, newQueue, startedEarlier, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
@@ -643,9 +643,9 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const { folder, hub, orca, first, add, change, waiting, started } = await newQueue()
     const second = await add({ when: 'merged', merge: true, deleteBranch: true })
     await startedEarlier(first)
-    git(folder, 'switch', '-qc', 'a')
+    ago(30_000, () => git(folder, 'switch', '-qc', 'a'))
     commit(folder, 'a.js', 'export {}\n')
-    git(folder, 'push', '-qu', 'origin', 'a')
+    ago(30_000, () => git(folder, 'push', '-qu', 'origin', 'a'))
     const ofFork = () => hub.open('a', 'main', { isDraft: false, isCrossRepository: true, headRepositoryOwner: { login: 'somebody' } })
     const old = ofFork()
     assert.match(await review(first, { orca }), /^APPROVED/)

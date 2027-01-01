@@ -82,6 +82,8 @@ if (process.argv[1] && existsSync('.git/hub')) {
     if (id !== `id of ${name}` || !/^0+$/.test(to)) fail('gh: Something else was asked for')
     // Somebody pushes in the last moment.
     if (hub.pushedMeanwhile) git('update-ref', ref, hub.pushedMeanwhile)
+    // Or brings the branch back here.
+    if (hub.madeMeanwhile) execFileSync('git', ['branch', hub.madeMeanwhile, from])
     if (git('rev-parse', ref) !== from) fail('gh: Reference cannot be updated, because it is not at the expected commit')
     git('update-ref', '-d', ref, from)
     say({ data: { updateRefs: { clientMutationId: null } } })
@@ -92,6 +94,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
     if (query.get('activity_type') !== 'branch_creation' || !has('--include')) fail('gh: Something else was asked for')
     const seconds = hub.isForgetful ? null : /@\{(\d+)\}$/.exec(git('log', '--walk-reflogs', '--date=unix', '--format=%gd', query.get('ref')))?.[1]
     const at = (time) => new Date(time + (hub.clock ?? 0))
+    if (hub.slowBy) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hub.slowBy)
     say(`HTTP/2.0 200 OK\nContent-Type: application/json\nDate: ${at(Date.now()).toUTCString()}\n\n${JSON.stringify(seconds ? [{ ref: query.get('ref'), timestamp: at(seconds * 1000).toISOString() }] : [])}`)
   }
   const merged = hub.pulls.find(({ url }) => args.includes(`repos${new URL(url).pathname.replace('/pull/', '/pulls/')}`))

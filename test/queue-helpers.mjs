@@ -85,6 +85,16 @@ export function anotherRemote(folder, name, from = git(folder, 'remote', 'get-ur
 /** Makes this task start a minute earlier, because no lead makes its branch in the same second. */
 export const startedEarlier = (id) => updateRun(id, (run) => void (run[run.startedAt ? 'startedAt' : 'createdAt'] -= 60_000))
 
+/** Has Git do something as if it was so many milliseconds ago, because no lead gets its approval in the second it makes its branch. */
+export function ago(time, action) {
+  process.env.GIT_COMMITTER_DATE = new Date(Date.now() - time).toISOString()
+  try {
+    return action()
+  } finally {
+    delete process.env.GIT_COMMITTER_DATE
+  }
+}
+
 /** What's checked out. No branch when it's only a commit. */
 export const isOn = (folder) => ({ branch: git(folder, 'branch', '--show-current') || null, head: git(folder, 'rev-parse', 'HEAD') })
 
@@ -117,10 +127,10 @@ export async function newQueue({ goal = 'pr', task = 'The first thing', folder =
     /** What the lead of a pull request does up to the approval: its own branch, a commit, a draft and a review. */
     approved: async (id, branch, base = 'main') => {
       await startedEarlier(id)
-      git(folder, 'switch', '-qc', branch)
+      ago(30_000, () => git(folder, 'switch', '-qc', branch))
       const head = commit(folder, `${branch}.js`, `export const ${branch} = 1\n`)
       if (hub) {
-        git(folder, 'push', '-qu', 'origin', branch)
+        ago(30_000, () => git(folder, 'push', '-qu', 'origin', branch))
         hub.open(branch, base)
       }
       assert.match(await review(id, { orca }), /^APPROVED/)
