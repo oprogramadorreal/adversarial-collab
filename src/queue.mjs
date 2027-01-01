@@ -118,8 +118,10 @@ async function queueFor(request, previous, { chosen, texts }) {
   if (JSON.stringify(fitting(choices, previous.goal, goal)) !== JSON.stringify(choices)) throw new Problem(`Those choices don't go together after "${previous.title}".`)
   const isRepo = (await lookAt(workspace)) !== null
   if (when === 'merged' && isRepo && !(await remotesOf(workspace)).length) throw new Problem("This project has no remote, so there's no pull request that could be merged.")
-  if (choices.merge && !isRepo) throw new Problem("In a folder with several repositories, merging is up to you. If only some of the pull requests could be merged, there'd be no way back.")
-  if (!isRepo) await refuseUnlessClear(workspace, from, previous)
+  if (!isRepo) {
+    refuseInSeveral(choices)
+    await refuseUnlessClear(workspace, from, previous)
+  }
   const own = Object.fromEntries(Object.entries(texts).map(([role, { text, isOwn }]) => [role, isOwn ? text : null]))
   const withRemote = await onlyWithRemote(workspace, isRepo ? [''] : await reposIn(workspace))
   return { after: previous.id, afterGoal: kindOf(previous.goal), afterVersion: now.version, ...choices, ultracode, settings: { chosen, texts: own }, withRemote, waiting: null }
@@ -128,6 +130,11 @@ async function queueFor(request, previous, { chosen, texts }) {
 async function onlyWithRemote(folder, repos) {
   const remotes = await Promise.all(repos.map((repo) => remotesOf(join(folder, repo))))
   return repos.filter((_, index) => remotes[index].length)
+}
+
+/** If only some of it worked, there'd be no way back. */
+function refuseInSeveral({ merge, deleteBranch }) {
+  if (merge || deleteBranch) throw new Problem('In a folder with several repositories, merging and deleting branches is up to you, because it could work in only some of them. Turn that off for this task.')
 }
 
 /** The next task only touches the repositories that the ones before changed. A folder without any is fine: a plan needs none. */
@@ -382,6 +389,7 @@ async function claim(id, context) {
   const request = { task, goal, workspace, selector, lead: run.lead.agent, reviewers: run.reviewers.map(({ agent }) => agent), ultracode: queue.ultracode }
   const team = await teamFor(request, { orca, settings: settingsOf(queue.settings) })
   const { previous, ends } = await lookBefore(run, context)
+  if (ends.some(({ repo }) => repo)) refuseInSeveral(queue)
   // Whoever presses Start from now on waits for this, and then hears that this one was first.
   const inTheEnd = { ...context, isStarting: () => false }
   // Only once: every change to a file makes the worker look again.
@@ -400,10 +408,9 @@ async function claim(id, context) {
   if (inShort(now, await placesFor(run, now.previous, now.ends)) !== inShort({ previous, ends }, places)) throw hasChanged(previous)
   await goThere(run, previous, places)
   if (queue.deleteBranch) {
-    for (const end of ends) {
-      const { main } = places.find(({ repo }) => repo === end.repo)
-      await inRepo(end.repo, () => deleteBranch(join(workspace, end.repo), end, { main, since: startedAt(previous) }))
-    }
+    const [end] = ends
+    const approval = previous.rounds.find(({ result, target }) => result === 'approved' && target === end.commit)
+    await deleteBranch(workspace, end, { main: places[0].main, since: startedAt(previous), until: approval?.approvedAt })
   }
 
   const place = await placeOf(request)

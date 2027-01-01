@@ -375,6 +375,17 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual([hub.asked().length, hub.pulls().map(({ url, state }) => [url, state])], [1, [[one, 'CLOSED'], [other, 'MERGED']]])
   })
 
+  test('the same after an approval from before the plugin kept that it had none', async () => {
+    const { hub, orca, first, add, waiting, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+    const second = await add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
+    await committed(first, 'one.js')
+    await updateRun(first, (run) => void delete run.pullRequests)
+    const one = hub.open('feature', 'main')
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.equal(await waiting(second), cameLater(one))
+    assert.deepEqual(hub.asked(), [])
+  })
+
   test('one that came during the review is just the one of that task', async () => {
     const { folder, hub, orca, first, add, started } = await newQueue()
     const second = await add({ when: 'merged', merge: true })

@@ -361,7 +361,7 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     const inRepo = (name) => join(folder, name)
     const hubs = { api: newHub(inRepo('api')), site: newHub(inRepo('site')) }
     const second = await add({ from: 'previous' })
-    await assert.rejects(add({ when: 'merged', merge: true }), /in a folder with several repositories, merging is up to you/i)
+    for (const choice of ['merge', 'deleteBranch']) await assert.rejects(add({ when: 'merged', [choice]: true }), /In a folder with several repositories, merging and deleting branches is up to you/)
     const heads = {}
     for (const [name, hub] of Object.entries(hubs)) {
       git(inRepo(name), 'switch', '-qc', 'a')
@@ -627,7 +627,16 @@ describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
     await review(second, { orca, repos: ['api'] })
     assert.match(await waiting(third), /starts when somebody has merged its pull request/)
     hubs.api.merge('b', '--merge')
+    write(inRepo('api'), 'app.js', 'half done')
+    assert.match(await waiting(third), /^In api: This needs another branch, and these files have changes that aren't committed: app\.js\./)
+    git(inRepo('api'), 'restore', 'app.js')
+    // As if there had been only one repository when it was chosen.
+    await updateRun(third, (run) => void (run.queue.deleteBranch = true))
+    assert.match(await waiting(third), /^In a folder with several repositories, merging and deleting branches is up to you/)
+    assert.ok(hubs.api.tip('b'))
+    await updateRun(third, (run) => void (run.queue.deleteBranch = false))
     await started(third)
+    assert.ok(hubs.api.tip('b'))
     assert.deepEqual([isOn(inRepo('api')).head, isOn(inRepo('site')).head], [hubs.api.tip('main'), hubs.site.tip('main')])
   })
 })

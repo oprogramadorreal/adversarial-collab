@@ -105,14 +105,16 @@ export async function wayTo(folder, { branch, commit, remote, main, isBehindFine
  * Deletes the branch of a merged pull request, there and here, as long as it still ends in the commit that was
  * approved. GitHub and Git check that again as they do it, so nothing gets lost that came a moment ago. If it's
  * gone already, that's fine: GitHub can do it on its own after a merge. `since` is when the task started: what was there
- * before is somebody's own branch, also when the task used it. In doubt, it stays.
+ * before is somebody's own branch, also when the task used it. `until` is when it was approved: a branch that's newer was
+ * brought back by somebody, maybe after this deleted it and couldn't go on. In doubt, it stays.
  */
-export async function deleteBranch(folder, { branch, name, commit, startedOn, remote, isFork, pullRequest }, { main, since }) {
+export async function deleteBranch(folder, { branch, name, commit, startedOn, remote, isFork, pullRequest }, { main, since, until }) {
   const refuse = (why) => {
     throw new Problem(`${name} was merged, but it can't be deleted. ${why} Delete it yourself, or edit this task to leave it.`)
   }
   const refuseUnlessNew = (made) => {
-    if (!made || made < since || [branch, name].includes(startedOn)) refuse('It was there before that task, or nobody knows when it was made.')
+    if (!made || !until || made < since || [branch, name].includes(startedOn)) refuse('It was there before that task, or nobody knows when it was made.')
+    if (made > until) refuse('Somebody made it again after that task was approved.')
   }
   if ([branch, name].includes(main)) refuse("It's the default branch.")
   if (isFork) refuse("It's in a fork.")

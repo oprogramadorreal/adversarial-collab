@@ -108,7 +108,7 @@ export const pullRequestsOf = (run) => run.pullRequests ?? (run.pullRequest ? { 
 export function keepPullRequests(run, links) {
   const had = pullRequestsOf(run)
   const wasApproved = run.rounds.some(({ result }) => result === 'approved')
-  const former = Object.keys(links).filter((repo) => had[repo] !== links[repo] && (had[repo] || (had[repo] === null && wasApproved))).map((repo) => had[repo])
+  const former = Object.keys(links).filter((repo) => (had[repo] ?? null) !== links[repo] && (had[repo] || wasApproved)).map((repo) => had[repo] ?? null)
   if (former.length) run.formerPullRequests = [...(run.formerPullRequests ?? []), ...former]
   run.pullRequests = { ...had, ...links }
 }

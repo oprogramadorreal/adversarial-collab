@@ -122,7 +122,7 @@ If your project has no remote, you get a local branch. If it's a folder with sev
 - **It uses more of your limits.** Every reviewer is a full agent that reads the code and runs checks. A smaller model or a lower effort uses less, and Ultracode uses a lot more. There's no limit on how often they go back and forth, so tell the lead to stop when it's enough.
 - **An approval isn't a guarantee.** It means the reviewers tried to break the work and couldn't. Take a look before you merge.
 - **Why it runs with your account's access:** it opens chats through Orca's command line and looks at your Git repository. For a queue it also switches branches there, and asks GitHub about the pull requests.
-- **What the queue needs, and what it can't do:** for pull requests, GitHub's own command line, `gh`, has to be installed and signed in. If you work in a fork, the original project has to be one of your remotes too. In a folder with several repositories, you merge them yourself. If GitHub is set to delete branches after a merge, it does that whatever you choose here.
+- **What the queue needs, and what it can't do:** for pull requests, GitHub's own command line, `gh`, has to be installed and signed in. If you work in a fork, the original project has to be one of your remotes too. In a folder with several repositories, you merge them and delete their branches yourself. If GitHub is set to delete branches after a merge, it does that whatever you choose here.
 - **Where your data goes:** the agents you choose get your task and work on your code, as in any other chat. What the plugin saves stays on your computer, in the `.adversarial-collab` folder in your home folder. There's no tracking.
 
 ## Update
