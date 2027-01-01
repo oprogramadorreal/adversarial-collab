@@ -2,7 +2,7 @@
 // the lead still has to see that the checks pass and mark the pull request ready. All of that shows in Git and on
 // GitHub, so nobody has to take the lead's word for it.
 import { join } from 'node:path'
-import { addressOf, contains, goesInto, isAt, isSamePlace, lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, wherePushed } from './git.mjs'
+import { contains, isSamePlace, lookAtParent, mainBranchOf, mergeBaseOf, remoteOf, tipOf, wherePushed } from './git.mjs'
 import { checksOf, findPullRequests, lookAtPullRequest } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
@@ -110,9 +110,7 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
     const found = await findPullRequests(folder, { addresses, branch, commit })
     const main = await mainBranchOf(folder, end.remote)
     const isComplete = ({ headRefOid }) => headRefOid === commit
-    const intoMain = found.filter((one) => isComplete(one) && one.baseRefName === main)
-    // Once one is merged, no other one takes its place.
-    const url = reviewed ?? (intoMain.find(({ state }) => state === 'MERGED') ?? intoMain[0] ?? found.find(isComplete) ?? found[0])?.url
+    const url = reviewed ?? (found.find((one) => isComplete(one) && one.baseRefName === main) ?? found.find(isComplete) ?? found[0])?.url
     const its = url ? await lookAtPullRequest(folder, url) : null
     end.isClosed = its?.state === 'CLOSED'
     if (!end.isClosed) end.pullRequest = its
@@ -164,19 +162,10 @@ async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isD
 
 /** A task that was built on another one's branch has to be on top of it, as long as that one isn't merged. */
 async function refuseUnlessOnTop(folder, onto, { title, commit, into, url }) {
-  const remote = (await remotesOf(folder))[0]?.name
-  const { trouble, target } = await lookAtParent(folder, { onto, commit, into, url, remote, mainBranch: await mainBranchOf(folder, remote) })
+  const { trouble, target } = await lookAtParent(folder, { onto, commit, into, url })
+  if (trouble === 'moved') throw new Problem(`No remote here leads to ${target} any more, and that's where ${onto.name} is, which ${title} is built on. Add it again.`)
   if (trouble === 'behind') throw new Problem(`${onto.name} has new commits, and ${title}, which is built on it, doesn't have them. Ask its lead to bring them in and run the review again.`)
   if (trouble === 'elsewhere') throw new Problem(`The pull request of ${title} goes into ${into} now, and what it builds on is in ${target}. It has to go there.`)
   if (trouble === 'foreign') throw new Problem(`The pull request of ${title} goes into another repository than ${onto.name}, which it's built on. Ask its lead to open one there and run the review again.`)
   if (trouble) throw new Problem(`${onto.name}, which ${title} is built on, is gone, and it wasn't merged.`)
-}
-
-/** The remote that has the repository of this pull request, or null when none has it. Without a pull request it's the first one. */
-export async function remoteOf(folder, url) {
-  const remotes = await remotesOf(folder)
-  if (!url) return remotes[0]?.name ?? null
-  // Only when no address fits as it is, GitHub is asked if one of them is an old name.
-  for (const isIt of [isAt, goesInto.bind(null, folder)]) for (const remote of remotes) if (await isIt(await addressOf(folder, remote), url)) return remote.name
-  return null
 }

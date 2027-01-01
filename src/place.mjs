@@ -1,8 +1,7 @@
 // Where a task in the queue starts. It looks at everything first, and only then switches branches. It never forces,
 // stashes or discards anything: when Git refuses, or something could get lost or mixed up, the task waits.
-import { addressesOf, changeGit, contains, git, isPushedTo, isSamePlace, lookAt, mainBranchOf, remoteFor, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
+import { addressesOf, changeGit, contains, git, isPushedTo, isSamePlace, lookAt, mainBranchOf, remoteFor, remoteOf, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
 import { deleteOnGitHub, lookAtPullRequest, lookAtRepository, openPullRequestsWith, tipOnGitHub } from './github.mjs'
-import { remoteOf } from './finish.mjs'
 import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
 

@@ -273,7 +273,7 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
     if (isMergedWith(its, head)) pullRequest = { url, into, base: await mergeBaseOf(workspace, url, await baseBefore(workspace, url), head) }
     else pullRequest = await openPullRequest(workspace, { ...(await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })), commit: head, its })
   }
-  const parent = onto && (await lookAtParent(workspace, { onto, commit: head, into: pullRequest?.into, url: pullRequest?.url, remote, mainBranch }))
+  const parent = onto && (await lookAtParent(workspace, { onto, commit: head, into: pullRequest?.into, url: pullRequest?.url }))
   if (parent?.trouble) throw new Problem(stackTrouble(parent, onto, pullRequest))
   // What counts is what the pull request changes, and only GitHub knows that for sure.
   const base = pullRequest?.base ?? parent?.tip ?? (await baseOf(workspace, remote, mainBranch, start))
@@ -397,7 +397,15 @@ const moreTelling = (used, configured) => (hostIn(used).host ? used : (configure
 
 /** Where this remote is read from. */
 export const addressOf = async (folder, { name, url }) => moreTelling((await git(folder, 'remote', 'get-url', name)) ?? '', url)
-const addressOfRemote = async (folder, remote) => addressOf(folder, (await remotesOf(folder)).find(({ name }) => name === remote) ?? { name: remote })
+
+/** The remote that has the repository of this pull request, or null when none has it. Without a pull request it's the first one. */
+export async function remoteOf(folder, url) {
+  const remotes = await remotesOf(folder)
+  if (!url) return remotes[0]?.name ?? null
+  // Only when no address fits as it is, GitHub is asked if one of them is an old name.
+  for (const isIt of [isAt, goesInto.bind(null, folder)]) for (const remote of remotes) if (await isIt(await addressOf(folder, remote), url)) return remote.name
+  return null
+}
 
 /** Whether this pull request goes into the repository at this address, also when that has a new name on GitHub. */
 export async function goesInto(folder, address, url) {
@@ -430,6 +438,7 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
   ({
     behind: `${name} has commits that your branch doesn't have, so nobody can review yours on top of it. Bring them in first.`,
     elsewhere: `Your pull request goes into ${pullRequest?.into}, but ${target === name ? 'the user wants it to go into' : `${name} was merged, and that work is in`} ${target}. Change that first: gh pr edit ${pullRequest?.url} --base ${inAShell(target)}`,
+    moved: `No remote here leads to ${target} any more, and that's where ${name} is, which your branch builds on. Somebody changed that, so tell the user.`,
     foreign: `Your pull request goes into another repository than ${name}, which it builds on. Open one there instead.`,
     gone: `${name}, the branch that this builds on, is no longer ${remote ? `on ${remote}` : 'there'}, and it wasn't merged. Tell the user.`
   })[trouble]
@@ -437,42 +446,54 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
 /**
  * What a task keeps about the branch that it builds on. Without a pull request, only the address says later which
  * repository that is, also when the remote leads somewhere else by then. And when the default branch had everything in it
- * from the start, that doesn't say that it was merged. `isMain` is for the default branch itself.
+ * from the start, that doesn't say that it was merged.
  */
-export async function parentToKeep(folder, onto, isMain) {
+export async function parentToKeep(folder, onto) {
   if (onto.pullRequest) return onto
-  const remote = (await remotesOf(folder))[0]?.name
-  const wasInMain = !isMain && (await whoTookIt(folder, onto, remote, await mainBranchOf(folder, remote))).length > 0
-  return { ...onto, wasInMain, address: onto.remote ? withoutSecrets(await addressOfRemote(folder, onto.remote)) : undefined }
+  const { remote } = onto
+  const wasInMain = (await whoTookIt(folder, onto, remote)).length > 0
+  const its = remote && (await remotesOf(folder)).find(({ name }) => name === remote)
+  return { ...onto, wasInMain, address: its ? withoutSecrets(await addressOf(folder, its)) : undefined }
+}
+
+/** The remote that leads to where that branch is, whatever it's called now, or null when none does. */
+async function remoteWith(folder, { pullRequest, address }) {
+  if (pullRequest) return remoteOf(folder, pullRequest)
+  for (const one of await remotesOf(folder)) if (await isSamePlace(folder, [address], [await addressOf(folder, one)])) return one.name
+  return null
 }
 
 /**
  * Whether this commit still builds on the branch it was made from, which is another task's. `tip` is that
  * branch's newest commit when it does. Once that branch was merged, the one that it went into takes its place, so a
  * pull request can go there. Otherwise `trouble` says what's wrong, and `target` where the pull request should go.
- * `into` is where it goes now, and `url` its link, if there is one.
+ * `into` is where it goes now, and `url` its link, if there is one. All of it is about the repository where that
+ * branch is. Another one, like the one that a fork came from, can have branches with the same names.
  */
-export async function lookAtParent(folder, { onto, commit, into, url, remote, mainBranch }) {
-  const tip = onto.remote ? await tipOnRemote(folder, onto.remote, onto.name) : await tipOf(folder, onto.branch)
+export async function lookAtParent(folder, { onto, commit, into, url }) {
+  const place = onto.pullRequest ? repositoryOf(onto.pullRequest) : onto.address
+  const remote = place ? await remoteWith(folder, onto) : null
+  if (place && !remote) return { trouble: 'moved', target: place }
+  const tip = remote ? await tipOnRemote(folder, remote, onto.name) : await tipOf(folder, onto.branch)
   const isOnTop = Boolean(tip) && (await contains(folder, commit, tip))
-  const readFrom = async (remote) => remote && addressOfRemote(folder, remote)
-  const its = onto.pullRequest && repositoryOf(onto.pullRequest)
-  /** Another repository, like the one that a fork came from, can have branches with the same names. */
-  const goesTo = async (branches, address) => !into || (branches.includes(into) && (!address || (await goesInto(folder, address, url))))
-  const isRight = await goesTo([onto.name], its ?? onto.address ?? (await readFrom(onto.remote)))
+  const isForeign = Boolean(place && url) && !(await goesInto(folder, place, url))
+  const goesTo = (branches) => !into || (!isForeign && branches.includes(into))
+  const isRight = goesTo([onto.name])
   if (isOnTop && isRight) return { tip }
-  const took = tip && onto.wasInMain ? [] : (await whoTookIt(folder, onto, remote, mainBranch)).map(({ branch }) => branch)
+  const took = tip && onto.wasInMain ? [] : (await whoTookIt(folder, onto, remote)).map(({ branch }) => branch)
   if (!took.length && !isOnTop) return { trouble: tip ? 'behind' : 'gone', target: onto.name }
-  if (took.length && (isRight || (await goesTo(took, its ?? (await readFrom(remote)))))) return { tip: null }
-  return { trouble: [onto.name, ...took].includes(into) ? 'foreign' : 'elsewhere', target: took.at(-1) ?? onto.name }
+  if (took.length && (isRight || goesTo(took))) return { tip: null }
+  return { trouble: isForeign ? 'foreign' : 'elsewhere', target: took.at(-1) ?? onto.name }
 }
 
 /** The commit that brought a pull request in. There's none of its own when somebody just pushed the work there. */
 const mergedAs = ({ mergeCommit, headRefOid }) => mergeCommit?.oid ?? headRefOid
 
 /** The branches that this one was merged into, one after the other, each with the commit that brought it in. In a stack that isn't the main one at once. */
-export async function whoTookIt(folder, { pullRequest, commit }, remote, mainBranch) {
+export async function whoTookIt(folder, { pullRequest, commit }, remote) {
   if (!pullRequest) {
+    const mainBranch = await mainBranchOf(folder, remote)
+    if (!mainBranch) return []
     if (remote) await git(folder, 'fetch', '--quiet', remote, trackingSpec(remote, mainBranch))
     return (await contains(folder, remote ? `refs/remotes/${remote}/${mainBranch}` : `refs/heads/${mainBranch}`, commit)) ? [{ branch: mainBranch, commit }] : []
   }

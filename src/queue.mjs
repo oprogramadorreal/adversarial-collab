@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { endOf, lastRoundOf, stateOf, WAS_CLOSED } from './finish.mjs'
 import { fitting, isAboutTheOneBefore, kindOf, stillGoFor } from './follow.mjs'
 import { contains, knownMainBranch, lookAt, lookInside, parentToKeep, remotesOf, reposIn, repositoryOf, whoTookIt } from './git.mjs'
-import { lookAtRepository, merge, whyNotMergeable } from './github.mjs'
+import { lookAtRepository, merge, mergedBesides, whyNotMergeable } from './github.mjs'
 import { updateFiles } from './install.mjs'
 import { branchAsItIs, deleteBranch, latestMain, mainNow, wayTo, whereCommitsGo, whereItIs } from './place.mjs'
 import { Problem } from './problem.mjs'
@@ -289,22 +289,31 @@ const keepReason = async (id, error) => {
 /** Throws why this task can't start now. Otherwise it's what the one before left behind. Changes nothing. */
 async function lookBefore(run, { orca, isStarting, quietMs }) {
   const { queue, workspace } = run
-  const before = oneBefore(run)
-  if (!before.previous) throw new Problem('The task before this one is gone, so nobody can tell if it was finished. Cancel this one, and add it again.')
-  const again = whyChooseAgain(run, before)
-  if (again) throw new Problem(again)
-  await findLostLead(before.previous.id, orca)
+  const lookUp = () => {
+    const before = oneBefore(run)
+    if (!before.previous) throw new Problem('The task before this one is gone, so nobody can tell if it was finished. Cancel this one, and add it again.')
+    const again = whyChooseAgain(run, before)
+    if (again) throw new Problem(again)
+    return before.previous
+  }
+  await findLostLead(lookUp().id, orca)
   const chats = await orca.agents()
-  const previous = loadRun(before.previous.id)
+  // Again, because a review can have ended meanwhile. What the user chose has to go for exactly this one.
+  const previous = lookUp()
   const ends = await endOf(previous, { chats, orca, quietMs })
-  if (queue.when === 'merged') for (const end of ends) await refuseUnlessMerged(run, previous, end)
+  if (queue.when === 'merged') {
+    for (const end of ends) {
+      if (end.pullRequest && !end.isMerged) Object.assign(end, await mergedBesides(join(workspace, end.repo), end.pullRequest))
+      await refuseUnlessMerged(run, previous, end)
+    }
+  }
   if (isStarting(workspace)) throw new Problem('Another task is just starting here.')
   await refuseIfBusy(run, previous, { chats, orca })
   return { previous, ends }
 }
 
 /** Fine as well when this task is going to merge it, and GitHub would let it. */
-async function refuseUnlessMerged({ workspace, queue }, { title }, { repo, commit, pullRequest, isMerged, isClosed }) {
+async function refuseUnlessMerged({ workspace, queue }, { title }, { repo, commit, pullRequest, isMerged, isClosed, elsewhere }) {
   if (isMerged) return
   if (isClosed) throw new Problem(`"${title}" is finished, but its pull request ${WAS_CLOSED}`)
   if (!pullRequest) throw new Problem(`"${title}" is finished, but it has no pull request that could be merged.`)
@@ -312,6 +321,7 @@ async function refuseUnlessMerged({ workspace, queue }, { title }, { repo, commi
   const { baseRefName: into } = pullRequest
   if (!queue.merge) throw new Problem(`"${title}" is finished. This starts when somebody has merged its pull request${into === main ? '' : `, and that work is in ${main}. It goes into ${into} for now`}.`)
   if (into !== main) throw new Problem(`The pull request of "${title}" goes into ${into}, and not into ${main}, so it isn't merged from here.`)
+  if (elsewhere) throw new Problem(`"${title}" was merged with ${elsewhere} already. ${pullRequest.url} goes into another project, so it isn't merged from here. Merge it yourself, or edit this task.`)
   const why = whyNotMergeable(pullRequest)
   if (why) throw new Problem(`"${title}" is finished, but it can't be merged now. ${why}`)
   const { asked } = queue
@@ -377,7 +387,7 @@ async function claim(id, context) {
 
   const place = await placeOf(request)
   for (const { repo, from, onto } of places) {
-    if (onto && goal === 'pr') Object.assign(repo ? place.repos[repo] : place.project, { onto: await parentToKeep(join(workspace, repo), onto, from === 'default') })
+    if (from === 'previous' && goal === 'pr') Object.assign(repo ? place.repos[repo] : place.project, { onto: await parentToKeep(join(workspace, repo), onto) })
   }
   // What it's about can be something else than what's checked out, and the task after it can go on from there.
   if (goal === 'plan') {

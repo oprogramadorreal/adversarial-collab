@@ -36,6 +36,19 @@ export async function findPullRequests(folder, { addresses, branch, commit }) {
   return [...all.values()].filter(({ state, headRefOid }) => state === 'OPEN' || (state === 'MERGED' && headRefOid === commit))
 }
 
+/**
+ * What another pull request with the same commit changes about this one, in the words of `endOf`. When that one was merged
+ * into the same branch, the work is there already. `elsewhere` is the link of one that was merged in another project.
+ */
+export async function mergedBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }) {
+  const addresses = [`${new URL(url).origin}/${headRepositoryOwner?.login}/${headRepository?.name}`]
+  const merged = (await findPullRequests(folder, { addresses, branch, commit })).filter((one) => one.state === 'MERGED' && one.url !== url)
+  const isHere = (one) => repositoryOf(one.url) === repositoryOf(url)
+  const there = merged.find((one) => isHere(one) && one.baseRefName === baseRefName)
+  if (there) return { pullRequest: await lookAtPullRequest(folder, there.url), isMerged: true }
+  return { elsewhere: merged.find((one) => !isHere(one))?.url }
+}
+
 /** What its repository is like right now: its ID, its default branch, and how it usually merges. */
 export async function lookAtRepository(folder, url) {
   const { id, defaultBranchRef, viewerDefaultMergeMethod } = JSON.parse(await gitHub(folder, false, 'repo', 'view', repositoryOf(url), '--json', 'id,defaultBranchRef,viewerDefaultMergeMethod'))
