@@ -649,12 +649,14 @@ function refuseLooseChanges(now, before) {
 
 /**
  * When a branch was made here, as the earliest and the latest moment, or null when Git doesn't know. Its log ends with
- * that, unless it's too old or turned off, and only says the second.
+ * that, unless it's too old or turned off, and only says the second. A copy brings the log of the other branch along, and
+ * so does a new name. So the latest moment is when it got the name that it has now.
  */
 export async function madeHere(folder, branch) {
   const log = await git(folder, 'log', '--walk-reflogs', '--date=unix', '--format=%gd %gs', `refs/heads/${branch}`)
-  const earliest = 1000 * /@\{(\d+)\} branch: Created from .*$/.exec(log ?? '')?.[1]
-  return earliest ? { earliest, latest: earliest + 1000 } : null
+  const made = [...(log ?? '').matchAll(/^\S+@\{(\d+)\} branch: (created from|copied|renamed) .*$/gim)]
+  if (!made.length || !log.endsWith(made.at(-1)[0]) || made.at(-1)[2] !== 'Created from') return null
+  return { earliest: 1000 * made.at(-1)[1], latest: 1000 * made[0][1] + 1000 }
 }
 
 /** The newest commit of a branch, or null when the branch is gone. */

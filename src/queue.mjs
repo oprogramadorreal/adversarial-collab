@@ -407,10 +407,12 @@ async function claim(id, context) {
   const now = await lookBefore(run, inTheEnd)
   if (inShort(now, await placesFor(run, now.previous, now.ends)) !== inShort({ previous, ends }, places)) throw hasChanged(previous)
   await goThere(run, previous, places)
-  if (queue.deleteBranch) {
+  if (queue.deleteBranch && !queue.isDeleted) {
     const [end] = ends
     const approval = previous.rounds.find(({ result, target }) => result === 'approved' && target === end.commit)
     await deleteBranch(workspace, end, { main: places[0].main, since: startedAt(previous), until: approval?.approvedAt })
+    // Only once. This can still have to wait after that, and then somebody can bring the branch back.
+    await updateRun(id, (saved) => void (saved.queue.isDeleted = true))
   }
 
   const place = await placeOf(request)

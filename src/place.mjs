@@ -106,7 +106,7 @@ export async function wayTo(folder, { branch, commit, remote, main, isBehindFine
  * approved. GitHub and Git check that again as they do it, so nothing gets lost that came a moment ago. If it's
  * gone already, that's fine: GitHub can do it on its own after a merge. `since` is when the task started: what was there
  * before is somebody's own branch, also when the task used it. `until` is when it was approved: a branch that's newer was
- * brought back by somebody, maybe after this deleted it and couldn't go on. In doubt, it stays.
+ * brought back by somebody. In doubt, it stays.
  */
 export async function deleteBranch(folder, { branch, name, commit, startedOn, remote, isFork, pullRequest }, { main, since, until }) {
   const refuse = (why) => {
@@ -132,9 +132,10 @@ export async function deleteBranch(folder, { branch, name, commit, startedOn, re
     if (tip !== commit) refuse('It has other commits on GitHub now.')
     const others = await openPullRequestsWith(folder, url, name)
     if (others.length) refuse(`Another open pull request needs it: ${shortList(others)}.`)
-    // Last, because GitHub itself only makes sure of the commit.
+    const { id } = await lookAtRepository(folder, url)
+    // Nothing comes between this and the deletion, because GitHub itself only makes sure of the commit.
     refuseUnlessNew(await madeOnGitHub(folder, url, name))
-    await deleteOnGitHub(folder, url, name, commit).catch((error) => refuse(error.message))
+    await deleteOnGitHub(folder, url, id, name, commit).catch((error) => refuse(error.message))
   }
   // What a fetch left behind from there.
   await git(folder, 'update-ref', '-d', `refs/remotes/${remote}/${name}`, commit)

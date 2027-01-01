@@ -13,6 +13,8 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     await started(second)
     assert.deepEqual([hub.tip('a'), git(folder, 'for-each-ref', 'refs/heads/a')], [null, ''])
     assert.ok(hub.tip('main'))
+    const calls = hub.calls()
+    assert.match(calls[calls.findIndex((call) => call.startsWith('api graphql')) - 1], /activity_type=branch_creation/, 'nothing comes between the last look and the deletion')
   })
 
   test('deleting without merging waits for somebody else to merge', async () => {
@@ -136,21 +138,27 @@ describe('deleting its branch', { concurrency: 6 }, () => {
 
   test('one that somebody brought back is not deleted a second time, when the start had to wait after the first', async () => {
     const world = await waitingForMerge({ deleteBranch: true })
-    const { folder, hub, first, second, a, change, chatOf, waiting, started } = world
+    const { folder, hub, first, second, a, chatOf, waiting, started } = world
     hub.merge('a', '--merge')
+    git(folder, 'branch', '-c', 'a', 'backup')
     assert.match(await whyInTheEnd(world, second, () => void (chatOf(first).state = 'working'), 4), /"The first thing"/)
     chatOf(first).state = 'done'
     const isLeft = () => [hub.tip('a'), git(folder, 'for-each-ref', '--format=%(objectname)', 'refs/heads/a')]
     assert.deepEqual(isLeft(), [null, ''])
+    // As if Orca had stopped the worker before it could save that.
+    await updateRun(second, (run) => void delete run.queue.isDeleted)
     hub.git('branch', 'a', a)
     assert.equal(await waiting(second), BROUGHT_BACK)
     assert.deepEqual(isLeft(), [a, ''])
+    // A copy comes with the log of the old one.
     hub.git('branch', '-D', 'a')
-    git(folder, 'branch', 'a', a)
+    git(folder, 'branch', '-c', 'backup', 'a')
     assert.equal(await waiting(second), BROUGHT_BACK)
-    await change(second, { deleteBranch: false })
-    await started(second)
     assert.deepEqual(isLeft(), [null, a])
+    hub.git('branch', 'a', a)
+    await updateRun(second, (run) => void (run.queue.isDeleted = true))
+    await started(second)
+    assert.deepEqual(isLeft(), [a, a])
   })
 
   test('nor one that comes back here while GitHub deletes it there', async () => {
@@ -171,6 +179,23 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     hub.change({ slowBy: 10_000 })
     assert.equal(await waiting(second), BROUGHT_BACK)
     assert.equal(hub.tip('a'), a)
+  })
+
+  test('another name that it got during the task makes no difference', async () => {
+    const { folder, hub, orca, first, add, started } = await newQueue()
+    const second = await add({ when: 'merged', deleteBranch: true })
+    await startedEarlier(first)
+    ago(30_000, () => git(folder, 'switch', '-qc', 'draft'))
+    commit(folder, 'a.js', 'export {}\n')
+    ago(20_000, () => {
+      git(folder, 'branch', '-m', 'a')
+      git(folder, 'push', '-qu', 'origin', 'a')
+    })
+    hub.open('a', 'main', { isDraft: false })
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    hub.merge('a', '--merge')
+    await started(second)
+    assert.deepEqual([hub.tip('a'), git(folder, 'for-each-ref', 'refs/heads/a')], [null, ''])
   })
 
   test('without a word about when the task was approved, it stays too', async () => {

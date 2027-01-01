@@ -1,7 +1,7 @@
 // Answers like GitHub's command line about the pull requests of a `newHub` in queue-helpers.mjs. Node loads it before it
 // looks at its own arguments, so `node pr view …` works like `gh pr view …`.
 const { execFileSync } = require('node:child_process')
-const { existsSync, readFileSync, writeFileSync, writeSync } = require('node:fs')
+const { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } = require('node:fs')
 const { basename } = require('node:path')
 
 if (process.argv[1] && existsSync('.git/hub')) {
@@ -10,6 +10,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
   const file = `${bare}/hub.json`
   const hub = JSON.parse(readFileSync(file, 'utf8'))
   const save = () => writeFileSync(file, JSON.stringify(hub))
+  appendFileSync(`${bare}/calls.txt`, `${[command, ...args].join(' ')}\n`)
   const git = (...rest) => execFileSync('git', ['-C', bare, ...rest], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
   const say = (text) => {
     writeSync(1, typeof text === 'string' ? text : JSON.stringify(text))

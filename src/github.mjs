@@ -148,9 +148,8 @@ export async function madeOnGitHub(folder, url, branch) {
 
 const DELETE = 'mutation($id: ID!, $name: GitRefname!, $from: GitObjectID!, $to: GitObjectID!) { updateRefs(input: { repositoryId: $id, refUpdates: [{ name: $name, beforeOid: $from, afterOid: $to }] }) { clientMutationId } }'
 
-/** Deletes a branch there, and only if it still ends in this commit. GitHub checks that in the same moment. */
-export async function deleteOnGitHub(folder, url, branch, commit) {
-  const { id } = await lookAtRepository(folder, url)
+/** Deletes a branch in the repository with this `id`, and only if it still ends in this commit. GitHub checks that in the same moment. */
+export async function deleteOnGitHub(folder, url, id, branch, commit) {
   const values = { query: DELETE, id, name: `refs/heads/${branch}`, from: commit, to: '0'.repeat(commit.length) }
   await gitHub(folder, false, 'api', 'graphql', '--hostname', new URL(url).hostname, ...Object.entries(values).flatMap(([name, value]) => ['-f', `${name}=${value}`]))
   if (await tipOnGitHub(folder, url, branch)) throw new Problem(`GitHub was asked to delete ${branch}, but it's still there.`)

@@ -39,6 +39,8 @@ export function newHub(folder) {
     /** Every time it was asked to merge something, with the options. */
     asked: () => load().asked,
     pulls: () => load().pulls,
+    /** Everything that gh was called with. */
+    calls: () => readFileSync(`${bare}/calls.txt`, 'utf8').split('\n'),
     open(head, base, more = {}) {
       const now = load()
       const number = now.pulls.length + 1
