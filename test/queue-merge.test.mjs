@@ -214,6 +214,20 @@ describe('merging it from here', { concurrency: 6 }, () => {
     await started(second)
   })
 
+  test('the same name on another GitHub is another repository', async () => {
+    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+    hub.useAddress()
+    const second = await add({ when: 'merged', merge: true })
+    await committed(first, 'one.js')
+    const [owner, name] = git(folder, 'config', 'remote.origin.url').replace('.git', '').split('/').slice(-2)
+    const other = hub.open('feature', 'main', { url: `https://example.ghe.com/${owner}/${name}/pull/1` })
+    assert.match(await waiting(second), /it has no pull request that could be merged/)
+    hub.set(other, { state: 'CLOSED' })
+    hub.open('feature', 'main')
+    await started(second)
+    assert.equal(hub.pulls()[0].state, 'CLOSED')
+  })
+
   test('a fork can have a pull request with the same name and the same commit, but it is not the one', async () => {
     const { folder, hub, orca, first, add, waiting, started } = await newQueue()
     const second = await add({ when: 'merged', merge: true, deleteBranch: true })

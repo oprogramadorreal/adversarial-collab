@@ -42,8 +42,13 @@ export async function branchAsItIs(folder, { branch, name = branch, pullRequest:
   if (goal !== 'pr' || isFork || isMerged || !(await remoteOf(folder))) return end
   const upstream = await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`)
   const remote = url ? await remoteOf(folder, url) : (await remoteFor(folder, { branch, upstream })).remote
-  if ((await tipOnRemote(folder, remote, name)) !== commit) throw new Problem(`${branch} isn't on ${remote} as it is here, so a pull request can't go into it. Push it first.`)
+  await refuseUnlessPushed(folder, { branch, name, commit, remote })
   return { ...end, remote }
+}
+
+/** A pull request can only go into a branch that's on the remote, and the one there can be another one with the same name. */
+export async function refuseUnlessPushed(folder, { branch, name, commit, remote }) {
+  if ((await tipOnRemote(folder, remote, name)) !== commit) throw new Problem(`${branch} isn't on ${remote} as it is here, so a pull request can't go into it. Push it first.`)
 }
 
 /**

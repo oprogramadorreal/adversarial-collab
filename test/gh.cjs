@@ -35,7 +35,8 @@ if (process.argv[1] && existsSync('.git/hub')) {
     const mine = `${owner}/${name}`
     const wanted = has('--repo') ? after('--repo').split('/').slice(-2).join('/') : (hub.chosen ?? mine)
     const isIn = ({ into = mine }) => into.toLowerCase() === wanted.toLowerCase()
-    if (wanted.toLowerCase() !== mine.toLowerCase() && !hub.pulls.some(isIn)) fail(`GraphQL: Could not resolve to a Repository with the name '${wanted}'. (repository)`)
+    const isMine = wanted.toLowerCase() === mine.toLowerCase()
+    if (isMine ? has('--repo') && hub.isHidden : !hub.pulls.some(isIn)) fail(`GraphQL: Could not resolve to a Repository with the name '${wanted}'. (repository)`)
     const found = hub.pulls.filter(isIn).filter(({ head, base, state }) => (!has('--head') || after('--head') === head) && (!has('--base') || after('--base') === base) && ['all', state.toLowerCase()].includes(after('--state')))
     say(found.map(shown).reverse())
   }

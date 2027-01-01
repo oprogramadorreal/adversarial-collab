@@ -543,7 +543,8 @@ const submit = () => (own() ? queue() : start())
 async function start() {
   const { task } = read(form)
   if (!task.trim() || isBusy() || isUndecided() || isTooLong(task)) return
-  const failed = read(insteadOf)
+  // When nothing has ever started here, there's also nothing that this could take the place of.
+  const failed = read(run) ? read(insteadOf) : ''
   const request = { ...choices(), task, ultracode: withUltracode(), ...(failed ? { insteadOf: failed } : {}) }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)

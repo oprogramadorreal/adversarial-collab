@@ -2,7 +2,7 @@
 // the lead still has to see that the checks pass and mark the pull request ready. All of that shows in Git and on
 // GitHub, so nobody has to take the lead's word for it.
 import { join } from 'node:path'
-import { contains, lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, wherePushed } from './git.mjs'
+import { addressOf, contains, isAt, lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, wherePushed } from './git.mjs'
 import { checksOf, findPullRequests, lookAtPullRequest } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
@@ -98,9 +98,8 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
   if (isPullRequest) {
     if (!reviewed) throw new Problem(`${title} was approved without a pull request. Ask its lead to open one and run the review again.`)
     end.pullRequest = await lookAtPullRequest(folder, reviewed)
-    end.isFork = Boolean(end.pullRequest.isCrossRepository)
     end.name = end.pullRequest.headRefName
-    end.remote = await remoteOf(folder, end.isFork ? null : end.pullRequest.url)
+    end.remote = await remoteOf(folder, end.pullRequest.isCrossRepository ? null : end.pullRequest.url)
   } else if (isPushed) {
     // The user's branch can have one or not, and somebody can have opened it after the review.
     end.remote = start.remote ?? (await remoteOf(folder))
@@ -118,6 +117,7 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
   }
 
   const { pullRequest } = end
+  end.isFork = Boolean(pullRequest?.isCrossRepository)
   end.isMerged = pullRequest?.state === 'MERGED'
   if (end.isMerged && pullRequest.headRefOid !== commit) throw new Problem(`The pull request of ${title} was merged with commits that nobody approved. The approval was for ${short(commit)}.`)
   if (!end.isMerged) await refuseIfMoved(folder, { title, branch, commit, isPushed })
@@ -154,23 +154,23 @@ async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isD
   // The user's own pull request can stay a draft, and can have a lot from before this task.
   if (isDraftFine) return
   if (isDraft) throw new Problem(`${its} is still a draft. Its lead marks it ready when everything is done.`)
-  if (onto) await refuseUnlessOnTop(folder, onto, { title, commit, into: baseRefName })
+  if (onto) await refuseUnlessOnTop(folder, onto, { title, commit, into: baseRefName, url })
   if ((await mergeBaseOf(folder, url, baseRefName, commit)) !== base) throw new Problem(`${its} is compared with something else since the approval, because the branch it goes into changed. ${AGAIN}`)
 }
 
 /** A task that was built on another one's branch has to be on top of it, as long as that one isn't merged. */
-async function refuseUnlessOnTop(folder, onto, { title, commit, into }) {
+async function refuseUnlessOnTop(folder, onto, { title, commit, into, url }) {
   const remote = (await remotesOf(folder))[0]?.name
-  const { trouble, target } = await lookAtParent(folder, { onto, commit, into, remote, mainBranch: await mainBranchOf(folder, remote) })
+  const { trouble, target } = await lookAtParent(folder, { onto, commit, into, url, remote, mainBranch: await mainBranchOf(folder, remote) })
   if (trouble === 'behind') throw new Problem(`${onto.name} has new commits, and ${title}, which is built on it, doesn't have them. Ask its lead to bring them in and run the review again.`)
   if (trouble === 'elsewhere') throw new Problem(`The pull request of ${title} goes into ${into} now, and what it builds on is in ${target}. It has to go there.`)
+  if (trouble === 'foreign') throw new Problem(`The pull request of ${title} goes into another repository than the one with ${onto.name}, which it's built on. Ask its lead to open one there and run the review again.`)
   if (trouble) throw new Problem(`${onto.name}, which ${title} is built on, is gone, and it wasn't merged.`)
 }
 
 /** The remote that has this pull request's repository, or else the first one. */
 export async function remoteOf(folder, url) {
   const remotes = await remotesOf(folder)
-  const wanted = url && new URL(url).pathname.split('/').slice(1, 3).join('/').toLowerCase()
-  const nameOf = (address) => address.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/').toLowerCase()
-  return (remotes.find((remote) => wanted && nameOf(remote.url) === wanted) ?? remotes[0])?.name ?? null
+  if (url && remotes.length > 1) for (const remote of remotes) if (await isAt(await addressOf(folder, remote), url)) return remote.name
+  return remotes[0]?.name ?? null
 }

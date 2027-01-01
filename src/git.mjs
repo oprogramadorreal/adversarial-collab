@@ -265,7 +265,7 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
     const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
     pullRequest = await openPullRequest(workspace, { ...pushedAs, commit: head, known })
   }
-  const parent = onto && (await lookAtParent(workspace, { onto, commit: head, into: pullRequest?.into, remote, mainBranch }))
+  const parent = onto && (await lookAtParent(workspace, { onto, commit: head, into: pullRequest?.into, url: pullRequest?.url, remote, mainBranch }))
   if (parent?.trouble) throw new Problem(stackTrouble(parent, onto, pullRequest))
   // What counts is what the pull request changes, and only GitHub knows that for sure.
   const base = pullRequest?.base ?? parent?.tip ?? (await baseOf(workspace, remote, mainBranch, start))
@@ -317,18 +317,60 @@ export async function pullRequestsFrom({ workspace, addresses, branch, state = '
   return comingFrom(workspace, addresses, all)
 }
 
-/** Those of these pull requests whose branch is in the repository at one of these addresses. */
+/** The host in an address. A folder has none, and a single letter is a drive on Windows. */
+function hostIn(address) {
+  const [, scheme, named] = /^([a-z][\w+.-]+):\/\/(?:[^/]*@)?([^/:]*)/i.exec(address) ?? []
+  const host = scheme ? named : /^(?:[^/:@]+@)?(\w[\w.-]+):/.exec(address)?.[1]
+  return { host: host?.toLowerCase() || null, isSsh: !scheme || /ssh/i.test(scheme) }
+}
+
+/**
+ * The repository at an address, as { host, name, isOnGitHub }. `name` is owner/name. The SSH settings can have a name of
+ * their own for a host, like for a second account, and only SSH knows which one it means. `host` is null for a
+ * folder, or when nobody knows it.
+ */
+export async function repositoryAt(address) {
+  const name = address.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/')
+  const onGitHub = (host) => /(?:^|\.)(github\.com|[\w-]+\.ghe\.com)$/.exec(host)?.[1]
+  let { host, isSsh } = hostIn(address)
+  if (host && isSsh && !onGitHub(host)) {
+    const { stdout } = await run('ssh', ['-G', host], undefined, 5_000)
+    host = /^hostname (.+)$/im.exec(stdout)?.[1].trim().toLowerCase() ?? null
+  }
+  return { host: onGitHub(host) ?? host, name, isOnGitHub: Boolean(onGitHub(host)) }
+}
+
+/** Whether this address is the repository of this pull request. When nobody knows its host, the name has to do. */
+export async function isAt(address, url) {
+  const [{ host, name }, wanted] = await Promise.all([address, repositoryOf(url)].map(repositoryAt))
+  return name.toLowerCase() === wanted.name.toLowerCase() && (!host || host === wanted.host)
+}
+
+/** Git can be told to use a folder in place of an address. Then the address says more about which repository it is. */
+const moreTelling = (used, configured) => (hostIn(used).host ? used : (configured ?? used))
+
+/** Where this remote is read from. */
+export const addressOf = async (folder, { name, url }) => moreTelling((await git(folder, 'remote', 'get-url', name)) ?? '', url)
+
+/** Whether this pull request goes into the repository of this remote. */
+async function goesInto(folder, remote, url) {
+  const [, login, name] = new URL(url).pathname.split('/')
+  const address = await addressOf(folder, (await remotesOf(folder)).find((one) => one.name === remote) ?? { name: remote })
+  return (await comingFrom(folder, [address], [{ url, headRepositoryOwner: { login }, headRepository: { name } }])).length > 0
+}
+
+/** Those of these pull requests whose branch is in the repository at one of these addresses. All of them are on the same host. */
 async function comingFrom(workspace, addresses, all) {
   if (!all.length) return []
+  const { hostname } = new URL(all[0].url)
   const from = (repos) => {
     const names = repos.map((repo) => repo?.toLowerCase())
     return all.filter(({ headRepository, headRepositoryOwner }) => names.includes(`${headRepositoryOwner?.login}/${headRepository?.name}`.toLowerCase()))
   }
-  const repos = addresses.map((address) => address.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/'))
+  const repos = (await Promise.all(addresses.map(repositoryAt))).filter(({ host }) => !host || host === hostname).map(({ name }) => name)
   const own = from(repos)
   if (own.length) return own
   // An address can have an old name, which GitHub still knows. If it doesn't, that's an answer too.
-  const { hostname } = new URL(all[0].url)
   return from(await Promise.all(repos.map((repo) => gitHub(workspace, false, 'api', '--hostname', hostname, `repos/${repo}`, '--jq', '.full_name').catch((error) => {
     if (/HTTP 404/.test(error.message)) return null
     throw error
@@ -339,6 +381,7 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
   ({
     behind: `${name} has commits that your branch doesn't have, so nobody can review yours on top of it. Bring them in first.`,
     elsewhere: `Your pull request goes into ${pullRequest?.into}, but ${target === name ? 'the user wants it to go into' : `${name} was merged, and that work is in`} ${target}. Change that first: gh pr edit ${pullRequest?.url} --base ${inAShell(target)}`,
+    foreign: `Your pull request goes into another repository. ${name}, which it builds on, is on ${remote}. Open one that goes there instead.`,
     gone: `${name}, the branch that this builds on, is no longer ${remote ? `on ${remote}` : 'there'}, and it wasn't merged. Tell the user.`
   })[trouble]
 
@@ -346,15 +389,18 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
  * Whether this commit still builds on the branch it was made from, which is another task's. `tip` is that
  * branch's newest commit when it does. Once that branch was merged, the one that it went into takes its place, so a
  * pull request can go there. Otherwise `trouble` says what's wrong, and `target` where the pull request should go.
- * `into` is where it goes now, if there is one.
+ * `into` is where it goes now, and `url` its link, if there is one.
  */
-export async function lookAtParent(folder, { onto, commit, into, remote, mainBranch }) {
+export async function lookAtParent(folder, { onto, commit, into, url, remote, mainBranch }) {
   const tip = onto.remote ? await tipOnRemote(folder, onto.remote, onto.name) : await tipOf(folder, onto.branch)
   const isOnTop = Boolean(tip) && (await contains(folder, commit, tip))
-  if (isOnTop && (!into || into === onto.name)) return { tip }
+  const hasItsName = into === onto.name
+  // Another repository, like the one that a fork came from, can have a branch with the same name.
+  const isForeign = hasItsName && Boolean(onto.remote) && !(await goesInto(folder, onto.remote, url))
+  if (isOnTop && (!into || (hasItsName && !isForeign))) return { tip }
   const took = (await whoTookIt(folder, onto, remote, mainBranch)).map(({ branch }) => branch)
-  if (!took.length) return { trouble: !tip ? 'gone' : isOnTop ? 'elsewhere' : 'behind', target: onto.name }
-  return !into || [onto.name, ...took].includes(into) ? { tip: null } : { trouble: 'elsewhere', target: took.at(-1) }
+  if (!took.length) return { trouble: !tip ? 'gone' : !isOnTop ? 'behind' : isForeign ? 'foreign' : 'elsewhere', target: onto.name }
+  return !into || (hasItsName && !isForeign) || took.includes(into) ? { tip: null } : { trouble: 'elsewhere', target: took.at(-1) }
 }
 
 /** The commit that brought a pull request in. There's none of its own when somebody just pushed the work there. */
@@ -398,13 +444,22 @@ export async function tipOnRemote(folder, remote, branch, name = remote) {
 }
 
 /** Where a push to this remote goes. It can be another address than it's read from, and even several. */
-const addressesOf = async (folder, remote) => ((await git(folder, 'remote', 'get-url', '--push', '--all', remote)) ?? '').split('\n')
+const pushedTo = async (folder, remote) => ((await git(folder, 'remote', 'get-url', '--push', '--all', remote)) ?? '').split('\n')
+
+/** The same addresses, for finding out which repositories those are. */
+async function addressesOf(folder, remote, used) {
+  used ??= await pushedTo(folder, remote)
+  if (used.every((address) => hostIn(address).host)) return used
+  const configured = (await git(folder, 'config', '--get-all', `remote.${remote}.pushurl`)) ?? (await git(folder, 'config', '--get-all', `remote.${remote}.url`)) ?? ''
+  return used.map((address, index) => moreTelling(address, configured.split('\n')[index]))
+}
 
 /** Where a push to this remote goes, and the newest commit of a branch there. */
 export async function wherePushed(folder, remote, branch) {
-  const [readFrom, addresses] = await Promise.all([git(folder, 'remote', 'get-url', remote), addressesOf(folder, remote)])
+  const [readFrom, used] = await Promise.all([git(folder, 'remote', 'get-url', remote), pushedTo(folder, remote)])
+  const addresses = await addressesOf(folder, remote, used)
   const tips = []
-  for (const address of addresses) tips.push(await tipOnRemote(folder, !address || address === readFrom ? remote : address, branch, remote))
+  for (const address of used) tips.push(await tipOnRemote(folder, !address || address === readFrom ? remote : address, branch, remote))
   return { addresses, tips }
 }
 

@@ -1,23 +1,20 @@
 // What GitHub says about a pull request that a task in the queue waits for, and the one thing it's asked to do:
 // merge exactly the commit that was approved, and delete its branch after that. Orca has no command for either, so
 // it's GitHub's own command line. Both are always about the repository in the pull request's own address.
-import { ghProgram, git, gitHub, pullRequestsFrom, remotesOf, repositoryOf, run } from './git.mjs'
+import { ghProgram, git, gitHub, pullRequestsFrom, remotesOf, repositoryAt, repositoryOf, run } from './git.mjs'
 import { Problem } from './problem.mjs'
 
 const FIELDS = 'url,state,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository,mergeStateStatus'
 
 export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(folder, false, 'pr', 'view', url, '--json', FIELDS))
 
-/** The repository at this address, if that's on GitHub, like github.com/owner/name. SSH settings can add something to the host, for a second account. */
-function onGitHub(address) {
-  const [, host, name] = /(?:^|[@/.])(github\.com|[\w-]+\.ghe\.com)(?:-[\w.-]+)?(?::\d+(?=\/[^/]+\/))?[/:]+([^/]+\/[^/]+?)(?:\.git)?\/*$/i.exec(address) ?? []
-  return host && `${host}/${name}`.toLowerCase()
-}
+/** Those of these addresses that are on GitHub, each repository once, like github.com/owner/name. */
+const onGitHub = async (addresses) => new Set((await Promise.all(addresses.map(repositoryAt))).filter(({ isOnGitHub }) => isOnGitHub).map(({ host, name }) => `${host}/${name}`.toLowerCase()))
 
-/** The repositories on GitHub that this folder knows. Their addresses can be there as Git has them, or as it rewrites them. */
-async function repositoriesOf(folder) {
+/** The addresses of all remotes, as they're configured and as Git rewrites them. */
+async function addressesIn(folder) {
   const listed = ((await git(folder, 'remote', '-v')) ?? '').split('\n').map((line) => line.split(/\t| \(/)[1] ?? '')
-  return new Set([...(await remotesOf(folder)).map(({ url }) => url), ...listed].map(onGitHub).filter(Boolean))
+  return [...(await remotesOf(folder)).map(({ url }) => url), ...listed]
 }
 
 /**
@@ -27,13 +24,14 @@ async function repositoriesOf(folder) {
  * there are checks to wait for.
  */
 export async function findPullRequests(folder, { addresses, branch, commit }) {
+  const [own, known] = await Promise.all([onGitHub(addresses), addressesIn(folder).then(onGitHub)])
   const ask = (into) => pullRequestsFrom({ workspace: folder, addresses, branch, state: 'all', into }).catch((error) => {
-    // A remote can be there long after its repository is gone.
-    const isGone = into && /Could not resolve to a Repository/i.test(error.message)
-    if (isGone || (!addresses.some(onGitHub) && /isn't installed|known GitHub host/.test(error.message))) return []
+    // A remote can be there long after its repository is gone. But the one with this branch is there, also when gh can't see it.
+    const isGone = into && !own.has(into) && /Could not resolve to a Repository/i.test(error.message)
+    if (isGone || (!own.size && /isn't installed|known GitHub host/.test(error.message))) return []
     throw error
   })
-  const lists = await Promise.all([undefined, ...(await repositoriesOf(folder))].map(ask))
+  const lists = await Promise.all([undefined, ...new Set([...own, ...known])].map(ask))
   const all = new Map(lists.flat().map((one) => [one.url, one]))
   return [...all.values()].filter(({ state, headRefOid }) => state === 'OPEN' || (state === 'MERGED' && headRefOid === commit))
 }

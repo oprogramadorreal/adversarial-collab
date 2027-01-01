@@ -9,7 +9,7 @@ import { fitting, isAboutTheOneBefore, kindOf, stillGoFor } from './follow.mjs'
 import { contains, knownMainBranch, lookAt, lookInside, mainBranchOf, remotesOf, reposIn, whoTookIt } from './git.mjs'
 import { lookAtRepository, merge, whyNotMergeable } from './github.mjs'
 import { updateFiles } from './install.mjs'
-import { branchAsItIs, deleteBranch, latestMain, mainNow, wayTo } from './place.mjs'
+import { branchAsItIs, deleteBranch, latestMain, mainNow, refuseUnlessPushed, wayTo } from './place.mjs'
 import { Problem } from './problem.mjs'
 import { detailsOf, openChats, placeOf, settingsNow, teamFor, textOf, titleOf } from './start.mjs'
 import { allRuns, commitsOf, createRun, isIn, isOpening, keepText, leadHasTask, listRuns, loadRun, lockWorkspace, updateRun } from './store.mjs'
@@ -42,18 +42,15 @@ export function oneBefore(run, runs = allRuns()) {
   }
 }
 
-/** The ID of a task's first try, when it was started again. */
-const firstTry = ({ id, insteadOf }, runs) => (insteadOf ? firstTry(runs.find((other) => other.id === insteadOf) ?? { id: insteadOf }, runs) : id)
-
 /**
- * Another one when somebody changes what a task does: its text, what it finishes with, or where it works. On the
- * branch of the one before, that's also what that one does there. It stays the same when the task only starts.
+ * Another one when somebody changes what a task does: its text, what it finishes with, or where it starts from. On the
+ * branch of the one before, that's also what that one does there. Another try has another one too, because it can
+ * be on another branch, or go to another repository. It stays the same when the task only starts.
  */
 function versionOf(run, runs) {
-  const { task, goal, queue, about, start } = run
+  const { id, task, goal, queue } = run
   const before = queue?.from === 'previous' ? oneBefore(run, runs).previous : null
-  const where = before ? [firstTry(before, runs), versionOf(before, runs)] : queue ? queue.from : (about ?? start)?.branch
-  return createHash('sha256').update(JSON.stringify([kindOf(goal), task, where ?? null])).digest('hex').slice(0, 16)
+  return createHash('sha256').update(JSON.stringify([id, kindOf(goal), task, queue?.from, before && versionOf(before, runs)])).digest('hex').slice(0, 16)
 }
 
 /** What the form knows about the task before another one. It sends back the ID and the version that somebody saw. */
@@ -71,7 +68,7 @@ export function whyChooseAgain({ queue }, { previous, lost }, runs = allRuns()) 
   if (kindOf(previous.goal) !== queue.afterGoal) return because(`"${previous.title}" finishes with something else now`, needsIt)
   const { id } = previous
   if (stillGoFor(queue, { id, version: queue.afterVersion }, { id, version: versionOf(previous, runs) })) return ''
-  return because(`"${previous.title}" was changed`, queue.merge ? 'merges it' : 'deletes its branch')
+  return because(`"${previous.title}" was changed or started again`, queue.merge ? 'merges it' : 'deletes its branch')
 }
 
 /** What the panel says about a task in the queue. */
@@ -478,7 +475,10 @@ async function placesAfterPlan({ workspace, goal }, previous) {
 async function placeAfterPlan(folder, goal, previous, about) {
   const { branch: was } = about
   const { branch: now, head } = (await lookAt(folder)) ?? {}
-  if (!was) return refuseUnlessPlanned(folder, previous, about, { name: 'what is checked out', commit: head })
+  if (!was) {
+    if (about.head && now) throw new Problem(`"${previous.title}" was about commit ${about.head.slice(0, 7)} without a branch, and ${now} is checked out now. Go back to that commit first.`)
+    return refuseUnlessPlanned(folder, previous, about, { name: 'what is checked out', commit: head })
+  }
   if (goal !== 'plan' && now !== was) throw new Problem(`"${previous.title}" was about ${was}, and ${now ? `${now} is` : 'no branch is'} checked out now. Switch to ${was} first.`)
   const main = await mainBranchOf(folder, (await remotesOf(folder))[0]?.name)
   const isMain = was === main
@@ -488,7 +488,7 @@ async function placeAfterPlan(folder, goal, previous, about) {
   await refuseUnlessPlanned(folder, previous, about, { name: was, commit })
   const why = whyNotOn(end, goal)
   if (why) throw new Problem(`${why} Remove this task, and start it as a new one.`)
-  if (isMain && head === commit) return null
+  if (isMain && now === was && head === commit) return null
   const pullRequest = end.pullRequest?.url ?? null
   return { from: isMain ? 'default' : 'previous', branch: name, commit, main, pullRequest, work: null, isHere: head === commit, onto: { branch, name, remote, commit, pullRequest }, target: null }
 }
@@ -523,6 +523,7 @@ async function placeIn(folder, { goal, queue }, previous, end) {
     if (!end) await refuseUnlessPlanned(folder, previous, previous.about, { name: branch, commit })
     const why = whyNotOn({ ...from, isFork: from.isFork || on === main }, goal)
     if (why) throw new Problem(`${why} Edit this task to start from the default branch.`)
+    if (goal === 'pr' && end && remote) await refuseUnlessPushed(folder, from)
     const pullRequest = from.pullRequest?.url ?? null
     return {
       from: 'previous', branch: name, commit, main, pullRequest,

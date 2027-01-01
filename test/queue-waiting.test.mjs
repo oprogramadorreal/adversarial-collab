@@ -206,8 +206,23 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     }
     // A project somewhere else has none, and only then that's an answer.
     hub.change({ trouble: 'none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`' })
-    git(folder, 'remote', 'set-url', '--push', '--add', 'origin', 'https://github.com/a/b.git')
-    git(folder, 'config', `url.${git(folder, 'config', 'remote.origin.url')}.insteadOf`, 'https://github.com/a/b.git')
+    const address = git(folder, 'config', 'remote.origin.url')
+    hub.useAddress()
+    assert.match(await waiting(second), /known GitHub host/)
+    git(folder, 'remote', 'set-url', 'origin', address)
+    await started(second)
+  })
+
+  test('nor is it one that gh cannot see the repository with this branch', async () => {
+    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
+    hub.useAddress()
+    const second = await add({ goal: 'plan' })
+    await committed(first, 'one.js')
+    git(folder, 'remote', 'add', 'gone', 'https://github.com/not/there.git')
+    hub.open('main', 'release', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    hub.change({ isHidden: true, chosen: 'up/stream' })
+    assert.match(await waiting(second), /Couldn't ask GitHub about the pull request\..*Could not resolve to a Repository/)
+    hub.change({ isHidden: false })
     await started(second)
   })
 
@@ -239,7 +254,7 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     hub.change({ chosen: null })
     hub.set(reviewed, { checks: [] })
     git(folder, 'remote', 'add', 'gone', 'https://github.com/not/there.git')
-    for (const address of ['https://github.com/up/stream.git', 'git@github.com:Up/Stream.git', 'ssh://git@ssh.github.com:443/up/stream', 'git@github.com-work:up/stream.git']) {
+    for (const address of ['https://github.com/up/stream.git', 'git@github.com:Up/Stream.git', 'ssh://git@ssh.github.com:443/up/stream']) {
       git(folder, 'remote', 'add', 'upstream', address)
       assert.equal(await waiting(second), `Another pull request of "The first thing", ${theirs}, has checks that didn't pass: lint.`, address)
       git(folder, 'remote', 'remove', 'upstream')

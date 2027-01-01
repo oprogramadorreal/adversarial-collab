@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, fakeGitHub, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
-import { changedRepos, commitToReview, EMPTY_TREE, lookAt, lookInside, reposIn } from '../src/git.mjs'
+import { changedRepos, commitToReview, EMPTY_TREE, isAt, lookAt, lookInside, reposIn } from '../src/git.mjs'
 
 fakeGitHub()
 
@@ -12,6 +12,20 @@ async function begin(workspace, goal = 'pr') {
   const project = await lookAt(workspace)
   return { workspace, goal, start: { head: project?.head ?? null, changes: project?.changes ?? {} } }
 }
+
+test('an address is a repository on one host, however it is written', async () => {
+  const link = 'https://github.com/Owner/project/pull/7'
+  for (const address of ['https://github.com/owner/Project', 'https://me:secret@github.com/owner/project.git/', 'http://www.github.com/owner/project', 'git@github.com:owner/project.git', 'github.com:owner/project', 'ssh://git@github.com:22/owner/project.git', 'ssh://git@ssh.github.com:443/owner/project', 'git://github.com/owner/project.git']) {
+    assert.equal(await isAt(address, link), true, address)
+    assert.equal(await isAt(address, link.replace('github.com', 'example.ghe.com')), false, address)
+    assert.equal(await isAt(address, link.replace('project', 'other')), false, address)
+  }
+  assert.equal(await isAt('git@example.ghe.com:owner/project.git', 'https://example.ghe.com/owner/project/pull/7'), true)
+  assert.equal(await isAt('https://git.example.com/owner/project.git', 'https://git.example.com/owner/project/pull/7'), true)
+  for (const address of ['https://gitlab.com/owner/project', 'https://notgithub.com/owner/project', 'https://github.com.example.com/owner/project']) assert.equal(await isAt(address, link), false, address)
+  // A folder has no host, and C: isn't one.
+  for (const address of ['/srv/owner/project.git', 'C:/git/owner/project', '../owner/project', 'file:///srv/owner/project']) assert.equal(await isAt(address, link), true, address)
+})
 
 describe('a folder with several repositories', { concurrency: 4 }, () => {
   test('they are found a few levels deep, but not inside each other or in hidden folders', async () => {

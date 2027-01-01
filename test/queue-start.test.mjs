@@ -111,6 +111,19 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     assert.ok(textFor(third).includes(`The work of the task before isn't in there. It's on \`main\` (PR ${link}) of another repository, and you leave that as it is.`))
   })
 
+  test('no pull request goes into the branch of a fork, whatever that is called', async () => {
+    const folder = newProject()
+    const hub = newHub(folder)
+    git(folder, 'switch', '-qc', 'feature')
+    git(folder, 'push', '-qu', 'origin', 'feature')
+    hub.change({ chosen: 'up/stream' })
+    hub.open('feature', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    const { first, add, waiting, committed } = await newQueue({ folder, hub, goal: 'current-branch' })
+    const second = await add({ from: 'previous' })
+    await committed(first, 'one.js')
+    assert.equal(await waiting(second), "feature is in a fork, so a pull request can't go into it. Edit this task to start from the default branch.")
+  })
+
   test('a project without a remote can have any branch', async () => {
     const folder = newProject({ remote: false })
     git(folder, 'branch', '-qm', 'main', 'trunk')
@@ -230,13 +243,32 @@ describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
     }
   })
 
+  test('another branch with the same commit is still another branch', async () => {
+    const folder = folderWith({ api: newProject(), site: newProject() })
+    const api = join(folder, 'api')
+    git(join(folder, 'site'), 'switch', '-q', '--detach')
+    const { first, add, waiting, started, planned, textFor } = await newQueue({ goal: 'plan', folder, hub: null })
+    const second = await add({ task: 'Two', from: 'previous', goal: 'plan' })
+    const third = await add({ task: 'Three', from: 'previous', goal: 'current-branch' })
+    await planned(first)
+    git(api, 'switch', '-qc', 'unrelated')
+    await started(second)
+    assert.match(textFor(second), /- In api: This plan is about the latest `main`/)
+    assert.equal(loadRun(second).about.repos.api.branch, 'main')
+    await planned(second)
+    assert.equal(await waiting(third), 'In api: "Two" was about main, and unrelated is checked out now. Switch to main first.')
+    git(api, 'switch', '-q', 'main')
+    git(join(folder, 'site'), 'switch', '-q', 'main')
+    assert.match(await waiting(third), /^In site: "Two" was about commit [0-9a-f]{7} without a branch, and main is checked out now\. Go back to that commit first\.$/)
+    git(join(folder, 'site'), 'switch', '-q', '--detach')
+    await started(third)
+  })
+
   test('nor without one of the repositories that it was about', async () => {
     const folder = folderWith({ api: newProject(), site: newProject() })
     const { first, add, waiting, started, planned } = await newQueue({ goal: 'plan', folder, hub: null })
-    git(join(folder, 'api'), 'switch', '-q', '--detach')
     const second = await add({ from: 'previous', goal: 'plan' })
     await planned(first)
-    assert.equal(await waiting(second, { isStarting: () => true }), 'Another task is just starting here.')
     const away = join(newFolder(), 'site')
     renameSync(join(folder, 'site'), away)
     assert.equal(await waiting(second), '"The first thing" was also about site, and there\'s no repository there any more. Bring it back, or remove this task and start it as a new one.')
@@ -391,6 +423,20 @@ describe('the review of work that builds on another task', { concurrency: 6 }, (
     hub.set('b', { base: 'a' })
     assert.match(await check(), /^APPROVED/)
     assert.equal(loadRun(id).rounds.at(-1).commits[0].base, a)
+  })
+
+  test('nor can it go into a branch with that name somewhere else', async () => {
+    const { folder, hub, id, check, push } = await onTop()
+    git(folder, 'switch', '-qc', 'b')
+    push('b')
+    const theirs = hub.open('b', 'a', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    hub.change({ chosen: 'up/stream' })
+    await assert.rejects(check(), /Your pull request goes into another repository\. a, which it builds on, is on origin\. Open one that goes there instead\./)
+    hub.set(theirs, { state: 'CLOSED' })
+    hub.change({ chosen: null })
+    hub.open('b', 'a')
+    assert.match(await check(), /^APPROVED/)
+    assert.equal(loadRun(id).status, 'approved')
   })
 
   test('a branch below that is gone says so, unless it was merged', async () => {

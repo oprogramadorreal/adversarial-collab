@@ -1,12 +1,12 @@
 // Adding, changing and removing tasks in the queue, and what happens after a restart or a start that went wrong.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { utimesSync } from 'node:fs'
+import { rmSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { approve, fakeOrca, git, newFolder, newProject, user, withAntigravity } from './helpers.mjs'
 import { newHub, newQueue } from './queue-helpers.mjs'
 import { chooseModel, chooseReviewers } from '../src/models.mjs'
-import { addTask, cancelTask, formOf, lastIn, oneBefore, queueAgain, queuedView, queueIn, seenBefore, tasksIn } from '../src/queue.mjs'
+import { addTask, cancelTask, changeTask, formOf, lastIn, oneBefore, queueAgain, queuedView, queueIn, seenBefore, tasksIn } from '../src/queue.mjs'
 import { changePrompt, resetPrompts, startRun } from '../src/start.mjs'
 import { allRuns, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
@@ -60,7 +60,7 @@ describe('changing the queue', { concurrency: 6 }, () => {
     const { version } = seenBefore(loadRun(second))
     await change(second, { task: 'Remove a feature' })
     const says = () => tasksIn(folder, { runs: allRuns(), isGoing: () => false, viewFor: (run) => viewOf(run), main: null }).filter(({ isQueued }) => isQueued).map(({ note }) => note)
-    const again = '"Remove a feature" was changed, and this one merges it. Edit this task to choose again.'
+    const again = '"Remove a feature" was changed or started again, and this one merges it. Edit this task to choose again.'
     assert.deepEqual(says(), ['Waits for "The first thing".', again, 'Waits for "Three, better", which waits too.'], 'long before its turn, and only there')
     assert.equal(formOf(third).after, '')
     await approved(first, 'a')
@@ -86,7 +86,7 @@ describe('changing the queue', { concurrency: 6 }, () => {
     const third = await add({ task: 'Three', goal: 'current-branch', from: 'previous' })
     const fourth = await add({ task: 'Four', when: 'merged', merge: true })
     const why = () => queuedView(loadRun(fourth), allRuns(), { isNext: false, main: null }).queued.waiting
-    const again = '"Three" was changed, and this one merges it. Edit this task to choose again.'
+    const again = '"Three" was changed or started again, and this one merges it. Edit this task to choose again.'
     // What the second one does is on the branch that would be merged, too.
     await change(second, { task: 'Two, better' })
     assert.equal(why(), again)
@@ -107,31 +107,32 @@ describe('changing the queue', { concurrency: 6 }, () => {
     assert.equal(hub.asked().length, 1)
   })
 
-  test('nor about the branch of another try', async () => {
+  test('nor about another try, which can be somewhere else', async () => {
     const orca = fakeOrca(approve)
     const folder = newProject()
     const hub = newHub(folder)
     const request = { task: 'One', lead: 'claude', reviewers: 1, goal: 'current-branch', workspace: folder }
-    const on = (branch) => {
-      git(folder, 'switch', '-qc', branch)
-      git(folder, 'push', '-qu', 'origin', branch)
-      hub.open(branch, 'main', { isDraft: false })
-    }
-    const failed = async (more) => {
-      orca.failToLaunch = 1
-      await assert.rejects(startRun({ ...request, ...more }, { orca }), /can't open/)
-      orca.failToLaunch = 0
-      return listRuns().find(({ workspace }) => workspace === folder).id
-    }
-    on('a')
-    const first = await failed()
-    const { version } = seenBefore(loadRun(first))
-    const next = await addTask({ ...request, task: 'Two', reviewers: ['codex'], goal: 'pr', when: 'merged', from: 'default', merge: true, ultracode: [], after: first, version }, { orca })
-    const second = await failed({ insteadOf: first })
-    assert.deepEqual([seenBefore(loadRun(second)).version, formOf(next.id).after], [version, second], 'the same again changes nothing')
-    on('b')
-    await startRun({ ...request, insteadOf: second }, { orca })
-    assert.equal(queuedView(loadRun(next.id), allRuns(), { isNext: true, main: null }).queued.waiting, '"One" was changed, and this one merges it. Edit this task to choose again.')
+    git(folder, 'switch', '-qc', 'a')
+    git(folder, 'push', '-qu', 'origin', 'a')
+    hub.open('a', 'main', { isDraft: false })
+    orca.failToLaunch = 1
+    await assert.rejects(startRun(request, { orca }), /can't open/)
+    orca.failToLaunch = 0
+    const first = lastIn(folder).id
+    const later = { ...request, reviewers: ['codex'], goal: 'pr', when: 'merged', from: 'default', ultracode: [], after: first, version: seenBefore(loadRun(first)).version }
+    const next = await addTask({ ...later, task: 'Two', merge: true }, { orca })
+    // The same branch, but its commits go to another repository now.
+    const other = join(newFolder(), 'other.git')
+    git(folder, 'clone', '-q', '--bare', '.', other)
+    git(folder, 'remote', 'add', 'other', other)
+    git(folder, 'config', 'branch.a.pushRemote', 'other')
+    const { id } = await startRun({ ...request, insteadOf: first }, { orca })
+    assert.deepEqual([loadRun(first).start.remote, loadRun(id).start.remote], ['origin', 'other'])
+    const why = () => queuedView(loadRun(next.id), allRuns(), { isNext: true, main: null }).queued.waiting
+    assert.equal(why(), '"One" was changed or started again, and this one merges it. Edit this task to choose again.')
+    assert.equal(formOf(next.id).after, '')
+    await changeTask(next.id, { ...later, task: 'Two', merge: true, after: id, version: seenBefore(loadRun(id)).version }, { orca })
+    assert.equal(why(), 'Waits for "One".')
   })
 
   test('a changed task starts with what was changed, and in its old place', async () => {
@@ -313,6 +314,10 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     // Or the first one got its task after all.
     await assert.rejects(startRun({ ...retry, insteadOf: lastIn(folder).id }, { orca }), again)
     assert.equal(listRuns().filter(({ workspace }) => workspace === folder).length, 1)
+    assert.equal(orca.launched.length, 2)
+    // Without its file, nobody can tell.
+    rmSync(runFolder(retry.insteadOf), { recursive: true })
+    await assert.rejects(startRun(retry, { orca }), /Nobody can tell if this task has started already\. Go back to the last task to see it\./)
     assert.equal(orca.launched.length, 2)
   })
 

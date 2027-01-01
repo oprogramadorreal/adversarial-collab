@@ -55,6 +55,11 @@ export function newHub(folder) {
       execFileSync(process.execPath, ['pr', 'merge', find(load(), head).url, ...options], { cwd: folder })
       hub.change({ asked })
     },
+    /** Gives the remote its address on GitHub, which Git reads from and pushes to as before. */
+    useAddress(address = `https://github.com/${bare.split('/').slice(-2).join('/')}.git`) {
+      git(folder, 'config', `url.${bare}.insteadOf`, address)
+      git(folder, 'remote', 'set-url', 'origin', address)
+    },
     tip: (branch) => git(bare, 'for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`) || null,
     git: (...args) => git(bare, ...args)
   }

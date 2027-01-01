@@ -39,7 +39,9 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     const old = request.insteadOf && allRuns().find(({ id }) => id === request.insteadOf)
     if (old && isOpening(old.id)) throw new Problem(`"${old.title}" is still opening its chats. Give it a moment.`)
     // The form can be from before that, for example when it was sent twice.
-    if (old && (old.replacedBy || !['failed', 'starting'].includes(old.status))) throw new Problem(`"${old.title}" has started already. Go back to the last task to see it. If you want this one too, press New task there.`)
+    if (request.insteadOf && (!old || old.replacedBy || !['failed', 'starting'].includes(old.status))) {
+      throw new Problem(`${old ? `"${old.title}" has started already.` : 'Nobody can tell if this task has started already.'} Go back to the last task to see it. If you want this one too, press New task there.`)
+    }
     if (newest?.queue && startedAt(newest) >= askedAt) throw new Problem(`"${newest.title}" has just started here from the queue. Two at once would change the same files.`)
     const team = await teamFor(request, { orca, settings })
     const ready = { ...team, ...(await placeOf(request)) }
