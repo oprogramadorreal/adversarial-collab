@@ -301,14 +301,15 @@ async function checkTheirBranch({ workspace, project: { head, branch, upstream, 
 async function pullRequestFrom({ workspace, addresses, branch, commit, known }) {
   const own = await pullRequestsFrom({ workspace, addresses, branch, isOptional: !known })
   if (!own.length) return null
-  const { url } = own.find(({ headRefOid }) => headRefOid === commit) ?? {}
+  const complete = own.filter(({ headRefOid }) => headRefOid === commit)
+  const { url } = complete.find(({ url }) => url === known) ?? complete[0] ?? {}
   if (url) return url
   throw new Problem(`${own[0].url} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
 }
 
 /** The pull requests that come from this branch at one of these addresses. Forks can have the same name, and even the same commit. */
 export async function pullRequestsFrom({ workspace, addresses, branch, state = 'open', isOptional }) {
-  const fields = 'url,state,headRefOid,headRepository,headRepositoryOwner'
+  const fields = 'url,state,headRefOid,baseRefName,headRepository,headRepositoryOwner'
   const all = JSON.parse((await gitHub(workspace, isOptional, 'pr', 'list', '--head', branch, '--state', state, '--limit', '1000', '--json', fields)) ?? '[]')
   return comingFrom(workspace, addresses, all)
 }
@@ -393,10 +394,12 @@ export async function tipOnRemote(folder, remote, branch, name = remote) {
   return listed.split('\t')[0] || null
 }
 
-/** Where a push to this remote goes, and the newest commit of a branch there. It can be another address than it's read from, and even several. */
+/** Where a push to this remote goes. It can be another address than it's read from, and even several. */
+const addressesOf = async (folder, remote) => ((await git(folder, 'remote', 'get-url', '--push', '--all', remote)) ?? '').split('\n')
+
+/** Where a push to this remote goes, and the newest commit of a branch there. */
 export async function wherePushed(folder, remote, branch) {
-  const [readFrom, pushedTo] = await Promise.all([[], ['--push', '--all']].map((which) => git(folder, 'remote', 'get-url', ...which, remote)))
-  const addresses = (pushedTo ?? '').split('\n')
+  const [readFrom, addresses] = await Promise.all([git(folder, 'remote', 'get-url', remote), addressesOf(folder, remote)])
   const tips = []
   for (const address of addresses) tips.push(await tipOnRemote(folder, !address || address === readFrom ? remote : address, branch, remote))
   return { addresses, tips }
@@ -433,16 +436,14 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
 
 /**
  * The open pull request that ends in this commit, and where its work left the branch it goes into.
- * Once a run knows its pull request, no longer seeing the repository isn't an answer. A fork can have one from a
- * branch with the same name and even the same commit, so it only counts when that's where this was pushed.
+ * Once a run knows its pull request, no longer seeing the repository isn't an answer. A fork can have a branch with the
+ * same name and even the same commit, so it only counts when it comes from where this was pushed.
  */
 async function openPullRequest(workspace, { remote, branch, commit, known }) {
-  const found = await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName,isCrossRepository,headRepository,headRepositoryOwner')
+  const found = await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName,headRepository,headRepositoryOwner')
   const open = JSON.parse(found ?? '[]')
-  const complete = open.filter(({ headRefOid }) => headRefOid === commit)
-  const isClear = complete.length === 1 && !complete[0].isCrossRepository
-  const own = isClear ? complete : await comingFrom(workspace, (await wherePushed(workspace, remote, branch)).addresses, complete)
-  const pullRequest = own.find(({ url }) => url === known) ?? own[0] ?? complete.find(({ isCrossRepository }) => !isCrossRepository)
+  const own = await comingFrom(workspace, await addressesOf(workspace, remote), open.filter(({ headRefOid }) => headRefOid === commit))
+  const pullRequest = own.find(({ url }) => url === known) ?? own[0]
   if (!pullRequest) {
     if (!open.some(({ url }) => url === known)) return null
     throw new Problem(`${known} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })

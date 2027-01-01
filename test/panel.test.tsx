@@ -1601,7 +1601,7 @@ const QUEUE = 'Queue a new task'
 const START = { label: 'Start it' }
 const FROM = { label: 'Start from' }
 const FINISH = { label: 'Finish with' }
-const before = (more = {}): Before => ({ id: running.id, title: running.title, goal: 'pr', branch: 'a', ...more })
+const before = (more = {}): Before => ({ id: running.id, version: '1', title: running.title, goal: 'pr', branch: 'a', ...more })
 const line = (id: string, title: string, more = {}): TaskLine => ({ id, title, text: 'Working', tone: 'accent', isQueued: false, note: null, chats: [], ...more })
 const inQueue = (id: string, title: string, more = {}): View => ({
   ...running, id, title, state: { text: 'Next', tone: 'accent' }, chats: [], agents: [], isFromQueue: true,
@@ -1639,7 +1639,7 @@ test('a task for the queue has the whole form, says what it waits for, and sends
   await press('Add to the queue')
   assert.deepEqual(asked('collab.queue').map(({ input }) => input), [{
     task: 'Add an XLSX export', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'pr', workspaceId: here.id, ultracode: ['A'],
-    when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: running.id, texts: {},
+    when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: running.id, version: '1', texts: {},
     chosen: { reviewers: { A: 'claude', B: 'antigravity' }, lead: { codex: { model: 'luna', effort: '' } }, A: { claude: { model: '', effort: '', ultracode: true } } }
   }])
   assert.ok(sees('Writing its own take') && !panel.find(TEXT), 'back to the task that runs')
@@ -1742,8 +1742,34 @@ test('what was chosen about one task is never about another one', async () => {
   isClean()
 })
 
+test('nor about what somebody changed it to', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before() }
+  await open(world)
+  const change = async () => {
+    await press('Back')
+    world.last = before({ version: `${world.last?.version}+` })
+    await panel.post('collab.changed', null)
+    await press(QUEUE)
+  }
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  await panel.select(FROM, 'previous')
+  await change()
+  assert.ok(!sees(/What it waits for has changed/), 'going on from its branch is fine all the same')
+  assert.equal(panel.valueOf(FROM), 'previous')
+  await panel.select(START, 'merged')
+  await panel.toggle({ label: 'Merge it for me' })
+  await change()
+  assert.ok(sees(/What it waits for has changed/))
+  assert.deepEqual([panel.valueOf(START), panel.find({ label: 'Merge it for me' })], ['finished', null])
+  await press('Add to the queue')
+  const { when, merge, version } = lastAsked('collab.queue')
+  assert.deepEqual([when, merge, version], ['finished', false, '1++'])
+  isClean()
+})
+
 test('the same goes for a task that is in the queue already', async () => {
-  const form: QueuedForm = { after: 'gone', task: 'Three', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'merged', from: 'default', merge: true, deleteBranch: true, chosen: {}, texts: {} }
+  const form: QueuedForm = { after: 'gone', version: '1', task: 'Three', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'merged', from: 'default', merge: true, deleteBranch: true, chosen: {}, texts: {} }
   await open({ run: inQueue('three', 'Three'), form, persisted: { workspace: { shown: 'three' } } })
   await press('Edit')
   assert.ok(sees(/What it waits for has changed/))
@@ -1779,7 +1805,7 @@ test('texts that are edited for a task in the queue are only for that one', asyn
   await press(QUEUE)
   await panel.type(TEXT, 'Next')
   await panel.toggle(PROMPTS)
-  assert.deepEqual(lastAsked('collab.prompts').queue, { when: 'finished', from: 'default', merge: false, deleteBranch: false, after: running.id, chosen: {}, texts: {} })
+  assert.deepEqual(lastAsked('collab.prompts').queue, { when: 'finished', from: 'default', merge: false, deleteBranch: false, after: running.id, version: '1', chosen: {}, texts: {} })
   await panel.toggle({ label: 'Lead' })
   await press('Edit')
   assert.ok(sees(/^Only this task will use this text\./))
@@ -1903,7 +1929,7 @@ test('an agent of a task that is only in the list is heard too', async () => {
 
 test('a task in the queue can be changed, with everything as it was chosen for it', async () => {
   const form: QueuedForm = {
-    after: running.id, task: 'Two, in full', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'current-branch', when: 'finished', from: 'previous', merge: false, deleteBranch: false,
+    after: running.id, version: '1', task: 'Two, in full', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'current-branch', when: 'finished', from: 'previous', merge: false, deleteBranch: false,
     chosen: { lead: { codex: { model: 'luna', effort: 'high' } } }, texts: { lead: 'Mine: {{task}}', reviewer: null }
   }
   await open({ run: inQueue('two', 'Two'), hasAntigravity: true, form, persisted: { workspace: { shown: 'two' } }, chosen: { lead: { codex: { model: 'astra', effort: 'low' } } } })
@@ -1914,7 +1940,7 @@ test('a task in the queue can be changed, with everything as it was chosen for i
   await press('Save changes')
   assert.deepEqual(lastAsked('collab.queue'), {
     runId: 'two', task: 'Two, but better', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'current-branch', workspaceId: here.id, ultracode: [],
-    when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: running.id, texts: form.texts, chosen: { ...form.chosen, reviewers: { A: 'claude', B: 'antigravity' } }
+    when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: running.id, version: '1', texts: form.texts, chosen: { ...form.chosen, reviewers: { A: 'claude', B: 'antigravity' } }
   })
   assert.ok(draws('Next in the queue'))
 
@@ -1927,7 +1953,7 @@ test('a task in the queue can be changed, with everything as it was chosen for i
 })
 
 test('a task that starts while somebody changes it says so, and the text stays', async () => {
-  const form: QueuedForm = { after: running.id, task: 'Two', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, chosen: {}, texts: {} }
+  const form: QueuedForm = { after: running.id, version: '1', task: 'Two', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, chosen: {}, texts: {} }
   const world: Parameters<typeof open>[0] = { run: inQueue('two', 'Two'), form, persisted: { workspace: { shown: 'two' } } }
   await open(world)
   await press('Edit')

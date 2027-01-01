@@ -9,7 +9,7 @@ import { chooseModel, chooseReviewers } from '../src/models.mjs'
 import { addTask, cancelTask, formOf, lastIn, oneBefore, queueAgain, queueIn, tasksIn } from '../src/queue.mjs'
 import { changePrompt, resetPrompts, startRun } from '../src/start.mjs'
 import { allRuns, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
-import { queuedViewOf, viewOf } from '../src/view.mjs'
+import { queuedViewOf, shownBefore, viewOf } from '../src/view.mjs'
 
 const titles = (runs) => runs.map(({ title }) => title)
 /** A first plan, and what else is in the queue. Plans need no repository, so they're the quick way. */
@@ -47,7 +47,7 @@ describe('changing the queue', { concurrency: 6 }, () => {
     hub.set('a', { isDraft: false })
     await cancelTask(second)
     assert.equal(await waiting(third), 'The task before this one was cancelled, and this one starts from its branch. Edit this task to choose again.')
-    await change(third, { after: first })
+    await change(third)
     await started(third)
   })
 
@@ -56,8 +56,9 @@ describe('changing the queue', { concurrency: 6 }, () => {
     const second = await add({ task: 'Fix a typo in the docs' })
     const third = await add({ task: 'Three', when: 'merged', merge: true, deleteBranch: true })
     const fourth = await add({ task: 'Four', from: 'previous' })
-    await change(third, { task: 'Three, better', after: second })
-    await change(second, { task: 'Remove a feature', after: first })
+    await change(third, { task: 'Three, better' })
+    const { version } = shownBefore(loadRun(second))
+    await change(second, { task: 'Remove a feature' })
     const says = () => tasksIn(folder, { runs: allRuns(), isGoing: () => false, viewFor: (run) => viewOf(run), main: null }).filter(({ isQueued }) => isQueued).map(({ note }) => note)
     const again = '"Remove a feature" has another text now, and this one merges it. Edit this task to choose again.'
     assert.deepEqual(says(), ['Waits for "The first thing".', again, 'Waits for "Three, better", which waits too.'], 'long before its turn, and only there')
@@ -70,7 +71,9 @@ describe('changing the queue', { concurrency: 6 }, () => {
     assert.equal(await waiting(third), again)
     assert.deepEqual([hub.asked(), Boolean(hub.tip('b'))], [[], true])
 
-    await change(third, { task: 'Three, better', after: second })
+    // A form that was open all the time doesn't know that yet.
+    await assert.rejects(change(third, { version }), /The queue has changed, and this task would come after "Remove a feature" now/)
+    await change(third, { task: 'Three, better' })
     assert.equal(formOf(third).after, second)
     await started(third)
     assert.deepEqual([hub.asked().length, hub.tip('b')], [1, null])

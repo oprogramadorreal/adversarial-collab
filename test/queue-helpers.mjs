@@ -6,10 +6,11 @@ import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { approve, commit, fakeOrca, git, newFolder, newProject, write } from './helpers.mjs'
-import { addTask, changeTask, goThrough, lastIn } from '../src/queue.mjs'
+import { addTask, changeTask, goThrough, lastIn, oneBefore } from '../src/queue.mjs'
 import { review } from '../src/review.mjs'
 import { startRun } from '../src/start.mjs'
 import { loadRun } from '../src/store.mjs'
+import { shownBefore } from '../src/view.mjs'
 
 let isThere = false
 function useStandIn() {
@@ -70,10 +71,12 @@ export async function newQueue({ goal = 'pr', task = 'The first thing', folder =
   const look = (more) => goThrough({ orca, workspaces: [{ path: folder, selector: 'here' }], quietMs: 0, ...more })
   const request = { task: 'The next thing', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, ultracode: [], workspace: folder }
   const chatOf = (id, letter = 'lead') => orca.chats.get((letter === 'lead' ? loadRun(id).lead : loadRun(id).reviewers.find((reviewer) => reviewer.letter === letter)).sessionId)
+  /** The task before, as the panel sees it at that moment. */
+  const seen = (before) => ({ after: before.id, version: shownBefore(before).version })
   return {
     folder, hub, orca, first, look, chatOf,
-    add: async (more) => (await addTask({ ...request, after: lastIn(folder).id, ...more }, { orca })).id,
-    change: (id, more) => changeTask(id, { ...request, ...loadRun(id).queue, ...more }, { orca }),
+    add: async (more) => (await addTask({ ...request, ...seen(lastIn(folder)), ...more }, { orca })).id,
+    change: (id, more) => changeTask(id, { ...request, ...loadRun(id).queue, ...seen(oneBefore(loadRun(id)).previous), ...more }, { orca }),
     /** Why this task still waits after a look. */
     waiting: async (id, more) => {
       await look(more)

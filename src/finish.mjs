@@ -3,7 +3,7 @@
 // GitHub, so nobody has to take the lead's word for it.
 import { join } from 'node:path'
 import { contains, lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, wherePushed } from './git.mjs'
-import { checksOf, findPullRequest, findReplacement, lookAtPullRequest } from './github.mjs'
+import { checksOf, findPullRequests, findReplacement, lookAtPullRequest } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
 import { shortList } from './text.mjs'
@@ -92,9 +92,10 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
   const isPullRequest = isPushed && run.goal !== 'current-branch'
 
   let tips = []
+  let others = []
   if (isPullRequest) {
     const url = pullRequestsOf(run)[repo]
-    if (!url) throw new Problem(`${title} has no pull request yet.`)
+    if (!url) throw new Problem(`${title} was approved without a pull request. Ask its lead to open one and run the review again.`)
     end.pullRequest = await lookAtPullRequest(folder, url)
     // Somebody can close one and open another for the same work.
     if (end.pullRequest.state === 'CLOSED') end.pullRequest = (await findReplacement(folder, end.pullRequest, commit)) ?? end.pullRequest
@@ -106,8 +107,13 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
     end.remote = start.remote ?? (await remoteOf(folder))
     const { addresses, ...pushed } = await wherePushed(folder, end.remote, branch)
     tips = pushed.tips
-    const url = await findPullRequest(folder, { addresses, branch, commit })
-    if (url) end.pullRequest = await lookAtPullRequest(folder, url)
+    const found = await findPullRequests(folder, { addresses, branch, commit })
+    const main = await mainBranchOf(folder, end.remote)
+    const isComplete = ({ headRefOid }) => headRefOid === commit
+    const its = found.find(({ url }) => url === pullRequestsOf(run)[repo]) ?? found.find((one) => isComplete(one) && one.baseRefName === main) ?? found.find(isComplete) ?? found[0]
+    if (its) end.pullRequest = await lookAtPullRequest(folder, its.url)
+    // The same commits can go to more than one place. After a merge, later ones there aren't about this task.
+    others = found.filter((one) => one !== its && one.state === 'OPEN' && (isComplete(one) || its.state !== 'MERGED'))
   }
 
   const { pullRequest } = end
@@ -116,6 +122,7 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
   if (!end.isMerged) await refuseIfMoved(folder, { title, branch, commit, isPushed })
   if (pullRequest) await refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine: !isPullRequest, onto: start.onto })
   else if (start.onto && run.goal !== 'current-branch') await refuseUnlessOnTop(folder, start.onto, { title, commit })
+  for (const other of others) await refuseUnlessReady(folder, other, { title, commit, isDraftFine: true, its: `Another pull request of ${title}, ${other.url},` })
   if (!end.isMerged && tips.some((tip) => tip !== commit)) throw new Problem(`${branch} on ${end.remote} is no longer the commit of ${title} that was approved, ${short(commit)}.`)
   return end
 }
@@ -133,8 +140,7 @@ async function refuseIfMoved(folder, { title, branch, commit, isPushed }) {
   if (tip && tip !== commit) throw new Problem(`${branch} has new commits since the approval of ${title}, which was for ${short(commit)}. ${AGAIN}`)
 }
 
-async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine, onto }) {
-  const its = `The pull request of ${title}`
+async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine, onto, its = `The pull request of ${title}` }) {
   const { url, state, isDraft, headRefOid, baseRefName } = pullRequest
   if (state === 'CLOSED') throw new Problem(`${its} was closed without being merged.`)
   if (headRefOid !== commit) throw new Problem(`${its} has other commits than the one that was approved, ${short(commit)}. ${AGAIN}`)

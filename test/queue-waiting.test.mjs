@@ -6,6 +6,24 @@ import { isOn, newQueue } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, resume, updateRun } from '../src/store.mjs'
 
+/**
+ * Why this task waits when `change` happens in the last moment. The queue looks four times: on its own, while nobody
+ * else may change anything, right before it switches branches, and when all is ready.
+ */
+async function whyInTheEnd({ orca, waiting }, id, change, look = 3) {
+  const { agents } = orca
+  const { length } = orca.launched
+  let looks = 0
+  orca.agents = async () => {
+    if (++looks === look) await change()
+    return agents()
+  }
+  const why = await waiting(id)
+  assert.deepEqual([looks, orca.launched.length], [look, length])
+  orca.agents = agents
+  return why
+}
+
 describe('what keeps a task waiting', { concurrency: 6 }, () => {
   test('a task that needs the user, was given up, or is paused', async () => {
     const { orca, first, add, waiting, chatOf } = await newQueue({ goal: 'plan' })
@@ -70,21 +88,42 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
   })
 
   test('a task that goes on while the next one gets ready', async () => {
-    const { orca, first, add, waiting, started, planned, chatOf } = await newQueue({ goal: 'plan' })
+    const world = await newQueue({ goal: 'plan' })
+    const { orca, first, add, waiting, started, planned, chatOf } = world
     const second = await add({ goal: 'plan' })
     await planned(first)
     const { status } = loadRun(first)
-    const checkNode = async () => {
+    const goesOn = async () => {
       chatOf(first).state = 'working'
       await updateRun(first, (run) => void (run.status = 'running'))
     }
-    assert.equal(await waiting(second, { checkNode }), '"The first thing" is still going.')
-    assert.equal(orca.launched.length, 2)
-    chatOf(first).state = 'done'
-    await updateRun(first, (run) => void (run.status = status))
+    for (const why of [() => waiting(second, { checkNode: goesOn }), () => whyInTheEnd(world, second, goesOn), () => whyInTheEnd(world, second, goesOn, 4)]) {
+      assert.equal(await why(), '"The first thing" is still going.')
+      assert.equal(orca.launched.length, 2)
+      chatOf(first).state = 'done'
+      await updateRun(first, (run) => void (run.status = status))
+    }
     // Or it was even approved again, with something else.
-    assert.equal(await waiting(second, { checkNode: () => review(first, { orca, plan: write(newFolder(), 'plan.md', '2. Something else.\n') }) }), '"The first thing" was just reviewed again.')
+    for (const look of [3, 4]) assert.equal(await whyInTheEnd(world, second, () => review(first, { orca, plan: write(newFolder(), 'plan.md', `${look}. Something else.\n`) }), look), 'Something about "The first thing" has just changed.')
     await started(second)
+  })
+
+  test('something that goes wrong in the last moment', async () => {
+    const world = await newQueue()
+    const { folder, hub, first, add, started, approved } = world
+    const second = await add()
+    const head = await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    const inTheEnd = (change) => whyInTheEnd(world, second, change)
+    assert.match(await inTheEnd(() => hub.set('a', { checks: [{ name: 'build', bucket: 'fail' }] })), /has checks that didn't pass: build/)
+    hub.set('a', { checks: [] })
+    const later = hub.git('-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit-tree', `${head}^{tree}`, '-p', head, '-m', 'Later')
+    assert.match(await inTheEnd(() => hub.git('update-ref', 'refs/heads/a', later)), /has other commits than the one that was approved/)
+    hub.git('update-ref', 'refs/heads/a', head)
+    assert.equal(isOn(folder).branch, 'a', 'and nothing was switched')
+    assert.equal(await inTheEnd(() => hub.merge('a', '--merge')), 'Something about "The first thing" has just changed.')
+    await started(second)
+    assert.equal(isOn(folder).head, hub.tip('main'), 'and then it has that')
   })
 
   test('commits that nobody approved', async () => {
@@ -200,6 +239,25 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     assert.equal(await waiting(second), 'The pull request of "The first thing" has checks that didn\'t pass: build.')
     hub.set('feature', { checks: [{ name: 'build', bucket: 'pass' }] })
     await started(second)
+  })
+
+  test('with more than one, the checks of all of them count', async () => {
+    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
+    git(folder, 'switch', '-qc', 'feature')
+    git(folder, 'push', '-qu', 'origin', 'feature')
+    await updateRun(first, (run) => void (run.start.branch = 'feature'))
+    hub.git('branch', 'release', 'main')
+    const reviewed = hub.open('feature', 'main', { checks: [{ name: 'build', bucket: 'fail' }] })
+    const second = await add({ goal: 'plan', from: 'previous' })
+    await committed(first, 'one.js')
+    const other = hub.open('feature', 'release', { checks: [{ name: 'build', bucket: 'pass' }] })
+    assert.equal(await waiting(second), 'The pull request of "The first thing" has checks that didn\'t pass: build.')
+    hub.set(reviewed, { checks: [] })
+    hub.set(other, { checks: [{ name: 'lint', bucket: 'pending' }] })
+    assert.equal(await waiting(second), `Another pull request of "The first thing", ${other}, has checks that aren't done: lint.`)
+    hub.set(other, { checks: [] })
+    await started(second)
+    assert.equal(loadRun(second).about.pullRequest, reviewed, 'and the reviewed one is still the one')
   })
 
   test('one that took the place of a closed one, and one that was merged in spite of its checks', async () => {

@@ -1,7 +1,7 @@
 // Where a task in the queue starts. It looks at everything first, and only then switches branches. It never forces,
 // stashes or discards anything: when Git refuses, or something could get lost or mixed up, the task waits.
 import { changeGit, contains, git, lookAt, mainBranchOf, remoteFor, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
-import { deleteOnGitHub, openPullRequestsWith, tipOnGitHub } from './github.mjs'
+import { deleteOnGitHub, lookAtPullRequest, openPullRequestsWith, tipOnGitHub } from './github.mjs'
 import { remoteOf } from './finish.mjs'
 import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
@@ -30,15 +30,22 @@ export async function latestMain(folder, url) {
   return { remote, branch, commit: await git(folder, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`) }
 }
 
-/** The branch that a plan was about, as it is now. */
-export async function branchAsItIs(folder, branch, needsRemote) {
+/**
+ * The branch that a plan was about, as it is now, in the words of `endOf`. `goal` is what the next task finishes with
+ * there. A plan only reads it. Commits need a branch that isn't merged yet, and a pull request one that's pushed.
+ */
+export async function branchAsItIs(folder, { branch, name = branch, pullRequest: url }, goal) {
   const commit = await tipOf(folder, branch)
-  if (!commit) throw new Problem(`The branch ${branch} is gone.`)
-  if (!needsRemote || !(await remoteOf(folder))) return { branch, name: branch, commit, remote: null }
+  if (!commit) throw new Problem(`There's no branch called ${branch} here any more.`)
+  const pullRequest = url && goal !== 'plan' ? await lookAtPullRequest(folder, url) : url ? { url } : null
+  const isFork = Boolean(pullRequest?.isCrossRepository)
+  const isMerged = pullRequest?.state === 'MERGED'
+  const end = { branch, name, commit, remote: null, pullRequest, isFork, isMerged }
+  if (goal !== 'pr' || isFork || isMerged || !(await remoteOf(folder))) return end
   const upstream = await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`)
-  const { remote } = await remoteFor(folder, { branch, upstream })
-  if ((await tipOnRemote(folder, remote, branch)) !== commit) throw new Problem(`${branch} isn't on ${remote} as it is here, so a pull request can't go into it. Push it first.`)
-  return { branch, name: branch, commit, remote }
+  const remote = url ? await remoteOf(folder, url) : (await remoteFor(folder, { branch, upstream })).remote
+  if ((await tipOnRemote(folder, remote, name)) !== commit) throw new Problem(`${branch} isn't on ${remote} as it is here, so a pull request can't go into it. Push it first.`)
+  return { ...end, remote }
 }
 
 /**

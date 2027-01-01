@@ -6,7 +6,7 @@ import {
 } from 'orca'
 import { AGENTS, canReview, reviewersFor } from './agents.mjs'
 import { fieldsOf, fitsInTheForm, LONGEST_TEXT } from './fields.mjs'
-import { canBeDeleted, canBeMerged, fitting } from './follow.mjs'
+import { canBeDeleted, canBeMerged, fitting, stillGoFor } from './follow.mjs'
 import type {
   Agent, Before, ChosenModels, Model, ModelChoice, ModelLists as Lists, OwnSettings, Pause, Prompt, QueueChoices, Refined, Refiner, Review, Role, Seat, TaskLine, View, Workspace
 } from './protocol'
@@ -19,9 +19,9 @@ type Drafts = Partial<Record<Role, string>>
 type OtherTask = { text: string; isRefined: boolean; model: string }
 /**
  * A task for the queue, while its form is open. What's chosen in there is only for this one, and changes nothing for
- * the others. `after` is the task that the start was chosen for.
+ * the others. `after` and `version` are the task that the start was chosen for.
  */
-type Queued = typeof EMPTY_FORM & QueueChoices & OwnSettings & { after: string; lead: Agent; drafts: Drafts; otherTask: OtherTask | null }
+type Queued = typeof EMPTY_FORM & QueueChoices & OwnSettings & { after: string; version: string; lead: Agent; drafts: Drafts; otherTask: OtherTask | null }
 const START: QueueChoices = { when: 'finished', from: 'default', merge: false, deleteBranch: false }
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
@@ -576,16 +576,19 @@ async function start() {
 }
 
 /**
- * When it starts and from where. These always go together, whatever was chosen first. Whoever lets one task be merged
- * hasn't said that about another one, so when it waits for another one now, that's all open again.
+ * What was chosen about its start, as long as that still goes for the task before. Whoever lets one task be merged
+ * hasn't said that about another one, or about what somebody changed it to, so then that's all open again.
  */
-const startOf = (task: Queued, before: Before) => fitting(task.after === before.id ? task : START, before.goal, task.goal) as QueueChoices
+const chosenFor = (task: Queued, before: Before) => (isStillFor(task, before) ? task : START)
+const isStillFor = (task: Queued, before: Before) => stillGoFor(task, { id: task.after, version: task.version }, before)
+/** When it starts and from where. These always go together, whatever was chosen first. */
+const startOf = (task: Queued, before: Before) => fitting(chosenFor(task, before), before.goal, task.goal) as QueueChoices
 
 /** Prompts that somebody is still editing for this task, or that are just being checked. They would be gone with the form. */
 const hasUnsaved = () => Object.entries(own()?.drafts ?? {}).some(([role, text]) => text !== read(prompts)?.find((prompt) => prompt.role === role)?.text)
 
 /** What makes a task in the queue different from a new one. */
-const queueSettings = (task: Queued, before: Before) => ({ ...startOf(task, before), after: before.id, chosen: task.chosen, texts: task.texts })
+const queueSettings = (task: Queued, before: Before) => ({ ...startOf(task, before), after: before.id, version: before.version, chosen: task.chosen, texts: task.texts })
 
 /** Adds the task in the form to the queue, or saves what was changed about it. */
 async function queue() {
@@ -789,7 +792,7 @@ function forgetForm(id: string) {
 /** The form for one more task. It starts with what every new task has now, unless somebody was writing one already. */
 function queueNewTask() {
   if (!own(NEW)?.task.trim()) {
-    changeOwn(NEW, { ...EMPTY_FORM, ...START, after: read(last)?.id ?? '', lead: read(lead), chosen: without(read(chosen), ['refiner']), texts: {}, drafts: {}, otherTask: null })
+    changeOwn(NEW, { ...EMPTY_FORM, ...START, after: read(last)?.id ?? '', version: read(last)?.version ?? '', lead: read(lead), chosen: without(read(chosen), ['refiner']), texts: {}, drafts: {}, otherTask: null })
   }
   openForm(NEW)
 }
@@ -1037,7 +1040,7 @@ function StartOfQueued({ of: task, before }: { of: Queued; before: Before }) {
   const { when, from, merge, deleteBranch } = startOf(task, before)
   const defaultBranch = nameOr(read(main), 'the default branch')
   const change = (choices: Partial<QueueChoices>) => {
-    changeOwn(read(queueing), { ...(task.after === before.id ? {} : START), ...choices, after: before.id })
+    changeOwn(read(queueing), { ...(isStillFor(task, before) ? {} : START), ...choices, after: before.id, version: before.version })
     refreshPrompts()
   }
   const isPlan = before.goal === 'plan'
@@ -1115,7 +1118,7 @@ function endingsFor(before: Before | null) {
 }
 
 /** What it is about, and that it's for later. */
-function HeadOfQueued({ of: { after }, before }: { of: Queued; before: Before | null }) {
+function HeadOfQueued({ of: task, before }: { of: Queued; before: Before | null }) {
   const isNew = read(queueing) === NEW
   return (
     <>
@@ -1123,7 +1126,7 @@ function HeadOfQueued({ of: { after }, before }: { of: Queued; before: Before | 
         <Heading level={2}>{isNew ? 'Queue a new task' : 'Change a task in the queue'}</Heading>
         {before ? <Text muted size="xs">{`Nothing starts now. It waits for "${before.title}", and then it starts on its own.`}</Text> : null}
       </Stack>
-      {before && before.id !== after ? <Text size="sm">What it waits for has changed, so choose again when it starts and from where.</Text> : null}
+      {before && !isStillFor(task, before) ? <Text size="sm">What it waits for has changed, so choose again when it starts and from where.</Text> : null}
       {before ? null : (
         <Callout tone="warning" title={isNew ? "There's nothing to wait for" : "This can't be changed any more"}>
           <Text>{isNew ? 'No task has started here yet. Go back, and start this one as a new task.' : 'It has started, or it was removed, or what it waited for is gone. What you wrote is still here, so you can copy it.'}</Text>

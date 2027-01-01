@@ -168,7 +168,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const ofFork = () => hub.open('a', 'main', { isDraft: false, isCrossRepository: true, headRepositoryOwner: { login: 'somebody' } })
     const old = ofFork()
     assert.match(await review(first, { orca }), /^APPROVED/)
-    assert.match(await waiting(second), /has no pull request yet/)
+    assert.match(await waiting(second), /was approved without a pull request\. Ask its lead to open one and run the review again\./)
     const own = hub.open('a', 'main', { isDraft: false, checks: [{ name: 'build', bucket: 'fail' }] })
     const other = ofFork()
     assert.match(await review(first, { orca }), /^APPROVED/)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, fakeGitHub, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
 import { changedRepos, commitToReview, EMPTY_TREE, lookAt, lookInside, reposIn } from '../src/git.mjs'
@@ -169,7 +169,7 @@ describe('the commit to review', { concurrency: 4 }, () => {
   }
 
   test('is compared with the base of its open pull request', async () => {
-    const { folder, main, release, link, run, has, found } = await onGitHub()
+    const { folder, main, release, link, compared, run, has, found } = await onGitHub()
     assert.deepEqual(await found({}), [release, link])
     assert.deepEqual(await found(), [main, null])
     // Somebody else's branch can have the same name. This commit is what counts.
@@ -178,11 +178,20 @@ describe('the commit to review', { concurrency: 4 }, () => {
     assert.deepEqual(await found(other, {}), [release, link])
 
     // A fork can even have the same commit. Then it's about where the branch was pushed.
-    const [owner, name] = git(folder, 'remote', 'get-url', 'origin').split(/[/\\]/).slice(-2).map((part) => part.replace(/\.git$/, ''))
-    const from = (login, more) => ({ isCrossRepository: true, headRepository: { name }, headRepositoryOwner: { login }, ...more })
-    const fork = from('somebody', { url: `${link}3`, baseRefName: 'main' })
-    assert.deepEqual(await found(fork, from(owner, { isCrossRepository: false })), [release, link])
-    assert.deepEqual(await found(fork, from(owner)), [release, link], 'also when this is a fork too')
+    const fork = { url: `${link}3`, baseRefName: 'main', headRepositoryOwner: { login: 'somebody' } }
+    assert.deepEqual(await found(fork, {}), [release, link])
+    assert.deepEqual(await found(fork), [main, null], 'also when nobody opened one for this branch')
+    // And the other way around, when this one is in a fork.
+    const mine = join(newFolder(), 'mine.git').replaceAll('\\', '/')
+    const login = basename(dirname(mine))
+    compared[`repos/${login}/mine`] = `${login}/mine`
+    git(folder, 'clone', '-q', '--bare', '.', mine)
+    git(folder, 'remote', 'add', 'mine', mine)
+    git(folder, 'push', '-qu', 'mine', 'feature')
+    const ofMine = { ...fork, baseRefName: 'release/1.0', headRepository: { name: 'mine' }, headRepositoryOwner: { login } }
+    assert.deepEqual(await found({}), [main, null])
+    assert.deepEqual(await found({}, ofMine), [release, ofMine.url])
+    git(folder, 'branch', '-q', '--set-upstream-to', 'origin/feature')
 
     // Right after a push, GitHub can still show the commit before.
     has({ headRefOid: main })

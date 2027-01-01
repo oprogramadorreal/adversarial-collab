@@ -145,12 +145,13 @@ export function projectOnGitHub() {
   git(folder, 'switch', '-qc', 'feature')
   const id = work(folder)
   const link = 'https://github.com/a/b/pull/1'
-  const compared = { [`repos/a/b/compare/release%2F1.0...${id}`]: release, [`repos/a/b/compare/main...${id}`]: main }
+  const [login, name] = git(folder, 'remote', 'get-url', 'origin').split('/').slice(-2)
+  const compared = { [`repos/a/b/compare/release%2F1.0...${id}`]: release, [`repos/a/b/compare/main...${id}`]: main, [`repos/${login}/${name}`]: `${login}/${name}` }
   const has = (...some) => {
-    const pullRequests = some.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', ...more }))
+    const pullRequests = some.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', headRepository: { name }, headRepositoryOwner: { login }, ...more }))
     write(folder, '.git/github', JSON.stringify({ pullRequests, compared }))
   }
-  return { folder, main, release, link, has }
+  return { folder, main, release, link, compared, has }
 }
 
 export const user = (text) => ({ kind: 'message', role: 'user', text })

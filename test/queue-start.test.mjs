@@ -61,6 +61,28 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     assert.equal(hub.tip('release'), release)
   })
 
+  test('a plan in between changes nothing about the branch and its pull request', async () => {
+    const { folder, hub, orca, first, add, waiting, started, planned } = await newQueue()
+    const second = await add({ task: 'Two', goal: 'plan', from: 'previous' })
+    const third = await add({ task: 'Three', from: 'previous' })
+    // It has another name on GitHub.
+    git(folder, 'switch', '-qc', 'a')
+    const head = commit(folder, 'a.js', 'export {}\n')
+    git(folder, 'push', '-qu', 'origin', 'a:me/a')
+    const pullRequest = hub.open('me/a', 'main', { isDraft: false })
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    await started(second)
+    await planned(second)
+    const main = hub.tip('main')
+    hub.merge('me/a', '--merge')
+    assert.equal(await waiting(third), "me/a was merged into main already, so what's added to it now would never get there. Edit this task to start from main.")
+    hub.git('update-ref', 'refs/heads/main', main)
+    hub.set('me/a', { state: 'OPEN', headRefOid: undefined, mergeCommit: null })
+    await started(third)
+    assert.deepEqual(loadRun(third).start.onto, { branch: 'a', name: 'me/a', remote: 'origin', commit: head, pullRequest })
+    assert.deepEqual(isOn(folder), { branch: 'a', head })
+  })
+
   test('it never takes uncommitted work along, except what was there before', async () => {
     const folder = newProject()
     write(folder, 'notes.txt', 'mine, from before')
@@ -175,6 +197,9 @@ describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
     commit(inRepo('api'), 'feature.js', 'export {}\n')
     git(inRepo('api'), 'push', '-qu', 'origin', 'feature')
     assert.match(await review(first, { orca, repos: ['api'] }), /^APPROVED/)
+    // Somebody else's work, which this folder doesn't have yet.
+    const old = hub.tip('main')
+    hub.git('update-ref', 'refs/heads/main', hub.git('-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit-tree', `${old}^{tree}`, '-p', old, '-m', 'Newer'))
 
     await started(second)
     assert.deepEqual([loadRun(second).about.repos.api.branch, loadRun(second).about.repos.api.head], ['main', hub.tip('main')])
@@ -185,7 +210,29 @@ describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
     await planned(third)
     assert.equal(await waiting(fourth), 'In api: "Three" was about main, and feature is checked out now. Switch to main first.')
     git(inRepo('api'), 'switch', '-q', 'main')
+    assert.equal(await waiting(fourth), `In api: "Three" was about commit ${hub.tip('main').slice(0, 7)}, and main doesn't have that here. Bring it up to date first.`)
+    git(inRepo('api'), 'merge', '-q', '--ff-only', 'origin/main')
     await started(fourth)
+  })
+
+  test('a plan in between does not lose the pull request that the next one goes on top of', async () => {
+    const folder = folderWith({ api: newProject(), site: newProject() })
+    const inRepo = (name) => join(folder, name)
+    const hub = newHub(inRepo('api'))
+    newHub(inRepo('site'))
+    const { orca, first, add, started, planned, textFor } = await newQueue({ folder, hub: null })
+    const second = await add({ task: 'Two', goal: 'plan', from: 'previous' })
+    const third = await add({ task: 'Three', from: 'previous' })
+    git(inRepo('api'), 'switch', '-qc', 'a')
+    commit(inRepo('api'), 'a.js', 'export {}\n')
+    git(inRepo('api'), 'push', '-qu', 'origin', 'a')
+    const link = hub.open('a', 'main', { isDraft: false })
+    assert.match(await review(first, { orca, repos: ['api'] }), /^APPROVED/)
+    await started(second)
+    await planned(second)
+    await started(third)
+    assert.ok(textFor(third).includes(`- In api: It builds on the branch that the plan was about. That's \`a\` (PR ${link})`))
+    assert.equal(loadRun(third).start.repos.api.onto.pullRequest, link)
   })
 
   test('only what the task before changed has to be merged', async () => {

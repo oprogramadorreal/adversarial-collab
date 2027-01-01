@@ -383,7 +383,7 @@ test('the shortcut opens the panel', async () => {
 
 // ---- The queue -----------------------------------------------------------------------------------
 
-const queued = { task: 'The next thing', lead: 'claude' as const, reviewers: ['codex' as const], goal: 'plan', when: 'finished' as const, from: 'previous' as const, merge: false, deleteBranch: false, chosen: {}, texts: {}, ultracode: [], workspaceId: 'identity:0' }
+const queued = { task: 'The next thing', lead: 'claude' as const, reviewers: ['codex' as const], goal: 'plan', when: 'finished' as const, from: 'previous' as const, merge: false, deleteBranch: false, version: '', chosen: {}, texts: {}, ultracode: [], workspaceId: 'identity:0' }
 /** As its review leaves it. */
 const approve = (id: string) => updateRun(id, (run: any) => {
   run.status = 'approved'
@@ -396,7 +396,8 @@ test('a task in the queue starts on its own when the one before is over, in its 
   const first = await worker.request('collab.start', { ...request, workspaceId: 'identity:0' })
   await until(() => isRunning(first.id))
   const { last } = await worker.request('collab.look', {})
-  assert.deepEqual(last, { id: first.id, title: 'Add a CSV export', goal: 'plan', branch: null })
+  assert.match(last?.version ?? '', /^\w{16}$/)
+  assert.deepEqual({ ...last, version: '' }, { id: first.id, version: '', title: 'Add a CSV export', goal: 'plan', branch: null })
   const { id } = await worker.request('collab.queue', { ...queued, after: first.id })
   await until(() => loadRun(id).queue.waiting !== null)
 
@@ -459,7 +460,7 @@ test('a task in the queue can be seen, changed and taken out through the panel',
   await worker.request('collab.queue', { ...queued, runId: id, after: first.id, task: 'Something better', texts: { reviewer: 'Mine: {{task}} {{rules}}' } })
   const form = await worker.request('collab.queued', { runId: id })
   assert.deepEqual([form.task, form.texts.reviewer, form.texts.lead, form.from], ['Something better', 'Mine: {{task}} {{rules}}', null, 'previous'])
-  const [lead, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: ['codex'], goal: 'plan', workspaceId: 'identity:0', queue: { when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: first.id, chosen: {}, texts: form.texts } })
+  const [lead, reviewer] = await worker.request('collab.prompts', { lead: 'claude', reviewers: ['codex'], goal: 'plan', workspaceId: 'identity:0', queue: { when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: first.id, version: '', chosen: {}, texts: form.texts } })
   assert.deepEqual([lead.isOwn, reviewer.isOwn], [false, true])
   assert.match(reviewer.results[0].text, /^Mine: .*This task waited in a queue behind another one, "Add a CSV export"/s)
 

@@ -1,6 +1,8 @@
 // What the panel says about a run. It's told what Orca and Git know, and calls neither.
+import { createHash } from 'node:crypto'
 import { AGENTS } from './agents.mjs'
 import { isDone } from './delivery.mjs'
+import { kindOf } from './follow.mjs'
 import { withoutVerdict } from './review.mjs'
 import { branchesOf, commitsOf, pullRequestsOf, startedAt, stopsOf } from './store.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
@@ -128,12 +130,15 @@ export function queuedViewOf(run, { previous, again, isNext, main }) {
   }
 }
 
+/** Another one when somebody changes the text of a task, or what it finishes with. */
+export const versionOf = ({ task, goal }) => createHash('sha256').update(`${kindOf(goal)}\n${task}`).digest('hex').slice(0, 16)
+
 /** The task before another one, for the form. `branch` is only there when it's known already. */
 export function shownBefore(run) {
   if (!run) return null
   const round = approvedRound(run)
   const branch = (round && commitsOf(run, round)[0]?.branch) ?? run.about?.branch ?? (run.goal === 'current-branch' ? run.start?.branch : null)
-  return { id: run.id, title: run.title, goal: run.goal, branch: branch ?? null }
+  return { id: run.id, version: versionOf(run), title: run.title, goal: run.goal, branch: branch ?? null }
 }
 
 const NOTHING_YET = {

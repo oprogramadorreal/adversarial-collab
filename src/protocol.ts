@@ -21,11 +21,12 @@ export type QueueChoices = { when: 'finished' | 'merged'; from: 'default' | 'pre
 /** Settings that belong to one task. `texts` has the prompts that are edited for it, with null for the original. One that isn't there is as in every new task. */
 export type OwnSettings = { chosen: ChosenModels; texts: Partial<Record<Role, string | null>> }
 /** The task that another one waits for. `branch` is null until it's known. */
-export type Before = { id: string; title: string; goal: string; branch: string | null }
-/** `after` is the task that the user saw as the one before. */
-export type QueueRequest = Choices & QueueChoices & OwnSettings & { workspaceId: string; runId?: string; after: string; task: string; ultracode: Seat[] }
-/** Here, `after` is empty when the start has to be chosen again, because it was about another task or another text. */
-export type QueuedForm = Choices & QueueChoices & OwnSettings & { after: string; task: string }
+/** `version` is another one when somebody changed what that task should do. */
+export type Before = { id: string; version: string; title: string; goal: string; branch: string | null }
+/** `after` and `version` are the task that the user saw as the one before. */
+export type QueueRequest = Choices & QueueChoices & OwnSettings & { workspaceId: string; runId?: string; after: string; version: string; task: string; ultracode: Seat[] }
+/** Here, they're the task that the start was chosen for. `after` is empty when it has to be chosen again. */
+export type QueuedForm = Choices & QueueChoices & OwnSettings & { after: string; version: string; task: string }
 /** A line in the list of tasks. `note` says why a task in the queue is waiting. */
 export type TaskLine = { id: string; title: string; text: string; tone: Tone; isQueued: boolean; note: string | null; chats: string[] }
 
@@ -121,7 +122,7 @@ declare module 'orca' {
     /** Remembers who reviews in every new task. */
     'collab.chooseReviewers': { input: { A: Agent; B: Agent }; output: null }
     /** `queue` is there for a task that starts later, with its own settings. */
-    'collab.prompts': { input: Choices & { workspaceId: string; queue?: QueueChoices & OwnSettings & { after: string } }; output: Prompt[] }
+    'collab.prompts': { input: Choices & { workspaceId: string; queue?: QueueChoices & OwnSettings & { after: string; version: string } }; output: Prompt[] }
     /** Refuses a text that wouldn't work. Otherwise it's how the text is kept, or null when it's the original. */
     'collab.checkPrompt': { input: { role: Role; text: string }; output: string | null }
     /** Every new task uses this text from now on. Refuses one that wouldn't work. */

@@ -11,16 +11,16 @@ export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(
 const isOnGitHub = (address) => /(^|[@/.])(github\.com|[\w-]+\.ghe\.com)[/:]/i.test(address)
 
 /**
- * The link of the pull request that comes from this branch at one of these addresses: the open one, or else one
- * that was merged with this commit. Null when there's none. No answer only means none when the project is somewhere
- * else, because otherwise nobody knows if there are checks to wait for.
+ * The pull requests that come from this branch at one of these addresses, as far as they matter: those that are open,
+ * and those that were merged with this commit. No answer only means none when the project is somewhere else, because
+ * otherwise nobody knows if there are checks to wait for.
  */
-export async function findPullRequest(folder, { addresses, branch, commit }) {
+export async function findPullRequests(folder, { addresses, branch, commit }) {
   const own = await pullRequestsFrom({ workspace: folder, addresses, branch, state: 'all' }).catch((error) => {
     if (!addresses.some(isOnGitHub) && /isn't installed|known GitHub host/.test(error.message)) return []
     throw error
   })
-  return (withCommit(own, commit) ?? own.find(({ state }) => state === 'OPEN'))?.url ?? null
+  return own.filter(({ state, headRefOid }) => state === 'OPEN' || (state === 'MERGED' && headRefOid === commit))
 }
 
 /** The one that ends in this commit: an open one, or else one that was merged. */

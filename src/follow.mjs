@@ -25,5 +25,16 @@ export function fitting({ when, from, merge, deleteBranch }, goalBefore, goal) {
   }
 }
 
+/** Without a remote, a pull request turns into a branch. It's still the same choice. */
+export const kindOf = (goal) => (goal === 'branch' ? 'pr' : goal)
+
+/**
+ * Whether choices that were made about one task still go for the one that's before now. Both are { id, version }, and
+ * the version is another one when somebody changed what that task should do. Going on from its branch is fine all the
+ * same. But whoever lets something be merged or deleted means the task as it was.
+ */
+export const stillGoFor = ({ merge, deleteBranch }, chosenFor, before) =>
+  chosenFor.id === before.id && (chosenFor.version === before.version || !(merge || deleteBranch))
+
 /** Whether these choices are about the task before, and not only about when it's over. Then they don't fit just any other one. */
 export const isAboutTheOneBefore = ({ when, from }) => when === 'merged' || from === 'previous'

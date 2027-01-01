@@ -74,7 +74,7 @@ const seeing = (run: View | null, more = {}) => ({
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 
-const before: Before = { id: working.id, title: working.title, goal: 'pr', branch: 'csv-export' }
+const before: Before = { id: working.id, version: '1', title: working.title, goal: 'pr', branch: 'csv-export' }
 const inQueue: View = {
   ...working, id: 'xlsx-5e6f', title: 'Add an Excel export next to it', startedAt: ago(3), state: { text: 'Next', tone: 'accent' }, chats: [], agents: [], pullRequests: [], isFromQueue: true,
   queued: {
@@ -98,7 +98,7 @@ const queueing = (more = {}, id = 'new', seen = {}) => ({
   persisted: {
     workspace: {
       queueing: id, ...(id === 'new' ? {} : { shown: id }),
-      queued: { [id]: { after: before.id, task: 'Add an Excel export next to it.', reviewers: '2', goal: 'pr', lead: 'claude', chosen: { reviewers: { A: 'antigravity', B: 'codex' } }, texts: {}, drafts: {}, otherTask: null, when: 'finished', from: 'default', merge: false, deleteBranch: false, ...more } }
+      queued: { [id]: { after: before.id, version: before.version, task: 'Add an Excel export next to it.', reviewers: '2', goal: 'pr', lead: 'claude', chosen: { reviewers: { A: 'antigravity', B: 'codex' } }, texts: {}, drafts: {}, otherTask: null, when: 'finished', from: 'default', merge: false, deleteBranch: false, ...more } }
     }
   }
 })
