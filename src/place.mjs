@@ -8,15 +8,12 @@ import { shortList } from './text.mjs'
 
 /**
  * Which branch is the default one right now. The remote says so, because it can be another one than this folder
- * knows. `url` is a pull request in the repository that counts, when there's more than one remote.
+ * knows. Without a remote, there can be none. `url` is a pull request in the repository that counts, when there's
+ * more than one remote.
  */
 export async function mainNow(folder, url) {
   const remote = await remoteOf(folder, url)
-  if (!remote) {
-    const branch = await mainBranchOf(folder)
-    if (!branch) throw new Problem("This project has no remote and no branch called main or master, so it isn't clear where to start.")
-    return { remote, branch }
-  }
+  if (!remote) return { remote, branch: await mainBranchOf(folder) }
   const branch = (await git(folder, 'ls-remote', '--symref', remote, 'HEAD'))?.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1]
   if (!branch) throw new Problem(`Couldn't ask ${remote} for its default branch.`, { isTemporary: true })
   return { remote, branch }
@@ -25,6 +22,7 @@ export async function mainNow(folder, url) {
 /** The same with its newest commit, which is here after that. */
 export async function latestMain(folder, url) {
   const { remote, branch } = await mainNow(folder, url)
+  if (!branch) throw new Problem("This project has no remote and no branch called main or master, so it isn't clear where to start.")
   if (!remote) return { remote, branch, commit: await tipOf(folder, branch) }
   await changeGit(folder, `Couldn't get the latest ${branch} from ${remote}.`, 'fetch', '--quiet', remote, trackingSpec(remote, branch))
   return { remote, branch, commit: await git(folder, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`) }

@@ -6,11 +6,10 @@ import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { approve, commit, fakeOrca, git, newFolder, newProject, write } from './helpers.mjs'
-import { addTask, changeTask, goThrough, lastIn, oneBefore } from '../src/queue.mjs'
+import { addTask, changeTask, goThrough, lastIn, oneBefore, seenBefore } from '../src/queue.mjs'
 import { review } from '../src/review.mjs'
 import { startRun } from '../src/start.mjs'
 import { loadRun } from '../src/store.mjs'
-import { shownBefore } from '../src/view.mjs'
 
 let isThere = false
 function useStandIn() {
@@ -41,9 +40,9 @@ export function newHub(folder) {
     open(head, base, more = {}) {
       const now = load()
       const number = now.pulls.length + 1
-      const url = `https://github.com/${bare.split('/').slice(-2).join('/')}/pull/${number}`
-      save({ ...now, pulls: [...now.pulls, { number, url, head, base, state: 'OPEN', isDraft: true, checks: [], ...more }] })
-      return url
+      const pull = { number, url: `https://github.com/${bare.split('/').slice(-2).join('/')}/pull/${number}`, head, base, state: 'OPEN', isDraft: true, checks: [], ...more }
+      save({ ...now, pulls: [...now.pulls, pull] })
+      return pull.url
     },
     set(head, more) {
       const now = load()
@@ -72,7 +71,7 @@ export async function newQueue({ goal = 'pr', task = 'The first thing', folder =
   const request = { task: 'The next thing', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, ultracode: [], workspace: folder }
   const chatOf = (id, letter = 'lead') => orca.chats.get((letter === 'lead' ? loadRun(id).lead : loadRun(id).reviewers.find((reviewer) => reviewer.letter === letter)).sessionId)
   /** The task before, as the panel sees it at that moment. */
-  const seen = (before) => ({ after: before.id, version: shownBefore(before).version })
+  const seen = (before) => ({ after: before.id, version: seenBefore(before).version })
   return {
     folder, hub, orca, first, look, chatOf,
     add: async (more) => (await addTask({ ...request, ...seen(lastIn(folder)), ...more }, { orca })).id,
@@ -113,6 +112,24 @@ export async function newQueue({ goal = 'pr', task = 'The first thing', folder =
     /** What an agent got when its chat opened. */
     textFor: (id, letter = 'lead') => chatOf(id, letter).prompt
   }
+}
+
+/**
+ * Why this task waits when `change` happens in the last moment. The queue looks four times: on its own, while nobody
+ * else may change anything, right before it switches branches, and when all is ready.
+ */
+export async function whyInTheEnd({ orca, waiting }, id, change, look = 3) {
+  const { agents } = orca
+  const { length } = orca.launched
+  let looks = 0
+  orca.agents = async () => {
+    if (++looks === look) await change()
+    return agents()
+  }
+  const why = await waiting(id)
+  assert.deepEqual([looks, orca.launched.length], [look, length])
+  orca.agents = agents
+  return why
 }
 
 /** A first task with its pull request ready, and one that waits for it to be merged. */

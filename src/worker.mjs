@@ -9,11 +9,11 @@ import { addCommand, hasCommand, removeCommand } from './install.mjs'
 import { chooseModel, chooseReviewers, chosenModels } from './models.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { addTask, cancelTask, changeTask, formOf, goThrough, lastIn, placeLater, queueAgain, queueIn, queuedView, settingsOf, tasksIn } from './queue.mjs'
+import { addTask, cancelTask, changeTask, formOf, goThrough, lastIn, placeLater, queueAgain, queueIn, queuedView, seenBefore, settingsOf, tasksIn } from './queue.mjs'
 import { refine, refined } from './refine.mjs'
 import { changePrompt, checkPrompt, editedPrompts, resetPrompts, seePrompts, settingsNow, startRun } from './start.mjs'
 import { allRuns, commitsOf, isIn, listRuns, loadRun, resume, runsFolder } from './store.mjs'
-import { approvedRound, isStuck, pauseOf, reviewsOf, shownBefore, viewOf } from './view.mjs'
+import { approvedRound, isStuck, pauseOf, reviewsOf, viewOf } from './view.mjs'
 
 let watcher
 let queues
@@ -57,7 +57,7 @@ export const workerWith = (cli, { everyMs = 30_000, quietMs } = {}) => (orca) =>
       viewFor: (other) => (other === picked ? run : viewOf(other, { chats }))
     })
     if (tasks.some(({ isQueued }) => isQueued)) queues.lookSoon()
-    return { ...here, run, paused: runs.map(pauseOf).filter(Boolean), tasks, last: shownBefore(lastIn(path, all)), main }
+    return { ...here, run, paused: runs.map(pauseOf).filter(Boolean), tasks, last: seenBefore(lastIn(path, all), all), main }
   })
 
   orca.panels.handle('collab.models', async ({ workspaceId }) => {

@@ -6,7 +6,8 @@
  * `before` is what the run remembers about that: { title, plan, places }. `plan` is the file with its approved
  * plan. Each place is a repository: { repo, from, branch, commit, main, isHere, pullRequest, work }. `from` is
  * `default` or `previous`, `pullRequest` the one of the branch that this starts from, and `work` is where the
- * task before left its commits: { branch, pullRequest, isMerged }, or null when it was a plan.
+ * task before left its commits: { branch, pullRequest, isMerged, isHere }, or null when it was a plan. `isHere` is
+ * whether this one starts with them.
  */
 export function handover(role, goal, { title, plan, places }) {
   const intro = `This task waited in a queue behind another one, "${title}", which is finished.${plan ? ` Its approved plan is in ${plan}.` : ''}`
@@ -38,8 +39,8 @@ const at = (commit) => `commit ${/^[0-9a-f]{40}$/.test(commit) ? commit.slice(0,
 function whereItsWorkIs({ work, main }, isLead) {
   if (!work) return ''
   if (work.isMerged) return `It has the work of the task before, which was merged${work.pullRequest ? ` with PR ${work.pullRequest}` : ''}.`
-  if (work.branch === main) return 'It has the work of the task before.'
-  return `The work of the task before isn't in there. It's on ${named(work.branch, work.pullRequest)}, and ${isLead ? 'you leave that as it is' : 'that has to stay as it is'}.`
+  if (work.isHere) return 'It has the work of the task before.'
+  return `The work of the task before isn't in there. It's on ${named(work.branch, work.pullRequest)}${work.branch === main ? ' of another repository' : ''}, and ${isLead ? 'you leave that as it is' : 'that has to stay as it is'}.`
 }
 
 const WORDS = {

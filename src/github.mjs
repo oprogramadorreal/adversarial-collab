@@ -1,37 +1,41 @@
 // What GitHub says about a pull request that a task in the queue waits for, and the one thing it's asked to do:
 // merge exactly the commit that was approved, and delete its branch after that. Orca has no command for either, so
 // it's GitHub's own command line. Both are always about the repository in the pull request's own address.
-import { ghProgram, gitHub, pullRequestsFrom, repositoryOf, run } from './git.mjs'
+import { ghProgram, git, gitHub, pullRequestsFrom, remotesOf, repositoryOf, run } from './git.mjs'
 import { Problem } from './problem.mjs'
 
-const FIELDS = 'url,state,isDraft,headRefOid,headRefName,headRepository,headRepositoryOwner,baseRefName,isCrossRepository,mergeCommit,mergeStateStatus'
+const FIELDS = 'url,state,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository,mergeStateStatus'
 
 export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(folder, false, 'pr', 'view', url, '--json', FIELDS))
 
-const isOnGitHub = (address) => /(^|[@/.])(github\.com|[\w-]+\.ghe\.com)[/:]/i.test(address)
+/** The repository at this address, if that's on GitHub, like github.com/owner/name. SSH settings can add something to the host, for a second account. */
+function onGitHub(address) {
+  const [, host, name] = /(?:^|[@/.])(github\.com|[\w-]+\.ghe\.com)(?:-[\w.-]+)?(?::\d+(?=\/[^/]+\/))?[/:]+([^/]+\/[^/]+?)(?:\.git)?\/*$/i.exec(address) ?? []
+  return host && `${host}/${name}`.toLowerCase()
+}
+
+/** The repositories on GitHub that this folder knows. Their addresses can be there as Git has them, or as it rewrites them. */
+async function repositoriesOf(folder) {
+  const listed = ((await git(folder, 'remote', '-v')) ?? '').split('\n').map((line) => line.split(/\t| \(/)[1] ?? '')
+  return new Set([...(await remotesOf(folder)).map(({ url }) => url), ...listed].map(onGitHub).filter(Boolean))
+}
 
 /**
  * The pull requests that come from this branch at one of these addresses, as far as they matter: those that are open,
- * and those that were merged with this commit. No answer only means none when the project is somewhere else, because
- * otherwise nobody knows if there are checks to wait for.
+ * and those that were merged with this commit. They can go into any repository that the folder knows, and gh only
+ * chooses one. No answer only means none when the project is somewhere else, because otherwise nobody knows if
+ * there are checks to wait for.
  */
 export async function findPullRequests(folder, { addresses, branch, commit }) {
-  const own = await pullRequestsFrom({ workspace: folder, addresses, branch, state: 'all' }).catch((error) => {
-    if (!addresses.some(isOnGitHub) && /isn't installed|known GitHub host/.test(error.message)) return []
+  const ask = (into) => pullRequestsFrom({ workspace: folder, addresses, branch, state: 'all', into }).catch((error) => {
+    // A remote can be there long after its repository is gone.
+    const isGone = into && /Could not resolve to a Repository/i.test(error.message)
+    if (isGone || (!addresses.some(onGitHub) && /isn't installed|known GitHub host/.test(error.message))) return []
     throw error
   })
-  return own.filter(({ state, headRefOid }) => state === 'OPEN' || (state === 'MERGED' && headRefOid === commit))
-}
-
-/** The one that ends in this commit: an open one, or else one that was merged. */
-const withCommit = (all, commit) => ['OPEN', 'MERGED'].map((wanted) => all.find(({ state, headRefOid }) => state === wanted && headRefOid === commit)).find(Boolean)
-
-/** The pull request that took the place of this one, with the same branch in the same repository, and the same commit. */
-export async function findReplacement(folder, old, commit) {
-  const { url, headRefName } = old
-  const placeOf = ({ isCrossRepository, headRepository, headRepositoryOwner }) => (isCrossRepository ? `${headRepositoryOwner?.login}/${headRepository?.name}` : 'the same')
-  const all = JSON.parse(await gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(url), '--head', headRefName, '--state', 'all', '--json', FIELDS))
-  return withCommit(all.filter((one) => placeOf(one) === placeOf(old)), commit) ?? null
+  const lists = await Promise.all([undefined, ...(await repositoriesOf(folder))].map(ask))
+  const all = new Map(lists.flat().map((one) => [one.url, one]))
+  return [...all.values()].filter(({ state, headRefOid }) => state === 'OPEN' || (state === 'MERGED' && headRefOid === commit))
 }
 
 /** What its repository is like right now: its ID, its default branch, and how it usually merges. */
@@ -98,9 +102,13 @@ export async function deleteOnGitHub(folder, url, branch, commit) {
   if (await tipOnGitHub(folder, url, branch)) throw new Problem(`GitHub was asked to delete ${branch}, but it's still there.`)
 }
 
-/** The open pull requests that would lose something without this branch: they come from it, or go into it. A fork has its own one with that name. */
+/**
+ * The open pull requests that would lose something without this branch: they go into it, or come from it, and then
+ * they can also go into another repository. A fork has its own one with that name.
+ */
 export async function openPullRequestsWith(folder, url, branch) {
-  const lists = await Promise.all(['--head', '--base'].map((side) => gitHub(folder, false, 'pr', 'list', '--repo', repositoryOf(url), side, branch, '--state', 'open', '--json', 'url,isCrossRepository')))
-  const [from, into] = lists.map((list) => JSON.parse(list))
-  return [...new Set([...from.filter(({ isCrossRepository }) => !isCrossRepository), ...into].map(({ url }) => url))]
+  const repository = repositoryOf(url)
+  const list = async (side) => JSON.parse(await gitHub(folder, false, 'pr', 'list', '--repo', repository, side, branch, '--state', 'open', '--json', 'url,isCrossRepository'))
+  const [from, into, elsewhere] = await Promise.all([list('--head'), list('--base'), findPullRequests(folder, { addresses: [repository], branch })])
+  return [...new Set([...from.filter(({ isCrossRepository }) => !isCrossRepository), ...into, ...elsewhere].map(({ url }) => url))]
 }

@@ -1,9 +1,9 @@
 // Where a task in the queue starts, and what it leaves alone.
 import assert from 'node:assert/strict'
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { commit, folderWith, git, newProject, write } from './helpers.mjs'
+import { commit, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
 import { isOn, newHub, newQueue } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
@@ -75,12 +75,56 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     await planned(second)
     const main = hub.tip('main')
     hub.merge('me/a', '--merge')
-    assert.equal(await waiting(third), "me/a was merged into main already, so what's added to it now would never get there. Edit this task to start from main.")
+    assert.equal(await waiting(third), "me/a was merged into main already, so what's added to it now would never get there. Edit this task to start from the default branch.")
     hub.git('update-ref', 'refs/heads/main', main)
     hub.set('me/a', { state: 'OPEN', headRefOid: undefined, mergeCommit: null })
     await started(third)
     assert.deepEqual(loadRun(third).start.onto, { branch: 'a', name: 'me/a', remote: 'origin', commit: head, pullRequest })
     assert.deepEqual(isOn(folder), { branch: 'a', head })
+  })
+
+  test('the default branch of a fork is not the one of the project that it came from', async () => {
+    const folder = newProject()
+    const hub = newHub(folder)
+    // Both are called main, and the work is only in the fork.
+    const upstream = `${newFolder().replaceAll('\\', '/')}/up/stream`
+    git(folder, 'clone', '-q', '--bare', git(folder, 'remote', 'get-url', 'origin'), upstream)
+    git(folder, 'remote', 'add', 'upstream', upstream)
+    git(folder, 'branch', '-qu', 'origin/main')
+    hub.change({ chosen: 'up/stream' })
+    const link = hub.open('main', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    const { first, add, change, waiting, started, committed, textFor } = await newQueue({ folder, hub, goal: 'current-branch' })
+    const second = await add({ from: 'previous' })
+    const old = hub.tip('main')
+    const head = await committed(first, 'one.js')
+    assert.equal(loadRun(first).pullRequests[''], link)
+    assert.equal(await waiting(second), "main is in a fork, so a pull request can't go into it. Edit this task to start from the default branch.")
+    await change(second, { goal: 'current-branch' })
+    await started(second)
+    assert.deepEqual(isOn(folder), { branch: 'main', head })
+    assert.ok(textFor(second).includes(`\`main\` has that work already, up to commit ${head.slice(0, 12)}. Your commits go into the same PR, ${link}.`))
+
+    const third = await add({ task: 'Three' })
+    await committed(second, 'two.js')
+    await started(third)
+    assert.deepEqual(isOn(folder), { branch: null, head: old })
+    assert.ok(textFor(third).includes(`The work of the task before isn't in there. It's on \`main\` (PR ${link}) of another repository, and you leave that as it is.`))
+  })
+
+  test('a project without a remote can have any branch', async () => {
+    const folder = newProject({ remote: false })
+    git(folder, 'branch', '-qm', 'main', 'trunk')
+    const { first, add, change, waiting, started, planned, committed, textFor } = await newQueue({ folder, hub: null, goal: 'plan' })
+    const second = await add({ goal: 'current-branch' })
+    const third = await add({ from: 'previous' })
+    await planned(first)
+    assert.equal(await waiting(second), "This project has no remote and no branch called main or master, so it isn't clear where to start.")
+    await change(second, { goal: 'current-branch', from: 'previous' })
+    await started(second)
+    assert.match(textFor(second), /The plan was about `trunk`, which is at commit [0-9a-f]{12} now\./)
+    const head = await committed(second, 'two.js')
+    await started(third)
+    assert.deepEqual([isOn(folder), loadRun(third).goal], [{ branch: 'trunk', head }, 'branch'])
   })
 
   test('it never takes uncommitted work along, except what was there before', async () => {
@@ -161,6 +205,49 @@ describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
     assert.deepEqual([readFileSync(mine, 'utf8'), isOn(folder).branch], ['{ "mine": true }\n', 'a'])
     rmSync(mine)
     await started(second)
+  })
+
+  test('a plan is not followed on a branch that does not have what it was about', async () => {
+    for (const branch of ['feature', 'main']) {
+      const folder = newProject()
+      if (branch !== 'main') git(folder, 'switch', '-qc', branch)
+      const before = isOn(folder).head
+      const planned = commit(folder, 'feature.js', 'export {}\n')
+      git(folder, 'push', '-qu', 'origin', branch)
+      const world = await newQueue({ goal: 'plan', folder })
+      const second = await world.add({ from: 'previous', goal: 'current-branch' })
+      await world.planned(world.first)
+      // Somebody makes it again, without that commit.
+      git(folder, 'reset', '-q', '--hard', before)
+      git(folder, 'push', '-qf', 'origin', branch)
+      const why = `"The first thing" was about commit ${planned.slice(0, 7)}, and ${branch} doesn't have that here. Bring it up to date first.`
+      assert.equal(await world.waiting(second), why)
+      git(folder, 'merge', '-q', '--ff-only', planned)
+      const later = commit(folder, 'later.js', 'export {}\n')
+      git(folder, 'push', '-q', 'origin', branch)
+      await world.started(second)
+      assert.deepEqual(isOn(folder), { branch, head: later }, 'more on top of it is fine')
+    }
+  })
+
+  test('nor without one of the repositories that it was about', async () => {
+    const folder = folderWith({ api: newProject(), site: newProject() })
+    const { first, add, waiting, started, planned } = await newQueue({ goal: 'plan', folder, hub: null })
+    git(join(folder, 'api'), 'switch', '-q', '--detach')
+    const second = await add({ from: 'previous', goal: 'plan' })
+    await planned(first)
+    assert.equal(await waiting(second, { isStarting: () => true }), 'Another task is just starting here.')
+    const away = join(newFolder(), 'site')
+    renameSync(join(folder, 'site'), away)
+    assert.equal(await waiting(second), '"The first thing" was also about site, and there\'s no repository there any more. Bring it back, or remove this task and start it as a new one.')
+    renameSync(away, join(folder, 'site'))
+    await started(second)
+
+    const one = await newQueue({ goal: 'plan' })
+    const next = await one.add({ from: 'previous', goal: 'plan' })
+    await one.planned(one.first)
+    renameSync(join(one.folder, '.git'), join(one.folder, 'not-git'))
+    assert.match(await one.waiting(next), /^Nobody knows which branches "The first thing" was about\./)
   })
 
   test('a plan about several repositories is followed on the branches that it was about', async () => {

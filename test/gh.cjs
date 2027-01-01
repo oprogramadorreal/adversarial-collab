@@ -23,15 +23,20 @@ if (process.argv[1] && existsSync('.git/hub')) {
   const after = (flag) => args[args.indexOf(flag) + 1]
   const has = (flag) => args.includes(flag)
   const [owner, name] = bare.split('/').slice(-2)
-  const shown = ({ checks, head, base, ...pull }) => ({
-    mergeStateStatus: 'CLEAN', mergeCommit: null, isCrossRepository: false, headRefOid: pull.state === 'OPEN' ? git('rev-parse', `refs/heads/${head}`) : pull.headRefOid,
+  const shown = ({ checks, head, base, into, ...pull }) => ({
+    mergeStateStatus: 'CLEAN', mergeCommit: null, isCrossRepository: Boolean(into), headRefOid: pull.state === 'OPEN' ? git('rev-parse', `refs/heads/${head}`) : pull.headRefOid,
     headRepository: { name }, headRepositoryOwner: { login: owner }, ...pull, headRefName: head, baseRefName: base
   })
   const pull = hub.pulls.find(({ url }) => args.includes(url))
 
   if (hub.trouble) fail(hub.trouble)
   if (command === 'pr' && args[0] === 'list') {
-    const found = hub.pulls.filter(({ head, base, state }) => (!has('--head') || after('--head') === head) && (!has('--base') || after('--base') === base) && ['all', state.toLowerCase()].includes(after('--state')))
+    // A pull request can go `into` another repository. Without --repo, gh looks in the one that was `chosen`.
+    const mine = `${owner}/${name}`
+    const wanted = has('--repo') ? after('--repo').split('/').slice(-2).join('/') : (hub.chosen ?? mine)
+    const isIn = ({ into = mine }) => into.toLowerCase() === wanted.toLowerCase()
+    if (wanted.toLowerCase() !== mine.toLowerCase() && !hub.pulls.some(isIn)) fail(`GraphQL: Could not resolve to a Repository with the name '${wanted}'. (repository)`)
+    const found = hub.pulls.filter(isIn).filter(({ head, base, state }) => (!has('--head') || after('--head') === head) && (!has('--base') || after('--base') === base) && ['all', state.toLowerCase()].includes(after('--state')))
     say(found.map(shown).reverse())
   }
   if (command === 'pr' && args[0] === 'view') say(shown(pull))

@@ -307,10 +307,13 @@ async function pullRequestFrom({ workspace, addresses, branch, commit, known }) 
   throw new Problem(`${own[0].url} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
 }
 
-/** The pull requests that come from this branch at one of these addresses. Forks can have the same name, and even the same commit. */
-export async function pullRequestsFrom({ workspace, addresses, branch, state = 'open', isOptional }) {
+/**
+ * The pull requests that come from this branch at one of these addresses. Forks can have the same name, and even the
+ * same commit. `into` is the repository where they go, or else the one that gh chooses for this folder.
+ */
+export async function pullRequestsFrom({ workspace, addresses, branch, state = 'open', isOptional, into }) {
   const fields = 'url,state,headRefOid,baseRefName,headRepository,headRepositoryOwner'
-  const all = JSON.parse((await gitHub(workspace, isOptional, 'pr', 'list', '--head', branch, '--state', state, '--limit', '1000', '--json', fields)) ?? '[]')
+  const all = JSON.parse((await gitHub(workspace, isOptional, 'pr', 'list', ...(into ? ['--repo', into] : []), '--head', branch, '--state', state, '--limit', '1000', '--json', fields)) ?? '[]')
   return comingFrom(workspace, addresses, all)
 }
 

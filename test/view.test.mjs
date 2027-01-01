@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { pauseOf, queuedViewOf, reviewsOf, viewOf } from '../src/view.mjs'
+import { pauseOf, queuedViewOf, reviewsOf, shownBefore, viewOf } from '../src/view.mjs'
 
 const NOW = 1_000_000_000
 const COMMIT = '4f1c2ab9d0e14f1c2ab9d0e14f1c2ab9d0e14f1c'
@@ -269,7 +269,7 @@ describe('tasks in a queue', () => {
 
   test('what was chosen for a task that waits, and why it waits', () => {
     const queue = { when: 'finished', from: 'default', merge: false, deleteBranch: false, waiting: null }
-    const viewFor = (goal, more, isNext = true) => queuedViewOf(run({ status: 'queued', goal, queue: { ...queue, ...more } }), { previous: run({ id: 'one', title: 'One' }), isNext, main: 'trunk' })
+    const viewFor = (goal, more, isNext = true) => queuedViewOf(run({ status: 'queued', goal, queue: { ...queue, ...more } }), { before: shownBefore(run({ id: 'one', title: 'One' })), isNext, main: 'trunk' })
     const choices = (...args) => viewFor(...args).queued.choices.slice(0, 3).map(({ value }) => value)
     assert.deepEqual(choices('pr'), ['When "One" is finished', 'The latest trunk', 'A pull request'])
     assert.deepEqual(choices('pr', { from: 'previous' }), ['When "One" is finished', 'The branch of "One"', 'A pull request into that branch'])

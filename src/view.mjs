@@ -1,8 +1,6 @@
 // What the panel says about a run. It's told what Orca and Git know, and calls neither.
-import { createHash } from 'node:crypto'
 import { AGENTS } from './agents.mjs'
 import { isDone } from './delivery.mjs'
-import { kindOf } from './follow.mjs'
 import { withoutVerdict } from './review.mjs'
 import { branchesOf, commitsOf, pullRequestsOf, startedAt, stopsOf } from './store.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
@@ -103,10 +101,11 @@ function inShort({ status, isUnclear, isPaused, agents, ending }) {
 }
 
 /**
- * A task that waits in the queue. `previous` is the one before it, `again` why the user has to choose its start again,
- * `isNext` says that it's the first one, and `main` is the name of the default branch, if that's known.
+ * A task that waits in the queue. `before` is the one before it, as `shownBefore` has it, `again` why the user has to
+ * choose its start again, `isNext` says that it's the first one, and `main` is the name of the default branch, if
+ * that's known.
  */
-export function queuedViewOf(run, { previous, again, isNext, main }) {
+export function queuedViewOf(run, { before: previous, again, isNext, main }) {
   const { queue } = run
   const agentLine = ({ agent, setup }) => (setup ? `${AGENTS[agent]}, ${setup}` : AGENTS[agent])
   const before = previous ? `"${previous.title}"` : 'the task before'
@@ -117,7 +116,7 @@ export function queuedViewOf(run, { previous, again, isNext, main }) {
     startedAt: run.createdAt,
     state: isNext ? { text: 'Next', tone: 'accent' } : { text: 'Queued', tone: 'neutral' },
     queued: {
-      before: shownBefore(previous),
+      before: previous ?? null,
       waiting: again || (isNext ? (queue.waiting ?? `Waits for ${before}.`) : `Waits for ${before}, which waits too.`),
       choices: [
         { label: 'It can start', value: whenInWords(queue, before) },
@@ -130,15 +129,12 @@ export function queuedViewOf(run, { previous, again, isNext, main }) {
   }
 }
 
-/** Another one when somebody changes the text of a task, or what it finishes with. */
-export const versionOf = ({ task, goal }) => createHash('sha256').update(`${kindOf(goal)}\n${task}`).digest('hex').slice(0, 16)
-
 /** The task before another one, for the form. `branch` is only there when it's known already. */
 export function shownBefore(run) {
   if (!run) return null
   const round = approvedRound(run)
   const branch = (round && commitsOf(run, round)[0]?.branch) ?? run.about?.branch ?? (run.goal === 'current-branch' ? run.start?.branch : null)
-  return { id: run.id, version: versionOf(run), title: run.title, goal: run.goal, branch: branch ?? null }
+  return { id: run.id, title: run.title, goal: run.goal, branch: branch ?? null }
 }
 
 const NOTHING_YET = {

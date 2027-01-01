@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { utimesSync } from 'node:fs'
 import { join } from 'node:path'
-import { approve, fakeOrca, newFolder, user, withAntigravity } from './helpers.mjs'
-import { newQueue } from './queue-helpers.mjs'
+import { approve, fakeOrca, git, newFolder, newProject, user, withAntigravity } from './helpers.mjs'
+import { newHub, newQueue } from './queue-helpers.mjs'
 import { chooseModel, chooseReviewers } from '../src/models.mjs'
-import { addTask, cancelTask, formOf, lastIn, oneBefore, queueAgain, queueIn, tasksIn } from '../src/queue.mjs'
+import { addTask, cancelTask, formOf, lastIn, oneBefore, queueAgain, queuedView, queueIn, seenBefore, tasksIn } from '../src/queue.mjs'
 import { changePrompt, resetPrompts, startRun } from '../src/start.mjs'
 import { allRuns, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
-import { queuedViewOf, shownBefore, viewOf } from '../src/view.mjs'
+import { viewOf } from '../src/view.mjs'
 
 const titles = (runs) => runs.map(({ title }) => title)
 /** A first plan, and what else is in the queue. Plans need no repository, so they're the quick way. */
@@ -57,10 +57,10 @@ describe('changing the queue', { concurrency: 6 }, () => {
     const third = await add({ task: 'Three', when: 'merged', merge: true, deleteBranch: true })
     const fourth = await add({ task: 'Four', from: 'previous' })
     await change(third, { task: 'Three, better' })
-    const { version } = shownBefore(loadRun(second))
+    const { version } = seenBefore(loadRun(second))
     await change(second, { task: 'Remove a feature' })
     const says = () => tasksIn(folder, { runs: allRuns(), isGoing: () => false, viewFor: (run) => viewOf(run), main: null }).filter(({ isQueued }) => isQueued).map(({ note }) => note)
-    const again = '"Remove a feature" has another text now, and this one merges it. Edit this task to choose again.'
+    const again = '"Remove a feature" was changed, and this one merges it. Edit this task to choose again.'
     assert.deepEqual(says(), ['Waits for "The first thing".', again, 'Waits for "Three, better", which waits too.'], 'long before its turn, and only there')
     assert.equal(formOf(third).after, '')
     await approved(first, 'a')
@@ -78,6 +78,60 @@ describe('changing the queue', { concurrency: 6 }, () => {
     await started(third)
     assert.deepEqual([hub.asked().length, hub.tip('b')], [1, null])
     assert.equal(loadRun(fourth).status, 'queued')
+  })
+
+  test('nor about another branch that it works on now', async () => {
+    const { first, add, change, waiting, started, approved, committed, hub } = await newQueue()
+    const second = await add({ task: 'Two' })
+    const third = await add({ task: 'Three', goal: 'current-branch', from: 'previous' })
+    const fourth = await add({ task: 'Four', when: 'merged', merge: true })
+    const why = () => queuedView(loadRun(fourth), allRuns(), { isNext: false, main: null }).queued.waiting
+    const again = '"Three" was changed, and this one merges it. Edit this task to choose again.'
+    // What the second one does is on the branch that would be merged, too.
+    await change(second, { task: 'Two, better' })
+    assert.equal(why(), again)
+    await change(second, { task: 'Two' })
+    assert.equal(why(), 'Waits for "Three", which waits too.')
+    await cancelTask(second)
+    await change(third, { task: 'Three', goal: 'current-branch' })
+    assert.equal(why(), again, 'without a word changed in the third one')
+
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    await started(third)
+    await committed(third, 'three.js')
+    assert.equal(await waiting(fourth), again)
+    assert.deepEqual(hub.asked(), [])
+    await change(fourth, { task: 'Four' })
+    await started(fourth)
+    assert.equal(hub.asked().length, 1)
+  })
+
+  test('nor about the branch of another try', async () => {
+    const orca = fakeOrca(approve)
+    const folder = newProject()
+    const hub = newHub(folder)
+    const request = { task: 'One', lead: 'claude', reviewers: 1, goal: 'current-branch', workspace: folder }
+    const on = (branch) => {
+      git(folder, 'switch', '-qc', branch)
+      git(folder, 'push', '-qu', 'origin', branch)
+      hub.open(branch, 'main', { isDraft: false })
+    }
+    const failed = async (more) => {
+      orca.failToLaunch = 1
+      await assert.rejects(startRun({ ...request, ...more }, { orca }), /can't open/)
+      orca.failToLaunch = 0
+      return listRuns().find(({ workspace }) => workspace === folder).id
+    }
+    on('a')
+    const first = await failed()
+    const { version } = seenBefore(loadRun(first))
+    const next = await addTask({ ...request, task: 'Two', reviewers: ['codex'], goal: 'pr', when: 'merged', from: 'default', merge: true, ultracode: [], after: first, version }, { orca })
+    const second = await failed({ insteadOf: first })
+    assert.deepEqual([seenBefore(loadRun(second)).version, formOf(next.id).after], [version, second], 'the same again changes nothing')
+    on('b')
+    await startRun({ ...request, insteadOf: second }, { orca })
+    assert.equal(queuedView(loadRun(next.id), allRuns(), { isNext: true, main: null }).queued.waiting, '"One" was changed, and this one merges it. Edit this task to choose again.')
   })
 
   test('a changed task starts with what was changed, and in its old place', async () => {
@@ -129,7 +183,7 @@ describe('changing the queue', { concurrency: 6 }, () => {
     await started(second)
     assert.deepEqual(await list(), ['The first thing: Approved', 'Two: Stopped', 'Three: Next (queued)'], 'also the ones that are over')
     await waiting(third)
-    const view = queuedViewOf(loadRun(third), { previous: loadRun(second), isNext: true, main: null })
+    const view = queuedView(loadRun(third), allRuns(), { isNext: true, main: null })
     assert.match(view.queued.waiting, /The lead of "Two" stopped before an approval/)
     assert.deepEqual(view.queued.choices.map(({ label, value }) => `${label}: ${value}`), [
       'It can start: When "Two" is finished', 'It starts from: The branch that "Two" is about', 'It finishes with: A plan only', 'Lead: Claude Code', 'Reviewer: Codex'
@@ -242,6 +296,24 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     assert.deepEqual(listRuns().filter(({ workspace }) => workspace === folder).map((run) => run.id), [id])
     assert.equal(oneBefore(loadRun(next.id)).lost, 'was started again with another text', 'what was chosen about the first one is not about this one')
     assert.equal(formOf(next.id).after, '')
+  })
+
+  test('another try starts once, also when the form is sent again', async () => {
+    const orca = fakeOrca(approve)
+    const folder = newFolder()
+    const request = { task: 'One', lead: 'claude', reviewers: 1, goal: 'plan', workspace: folder }
+    orca.failToLaunch = 1
+    await assert.rejects(startRun(request, { orca }), /can't open/)
+    orca.failToLaunch = 0
+    const retry = { ...request, insteadOf: lastIn(folder).id }
+    const both = await Promise.allSettled([startRun(retry, { orca }), startRun(retry, { orca })])
+    assert.deepEqual(both.map(({ status }) => status).sort(), ['fulfilled', 'rejected'])
+    const again = /"One" has started already\. Go back to the last task to see it\. If you want this one too, press New task there\./
+    await assert.rejects(startRun(retry, { orca }), again)
+    // Or the first one got its task after all.
+    await assert.rejects(startRun({ ...retry, insteadOf: lastIn(folder).id }, { orca }), again)
+    assert.equal(listRuns().filter(({ workspace }) => workspace === folder).length, 1)
+    assert.equal(orca.launched.length, 2)
   })
 
   /** A second task whose first chat takes so long to open that it looks as if Orca was gone. `meanwhile` happens before that chat is there. */

@@ -28,6 +28,11 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     hub.open('other', 'a')
     assert.match(await waiting(second), /a was merged, but it can't be deleted\. Another open pull request needs it: https:\S+\. Delete it yourself, or edit this task to leave it\./)
     hub.set('other', { state: 'CLOSED' })
+    // The branch of a fork can also have one that goes into the original project.
+    git(folder, 'remote', 'add', 'upstream', 'git@github.com:up/stream.git')
+    const theirs = hub.open('a', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    assert.ok((await waiting(second)).includes(`can't be deleted. Another open pull request needs it: ${theirs}.`))
+    hub.set(theirs, { state: 'CLOSED' })
     const { head } = isOn(folder)
     git(folder, 'commit', '-q', '--allow-empty', '-m', 'Later')
     git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/a')

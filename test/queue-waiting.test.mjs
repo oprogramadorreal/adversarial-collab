@@ -2,27 +2,9 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject, write } from './helpers.mjs'
-import { isOn, newQueue } from './queue-helpers.mjs'
+import { isOn, newQueue, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, resume, updateRun } from '../src/store.mjs'
-
-/**
- * Why this task waits when `change` happens in the last moment. The queue looks four times: on its own, while nobody
- * else may change anything, right before it switches branches, and when all is ready.
- */
-async function whyInTheEnd({ orca, waiting }, id, change, look = 3) {
-  const { agents } = orca
-  const { length } = orca.launched
-  let looks = 0
-  orca.agents = async () => {
-    if (++looks === look) await change()
-    return agents()
-  }
-  const why = await waiting(id)
-  assert.deepEqual([looks, orca.launched.length], [look, length])
-  orca.agents = agents
-  return why
-}
 
 describe('what keeps a task waiting', { concurrency: 6 }, () => {
   test('a task that needs the user, was given up, or is paused', async () => {
@@ -121,6 +103,9 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     assert.match(await inTheEnd(() => hub.git('update-ref', 'refs/heads/a', later)), /has other commits than the one that was approved/)
     hub.git('update-ref', 'refs/heads/a', head)
     assert.equal(isOn(folder).branch, 'a', 'and nothing was switched')
+    // The default branch counts as well, because that's where this one starts.
+    const more = hub.git('-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'More')
+    assert.equal(await inTheEnd(() => hub.git('update-ref', 'refs/heads/main', more)), 'Something about "The first thing" has just changed.')
     assert.equal(await inTheEnd(() => hub.merge('a', '--merge')), 'Something about "The first thing" has just changed.')
     await started(second)
     assert.equal(isOn(folder).head, hub.tip('main'), 'and then it has that')
@@ -226,7 +211,7 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     await started(second)
   })
 
-  test('the pull request that is there now is the one that counts', async () => {
+  test('a closed pull request does not matter for commits on a branch, but another open one does', async () => {
     const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
     git(folder, 'switch', '-qc', 'feature')
     git(folder, 'push', '-qu', 'origin', 'feature')
@@ -236,8 +221,29 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     const head = await committed(first, 'one.js')
     hub.set('feature', { state: 'CLOSED', headRefOid: head })
     hub.open('feature', 'main', { checks: [{ name: 'build', bucket: 'fail' }] })
-    assert.equal(await waiting(second), 'The pull request of "The first thing" has checks that didn\'t pass: build.')
+    assert.match(await waiting(second), /^Another pull request of "The first thing", https:\S+, has checks that didn't pass: build\.$/)
     hub.set('feature', { checks: [{ name: 'build', bucket: 'pass' }] })
+    await started(second)
+  })
+
+  test('it finds pull requests wherever they go, and not only where gh looks', async () => {
+    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
+    const reviewed = hub.open('main', 'release', { checks: [{ name: 'build', bucket: 'fail' }] })
+    const second = await add({ goal: 'plan' })
+    await committed(first, 'one.js')
+    assert.equal(loadRun(first).pullRequests[''], reviewed)
+    // Somebody tells gh to look somewhere else. Then the folder still knows the other repository, and the review its link.
+    const theirs = hub.open('main', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7', checks: [{ name: 'lint', bucket: 'fail' }] })
+    hub.change({ chosen: 'up/stream' })
+    assert.equal(await waiting(second), 'The pull request of "The first thing" has checks that didn\'t pass: build.')
+    hub.change({ chosen: null })
+    hub.set(reviewed, { checks: [] })
+    git(folder, 'remote', 'add', 'gone', 'https://github.com/not/there.git')
+    for (const address of ['https://github.com/up/stream.git', 'git@github.com:Up/Stream.git', 'ssh://git@ssh.github.com:443/up/stream', 'git@github.com-work:up/stream.git']) {
+      git(folder, 'remote', 'add', 'upstream', address)
+      assert.equal(await waiting(second), `Another pull request of "The first thing", ${theirs}, has checks that didn't pass: lint.`, address)
+      git(folder, 'remote', 'remove', 'upstream')
+    }
     await started(second)
   })
 
@@ -261,12 +267,18 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
   })
 
   test('one that took the place of a closed one, and one that was merged in spite of its checks', async () => {
-    const { hub, first, add, waiting, started, approved } = await newQueue()
+    const { hub, orca, first, add, waiting, started, approved } = await newQueue()
     const second = await add()
     const head = await approved(first, 'a')
     hub.set('a', { state: 'CLOSED', headRefOid: head })
-    assert.match(await waiting(second), /was closed without being merged/)
+    const closed = /was closed without being merged\. If another one took its place, ask its lead to run the review again\./
+    assert.match(await waiting(second), closed)
     hub.open('a', 'main', { isDraft: false, checks: [{ name: 'build', bucket: 'fail' }] })
+    assert.match(await waiting(second), closed)
+    // The commit is still the approved one, so nobody has to look at it again.
+    const { length } = orca.sent
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.equal(orca.sent.length, length)
     assert.match(await waiting(second), /has checks that didn't pass: build/)
     hub.merge('a', '--merge')
     assert.match(await waiting(second), /has checks that didn't pass: build/)

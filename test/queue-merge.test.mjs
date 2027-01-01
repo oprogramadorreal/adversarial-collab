@@ -3,11 +3,20 @@ import assert from 'node:assert/strict'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { commit, git, write } from './helpers.mjs'
-import { isOn, newQueue, waitingForMerge } from './queue-helpers.mjs'
+import { commit, git, newProject, write } from './helpers.mjs'
+import { isOn, newHub, newQueue, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
+
+/** A project on a branch that's on GitHub already. */
+function onFeature() {
+  const folder = newProject()
+  const hub = newHub(folder)
+  git(folder, 'switch', '-qc', 'feature')
+  git(folder, 'push', '-qu', 'origin', 'feature')
+  return { folder, hub }
+}
 
 const asLongAgo = (id) => updateRun(id, ({ queue }) => void (queue.asked.at -= 6 * 60_000))
 
@@ -156,6 +165,52 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.equal(await waiting(second), '"The first thing" was merged into main, but main doesn\'t have it any more.')
     assert.deepEqual([hub.tip('a'), isOn(folder).branch], [a, 'a'])
     hub.git('update-ref', 'refs/heads/main', merged)
+    await started(second)
+  })
+
+  test('a merge that is taken out in the last moment does not count either', async () => {
+    const world = await waitingForMerge({ deleteBranch: true })
+    const { folder, hub, second, a, started } = world
+    const old = hub.tip('main')
+    hub.merge('a', '--squash')
+    const merged = hub.tip('main')
+    assert.equal(await whyInTheEnd(world, second, () => hub.git('update-ref', 'refs/heads/main', old)), '"The first thing" was merged into main, but main doesn\'t have it any more.')
+    assert.deepEqual([isOn(folder), hub.tip('a'), git(folder, 'rev-parse', 'a')], [{ branch: 'a', head: a }, a, a])
+    hub.git('update-ref', 'refs/heads/main', merged)
+    await started(second)
+    assert.equal(hub.tip('a'), null)
+  })
+
+  test('when the reviewed pull request is closed, no other one is merged', async () => {
+    const { folder, hub, orca, first, add, waiting, started } = await newQueue()
+    const second = await add({ when: 'merged', merge: true })
+    hub.git('branch', 'release', 'main')
+    git(folder, 'switch', '-qc', 'a')
+    commit(folder, 'a.js', 'export {}\n')
+    git(folder, 'push', '-qu', 'origin', 'a')
+    hub.open('a', 'main', { isDraft: false })
+    const reviewed = hub.open('a', 'release', { isDraft: false })
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.match(await waiting(second), /goes into release, and not into main/)
+    hub.set(reviewed, { state: 'CLOSED', headRefOid: hub.tip('a') })
+    assert.match(await waiting(second), /was closed without being merged\. If another one took its place, ask its lead to run the review again\./)
+    assert.deepEqual(hub.asked(), [])
+    await review(first, { orca })
+    await started(second)
+    assert.deepEqual(hub.pulls().map(({ state }) => state), ['MERGED', 'CLOSED'])
+  })
+
+  test('the same for commits on a branch', async () => {
+    const { hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+    hub.git('branch', 'release', 'main')
+    hub.open('feature', 'main')
+    const reviewed = hub.open('feature', 'release')
+    const second = await add({ when: 'merged', merge: true })
+    const head = await committed(first, 'one.js')
+    hub.set(reviewed, { state: 'CLOSED', headRefOid: head })
+    assert.equal(await waiting(second), '"The first thing" is finished, but its pull request was closed without being merged. If another one took its place, ask its lead to run the review again.')
+    assert.deepEqual(hub.asked(), [])
+    hub.set(reviewed, { state: 'OPEN', headRefOid: undefined, base: 'main' })
     await started(second)
   })
 

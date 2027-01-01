@@ -3,7 +3,7 @@
 // GitHub, so nobody has to take the lead's word for it.
 import { join } from 'node:path'
 import { contains, lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, wherePushed } from './git.mjs'
-import { checksOf, findPullRequests, findReplacement, lookAtPullRequest } from './github.mjs'
+import { checksOf, findPullRequests, lookAtPullRequest } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
 import { shortList } from './text.mjs'
@@ -29,8 +29,8 @@ export async function stateOf(sessionId, { chats, orca }) {
 }
 
 /**
- * What a finished task left behind, as { repo, branch, commit, remote, name, isFork, pullRequest, isMerged } for each
- * repository. `name` is what the branch is called on that remote. A plan leaves nothing. When the task isn't
+ * What a finished task left behind, as { repo, branch, commit, remote, name, isFork, pullRequest, isMerged, isClosed }
+ * for each repository. `name` is what the branch is called on that remote. A plan leaves nothing. When the task isn't
  * over, or nobody can tell, it throws the reason in words for the user. `chats` is Orca's list of open agents.
  */
 export async function endOf(run, context) {
@@ -88,32 +88,33 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
   const folder = join(run.workspace, repo)
   const title = `"${run.title}"`
   const start = repo ? (run.start.repos[repo] ?? {}) : run.start
-  const end = { repo, branch, commit, base, remote: null, name: branch, isFork: false, pullRequest: null, isMerged: false }
+  const end = { repo, branch, commit, base, remote: null, name: branch, isFork: false, pullRequest: null, isMerged: false, isClosed: false }
+  /** The one from the review. When it's closed, no other one takes its place without another review. */
+  const reviewed = pullRequestsOf(run)[repo]
   const isPullRequest = isPushed && run.goal !== 'current-branch'
 
   let tips = []
   let others = []
   if (isPullRequest) {
-    const url = pullRequestsOf(run)[repo]
-    if (!url) throw new Problem(`${title} was approved without a pull request. Ask its lead to open one and run the review again.`)
-    end.pullRequest = await lookAtPullRequest(folder, url)
-    // Somebody can close one and open another for the same work.
-    if (end.pullRequest.state === 'CLOSED') end.pullRequest = (await findReplacement(folder, end.pullRequest, commit)) ?? end.pullRequest
+    if (!reviewed) throw new Problem(`${title} was approved without a pull request. Ask its lead to open one and run the review again.`)
+    end.pullRequest = await lookAtPullRequest(folder, reviewed)
     end.isFork = Boolean(end.pullRequest.isCrossRepository)
     end.name = end.pullRequest.headRefName
     end.remote = await remoteOf(folder, end.isFork ? null : end.pullRequest.url)
   } else if (isPushed) {
-    // The user's branch can have one or not, and that can have changed since the review.
+    // The user's branch can have one or not, and somebody can have opened it after the review.
     end.remote = start.remote ?? (await remoteOf(folder))
     const { addresses, ...pushed } = await wherePushed(folder, end.remote, branch)
     tips = pushed.tips
     const found = await findPullRequests(folder, { addresses, branch, commit })
     const main = await mainBranchOf(folder, end.remote)
     const isComplete = ({ headRefOid }) => headRefOid === commit
-    const its = found.find(({ url }) => url === pullRequestsOf(run)[repo]) ?? found.find((one) => isComplete(one) && one.baseRefName === main) ?? found.find(isComplete) ?? found[0]
-    if (its) end.pullRequest = await lookAtPullRequest(folder, its.url)
+    const url = reviewed ?? (found.find((one) => isComplete(one) && one.baseRefName === main) ?? found.find(isComplete) ?? found[0])?.url
+    const its = url ? await lookAtPullRequest(folder, url) : null
+    end.isClosed = its?.state === 'CLOSED'
+    if (!end.isClosed) end.pullRequest = its
     // The same commits can go to more than one place. After a merge, later ones there aren't about this task.
-    others = found.filter((one) => one !== its && one.state === 'OPEN' && (isComplete(one) || its.state !== 'MERGED'))
+    others = found.filter((one) => one.url !== url && one.state === 'OPEN' && (isComplete(one) || its?.state !== 'MERGED'))
   }
 
   const { pullRequest } = end
@@ -129,6 +130,7 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
 
 const short = (commit) => commit.slice(0, 7)
 const AGAIN = 'Ask its lead to run the review again.'
+export const WAS_CLOSED = 'was closed without being merged. If another one took its place, ask its lead to run the review again.'
 
 async function refuseIfMoved(folder, { title, branch, commit, isPushed }) {
   const tip = await tipOf(folder, branch)
@@ -142,7 +144,7 @@ async function refuseIfMoved(folder, { title, branch, commit, isPushed }) {
 
 async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine, onto, its = `The pull request of ${title}` }) {
   const { url, state, isDraft, headRefOid, baseRefName } = pullRequest
-  if (state === 'CLOSED') throw new Problem(`${its} was closed without being merged.`)
+  if (state === 'CLOSED') throw new Problem(`${its} ${WAS_CLOSED}`)
   if (headRefOid !== commit) throw new Problem(`${its} has other commits than the one that was approved, ${short(commit)}. ${AGAIN}`)
   const { failed, pending } = await checksOf(folder, url)
   if (failed.length) throw new Problem(`${its} has checks that didn't pass: ${shortList(failed)}.`)
