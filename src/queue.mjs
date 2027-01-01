@@ -399,7 +399,12 @@ async function claim(id, context) {
   const now = await lookBefore(run, inTheEnd)
   if (inShort(now, await placesFor(run, now.previous, now.ends)) !== inShort({ previous, ends }, places)) throw hasChanged(previous)
   await goThere(run, previous, places)
-  if (queue.deleteBranch) for (const end of ends) await deleteBranch(join(workspace, end.repo), end, { main: places.find(({ repo }) => repo === end.repo).main, since: startedAt(previous) })
+  if (queue.deleteBranch) {
+    for (const end of ends) {
+      const { main } = places.find(({ repo }) => repo === end.repo)
+      await inRepo(end.repo, () => deleteBranch(join(workspace, end.repo), end, { main, since: startedAt(previous) }))
+    }
+  }
 
   const place = await placeOf(request)
   for (const { repo, from, onto } of places) {
@@ -648,7 +653,7 @@ async function goThere({ workspace }, previous, places) {
   const ways = []
   for (const { repo, target } of places) {
     const start = repo ? previous.start.repos?.[repo] : (previous.about ?? previous.start)
-    if (target) ways.push(await wayTo(join(workspace, repo), target, start?.changes))
+    if (target) ways.push({ repo, go: await inRepo(repo, () => wayTo(join(workspace, repo), target, start?.changes)) })
   }
-  for (const go of ways) await go?.()
+  for (const { repo, go } of ways) await inRepo(repo, () => go?.())
 }

@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { commit, git, newFolder, newProject } from './helpers.mjs'
-import { isOn, newHub, newQueue, waitingForMerge } from './queue-helpers.mjs'
+import { commit, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
+import { isOn, newHub, newQueue, startedEarlier, waitingForMerge } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 
 describe('deleting its branch', { concurrency: 6 }, () => {
@@ -21,6 +21,42 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     hub.merge('a', '--merge')
     await started(second)
     assert.deepEqual([hub.asked(), hub.tip('a')], [[], null])
+  })
+
+  test('in a folder with several repositories, only where the task had a pull request, and one that has to stay keeps the next task waiting', async () => {
+    const folder = folderWith({ api: newProject(), site: newProject(), docs: newProject() })
+    const inRepo = (name) => join(folder, name)
+    const [api, site, docs] = ['api', 'site', 'docs'].map((name) => newHub(inRepo(name)))
+    const { orca, first, add, waiting, started } = await newQueue({ folder, hub: null })
+    const second = await add({ when: 'merged', deleteBranch: true })
+    await startedEarlier(first)
+    for (const name of ['api', 'site', 'docs']) {
+      git(inRepo(name), 'switch', '-qc', 'a')
+      commit(inRepo(name), 'a.js', 'export {}\n')
+      git(inRepo(name), 'push', '-qu', 'origin', 'a')
+    }
+    // What's in docs isn't from the task.
+    git(inRepo('docs'), 'switch', '-q', 'main')
+    for (const hub of [api, site]) hub.open('a', 'main', { isDraft: false })
+    assert.match(await review(first, { orca, repos: ['api', 'site'] }), /^APPROVED/)
+    const isHere = (name) => git(inRepo(name), 'for-each-ref', 'refs/heads/a') !== ''
+
+    api.merge('a', '--merge')
+    await waiting(second)
+    assert.ok(api.tip('a') && isHere('api'), 'nothing is deleted before all of them are merged')
+    site.merge('a', '--merge')
+    write(inRepo('site'), 'app.js', 'half done')
+    assert.match(await waiting(second), /^In site: This needs another branch, and these files have changes that aren't committed: app\.js\./)
+    git(inRepo('site'), 'restore', 'app.js')
+    site.git('branch', 'other', 'a')
+    const theirs = site.open('other', 'a')
+    assert.ok((await waiting(second)).startsWith(`In site: a was merged, but it can't be deleted. Another open pull request needs it: ${theirs}.`))
+    assert.ok(site.tip('a') && isHere('site'))
+    site.set('other', { state: 'CLOSED' })
+    await started(second)
+    assert.deepEqual([api.tip('a'), isHere('api'), site.tip('a'), isHere('site')], [null, false, null, false])
+    assert.ok(docs.tip('a') && isHere('docs'))
+    assert.deepEqual([api.asked(), site.asked()], [[], []], 'merging was up to the user')
   })
 
   test('a branch that somebody still needs is not deleted, and the task waits until the user decides', async () => {
