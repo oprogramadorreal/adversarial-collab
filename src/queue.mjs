@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { endOf, lastRoundOf, stateOf, WAS_CLOSED } from './finish.mjs'
 import { fitting, isAboutTheOneBefore, kindOf, stillGoFor } from './follow.mjs'
-import { addressOfRemote, contains, knownMainBranch, lookAt, lookInside, remotesOf, reposIn, repositoryOf, whoTookIt, withoutSecrets } from './git.mjs'
+import { contains, knownMainBranch, lookAt, lookInside, parentToKeep, remotesOf, reposIn, repositoryOf, whoTookIt } from './git.mjs'
 import { lookAtRepository, merge, whyNotMergeable } from './github.mjs'
 import { updateFiles } from './install.mjs'
 import { branchAsItIs, deleteBranch, latestMain, mainNow, wayTo, whereCommitsGo, whereItIs } from './place.mjs'
@@ -376,11 +376,8 @@ async function claim(id, context) {
   if (queue.deleteBranch) for (const end of ends) await deleteBranch(join(workspace, end.repo), end, places.find(({ repo }) => repo === end.repo).main)
 
   const place = await placeOf(request)
-  for (const { repo, onto } of places) {
-    if (!onto || goal !== 'pr') continue
-    // Without a pull request, only its address says which repository that is, also when the remote leads somewhere else later.
-    const address = onto.remote && !onto.pullRequest ? withoutSecrets(await addressOfRemote(join(workspace, repo), onto.remote)) : undefined
-    Object.assign(repo ? place.repos[repo] : place.project, { onto: { ...onto, address } })
+  for (const { repo, from, onto } of places) {
+    if (onto && goal === 'pr') Object.assign(repo ? place.repos[repo] : place.project, { onto: await parentToKeep(join(workspace, repo), onto, from === 'default') })
   }
   // What it's about can be something else than what's checked out, and the task after it can go on from there.
   if (goal === 'plan') {

@@ -397,7 +397,7 @@ const moreTelling = (used, configured) => (hostIn(used).host ? used : (configure
 
 /** Where this remote is read from. */
 export const addressOf = async (folder, { name, url }) => moreTelling((await git(folder, 'remote', 'get-url', name)) ?? '', url)
-export const addressOfRemote = async (folder, remote) => addressOf(folder, (await remotesOf(folder)).find(({ name }) => name === remote) ?? { name: remote })
+const addressOfRemote = async (folder, remote) => addressOf(folder, (await remotesOf(folder)).find(({ name }) => name === remote) ?? { name: remote })
 
 /** Whether this pull request goes into the repository at this address, also when that has a new name on GitHub. */
 export async function goesInto(folder, address, url) {
@@ -435,6 +435,18 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
   })[trouble]
 
 /**
+ * What a task keeps about the branch that it builds on. Without a pull request, only the address says later which
+ * repository that is, also when the remote leads somewhere else by then. And when the default branch had everything in it
+ * from the start, that doesn't say that it was merged. `isMain` is for the default branch itself.
+ */
+export async function parentToKeep(folder, onto, isMain) {
+  if (onto.pullRequest) return onto
+  const remote = (await remotesOf(folder))[0]?.name
+  const wasInMain = !isMain && (await whoTookIt(folder, onto, remote, await mainBranchOf(folder, remote))).length > 0
+  return { ...onto, wasInMain, address: onto.remote ? withoutSecrets(await addressOfRemote(folder, onto.remote)) : undefined }
+}
+
+/**
  * Whether this commit still builds on the branch it was made from, which is another task's. `tip` is that
  * branch's newest commit when it does. Once that branch was merged, the one that it went into takes its place, so a
  * pull request can go there. Otherwise `trouble` says what's wrong, and `target` where the pull request should go.
@@ -449,7 +461,7 @@ export async function lookAtParent(folder, { onto, commit, into, url, remote, ma
   const goesTo = async (branches, address) => !into || (branches.includes(into) && (!address || (await goesInto(folder, address, url))))
   const isRight = await goesTo([onto.name], its ?? onto.address ?? (await readFrom(onto.remote)))
   if (isOnTop && isRight) return { tip }
-  const took = (await whoTookIt(folder, onto, remote, mainBranch)).map(({ branch }) => branch)
+  const took = tip && onto.wasInMain ? [] : (await whoTookIt(folder, onto, remote, mainBranch)).map(({ branch }) => branch)
   if (!took.length && !isOnTop) return { trouble: tip ? 'behind' : 'gone', target: onto.name }
   if (took.length && (isRight || (await goesTo(took, its ?? (await readFrom(remote)))))) return { tip: null }
   return { trouble: [onto.name, ...took].includes(into) ? 'foreign' : 'elsewhere', target: took.at(-1) ?? onto.name }
