@@ -2021,14 +2021,19 @@ test('another try takes the place of the one that could not start', async () => 
   assert.equal(lastAsked('collab.start').insteadOf, undefined)
 })
 
-test('another try takes no place when nothing is known here any more', async () => {
+test('another try stays one when nothing is known here any more, unless the user says that it is a new task', async () => {
   const world: Parameters<typeof open>[0] = { run: { ...over, id: 'one', retry: { task: 'One', lead: 'claude', reviewers: ['codex'], goal: 'pr' } } }
   await open(world)
   await press('Try again')
   world.run = null
   await lookAgain()
+  assert.ok(!sees('Start it as a new task'))
+  world.start = () => { throw new Error('Nobody can tell if this task has started already.') }
   await press('Start')
+  assert.equal(lastAsked('collab.start').insteadOf, 'one')
+  await press('Start it as a new task')
   assert.equal(lastAsked('collab.start').insteadOf, undefined)
+  assert.equal(lastAsked('collab.start').task, 'One')
 })
 
 test('a task that starts from the queue does not take the form away from somebody who writes', async () => {

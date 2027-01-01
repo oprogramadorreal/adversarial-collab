@@ -4,7 +4,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, git, newProject, write } from './helpers.mjs'
-import { isOn, newHub, newQueue, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
+import { anotherRemote, isOn, newHub, newQueue, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
@@ -212,6 +212,28 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual(hub.asked(), [])
     hub.set(reviewed, { state: 'OPEN', headRefOid: undefined, base: 'main' })
     await started(second)
+  })
+
+  test('after a merge into a project that is no remote here, it says which one to add', async () => {
+    const { folder, hub, orca, first, add, waiting, started } = await newQueue()
+    const second = await add({ when: 'merged' })
+    git(folder, 'switch', '-qc', 'a')
+    const head = commit(folder, 'a.js', 'export {}\n')
+    git(folder, 'push', '-qu', 'origin', 'a')
+    const upstream = anotherRemote(folder, 'up/stream')
+    const link = hub.open('a', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7', isDraft: false })
+    hub.change({ chosen: 'up/stream' })
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    git(upstream, 'update-ref', 'refs/heads/main', head)
+    hub.set(link, { state: 'MERGED', headRefOid: head, mergeCommit: { oid: head } })
+    assert.equal(await waiting(second), 'The pull request of the task before is in https://github.com/up/stream, and no remote here has that. Add it, so that its default branch can be checked: git remote add upstream https://github.com/up/stream')
+    assert.equal(isOn(folder).branch, 'a')
+    // Under its old name it's still the same one.
+    hub.change({ renamed: { 'old/stream': 'up/stream' } })
+    git(folder, 'config', `url.${upstream}.insteadOf`, 'https://github.com/old/stream.git')
+    git(folder, 'remote', 'add', 'upstream', 'https://github.com/old/stream.git')
+    await started(second)
+    assert.deepEqual(isOn(folder), { branch: null, head })
   })
 
   test('the same name on another GitHub is another repository', async () => {

@@ -543,8 +543,7 @@ const submit = () => (own() ? queue() : start())
 async function start() {
   const { task } = read(form)
   if (!task.trim() || isBusy() || isUndecided() || isTooLong(task)) return
-  // When nothing has ever started here, there's also nothing that this could take the place of.
-  const failed = read(run) ? read(insteadOf) : ''
+  const failed = read(insteadOf)
   const request = { ...choices(), task, ultracode: withUltracode(), ...(failed ? { insteadOf: failed } : {}) }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
@@ -741,6 +740,12 @@ async function letGoOn(runId: string, stops: string[]) {
   set(isResuming, false)
   // After the look, which takes older problems away.
   if (failed) set(problem, failed)
+}
+
+/** For another try when the panel knows no task here any more, so there's none with a New task button. */
+function startAsNew() {
+  set(insteadOf, '')
+  void start()
 }
 
 async function newTask({ id, retry: request, isFromQueue }: View) {
@@ -1231,6 +1236,7 @@ function Form({ last }: { last: View | null }) {
             </Stack>
           </Collapsible>
           {last?.isOver && !last.mayStillWork ? <Button onPress={showRun}>Back to the last task</Button> : null}
+          {!last && read(insteadOf) && read(problem) ? <Button onPress={startAsNew}>Start it as a new task</Button> : null}
         </>
       )}
     </Stack>

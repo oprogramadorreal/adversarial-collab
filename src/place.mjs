@@ -1,18 +1,19 @@
 // Where a task in the queue starts. It looks at everything first, and only then switches branches. It never forces,
 // stashes or discards anything: when Git refuses, or something could get lost or mixed up, the task waits.
-import { changeGit, contains, git, lookAt, mainBranchOf, remoteFor, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
-import { deleteOnGitHub, lookAtPullRequest, openPullRequestsWith, tipOnGitHub } from './github.mjs'
+import { changeGit, contains, git, isPushedTo, lookAt, mainBranchOf, remoteFor, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
+import { deleteOnGitHub, lookAtPullRequest, lookAtRepository, openPullRequestsWith, tipOnGitHub } from './github.mjs'
 import { remoteOf } from './finish.mjs'
 import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
 
 /**
  * Which branch is the default one right now. The remote says so, because it can be another one than this folder
- * knows. Without a remote, there can be none. `url` is a pull request in the repository that counts, when there's
- * more than one remote.
+ * knows. Without a remote, there can be none. `url` is a pull request in the repository that counts. When no remote has
+ * that one, only GitHub knows its default branch, and `isAway` says that it can't be fetched.
  */
 export async function mainNow(folder, url) {
   const remote = await remoteOf(folder, url)
+  if (!remote && url) return { remote, branch: (await lookAtRepository(folder, url)).main, isAway: true }
   if (!remote) return { remote, branch: await mainBranchOf(folder) }
   const branch = (await git(folder, 'ls-remote', '--symref', remote, 'HEAD'))?.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1]
   if (!branch) throw new Problem(`Couldn't ask ${remote} for its default branch.`, { isTemporary: true })
@@ -21,7 +22,8 @@ export async function mainNow(folder, url) {
 
 /** The same with its newest commit, which is here after that. */
 export async function latestMain(folder, url) {
-  const { remote, branch } = await mainNow(folder, url)
+  const { remote, branch, isAway } = await mainNow(folder, url)
+  if (isAway) throw new Problem(`The pull request of the task before is in ${repositoryOf(url)}, and no remote here has that. Add it, so that its default branch can be checked: git remote add upstream ${repositoryOf(url)}`)
   if (!branch) throw new Problem("This project has no remote and no branch called main or master, so it isn't clear where to start.")
   if (!remote) return { remote, branch, commit: await tipOf(folder, branch) }
   await changeGit(folder, `Couldn't get the latest ${branch} from ${remote}.`, 'fetch', '--quiet', remote, trackingSpec(remote, branch))
@@ -48,7 +50,23 @@ export async function branchAsItIs(folder, { branch, name = branch, pullRequest:
 
 /** A pull request can only go into a branch that's on the remote, and the one there can be another one with the same name. */
 export async function refuseUnlessPushed(folder, { branch, name, commit, remote }) {
-  if ((await tipOnRemote(folder, remote, name)) !== commit) throw new Problem(`${branch} isn't on ${remote} as it is here, so a pull request can't go into it. Push it first.`)
+  if (!remote || (await tipOnRemote(folder, remote, name)) !== commit) throw new Problem(`${branch} isn't on ${remote ?? 'a remote'} as it is here, so a pull request can't go into it. Push it first.`)
+}
+
+/**
+ * The open pull request that new commits on this branch go into, or null when it has none. Git's settings for where to
+ * push can have changed, and then they would go somewhere else than the ones before. `before` is the remote that has
+ * those, if that's known.
+ */
+export async function whereCommitsGo(folder, { branch, remote: before, pullRequest: url }) {
+  const upstream = await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`)
+  const { remote } = await remoteFor(folder, { branch, upstream })
+  if (!remote) return null
+  const pullRequest = url ? await lookAtPullRequest(folder, url) : null
+  const isOpen = pullRequest?.state === 'OPEN'
+  const isSame = isOpen ? pullRequest.headRefName === branch && (await isPushedTo(folder, remote, pullRequest)) : !before || before === remote
+  if (!isSame) throw new Problem(`New commits would go to ${branch} on ${remote} now, and the ones before are ${isOpen ? `in ${url}, which comes from somewhere else` : `on ${before}`}. Change where Git pushes ${branch}, or edit this task.`)
+  return isOpen ? url : null
 }
 
 /**

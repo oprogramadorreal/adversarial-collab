@@ -62,11 +62,12 @@ const WORDS = {
   /** Which branch that is, and what's context, is in the rules already. */
   'current-branch'(place, isLead) {
     const { from, branch, commit, pullRequest, work } = place
-    if (from === 'default') return said(`Its branch is the latest \`${branch}\`, ${at(commit)}, and ${isLead ? 'I want' : 'the user wants'} the commits right there.`, whereItsWorkIs(place, isLead))
-    if (!work) return `The plan was about \`${branch}\`, which is at ${at(commit)} now.`
+    const goesInto = pullRequest && `${isLead ? 'Your' : 'The new'} commits go into the same PR, ${pullRequest}.`
+    if (from === 'default') return said(`Its branch is the latest \`${branch}\`, ${at(commit)}, and ${isLead ? 'I want' : 'the user wants'} the commits right there.`, whereItsWorkIs(place, isLead), goesInto)
+    if (!work) return said(`The plan was about \`${branch}\`, which is at ${at(commit)} now.`, goesInto)
     return said(
       `\`${branch}\` has that work already, up to ${at(commit)}.`,
-      pullRequest && `${isLead ? 'Your' : 'The new'} commits go into the same PR, ${pullRequest}.`,
+      goesInto,
       `Its approval doesn't cover ${isLead ? 'yours' : 'them'}.`
     )
   },

@@ -317,30 +317,33 @@ export async function pullRequestsFrom({ workspace, addresses, branch, state = '
   return comingFrom(workspace, addresses, all)
 }
 
-/** The host in an address. A folder has none, and a single letter is a drive on Windows. */
+/** The host in an address. A folder has none, and for Git on Windows a single letter is a drive. */
 function hostIn(address) {
   const [, scheme, named] = /^([a-z][\w+.-]+):\/\/(?:[^/]*@)?([^/:]*)/i.exec(address) ?? []
-  const host = scheme ? named : /^(?:[^/:@]+@)?(\w[\w.-]+):/.exec(address)?.[1]
-  return { host: host?.toLowerCase() || null, isSsh: !scheme || /ssh/i.test(scheme) }
+  const isDrive = process.platform === 'win32' && /^[a-z]:/i.test(address)
+  const host = scheme ? named : isDrive ? null : /^(?:[^/@]+@)?(\[[^/]+\]|[^/:@]+):/.exec(address)?.[1]
+  return { host: host || null, isSsh: !scheme || /ssh/i.test(scheme) }
 }
 
 /**
- * The repository at an address, as { host, name, isOnGitHub }. `name` is owner/name. The SSH settings can have a name of
- * their own for a host, like for a second account, and only SSH knows which one it means. `host` is null for a
- * folder, or when nobody knows it.
+ * The repository at an address, as { host, name, isOnGitHub }. `name` is owner/name, and `host` is null for a folder. The
+ * SSH settings can have a name of their own for a host, like for a second account. Only SSH knows which one that
+ * means, and Git always finds the SSH that it uses itself. Without an answer, it could be any repository.
  */
 export async function repositoryAt(address) {
   const name = address.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/')
-  const onGitHub = (host) => /(?:^|\.)(github\.com|[\w-]+\.ghe\.com)$/.exec(host)?.[1]
+  const onGitHub = (host) => /(?:^|\.)(github\.com|[\w-]+\.ghe\.com)$/i.exec(host)?.[1]
   let { host, isSsh } = hostIn(address)
-  if (host && isSsh && !onGitHub(host)) {
-    const { stdout } = await run('ssh', ['-G', host], undefined, 5_000)
-    host = /^hostname (.+)$/im.exec(stdout)?.[1].trim().toLowerCase() ?? null
+  if (isSsh && /^\w[\w.-]*$/.test(host ?? '') && !onGitHub(host)) {
+    const said = await git(undefined, '-c', 'alias.ask-ssh=!ssh -G', 'ask-ssh', host)
+    const meant = /^hostname (.+)$/im.exec(said)?.[1].trim()
+    if (!meant) throw new Problem(`Couldn't find out which server "${host}" is, so it isn't clear which repository that means. Look at what this says: ssh -G ${host}`, { isTemporary: true })
+    host = meant
   }
-  return { host: onGitHub(host) ?? host, name, isOnGitHub: Boolean(onGitHub(host)) }
+  return { host: (onGitHub(host) ?? host)?.toLowerCase() ?? null, name, isOnGitHub: Boolean(onGitHub(host)) }
 }
 
-/** Whether this address is the repository of this pull request. When nobody knows its host, the name has to do. */
+/** Whether this address is the repository of this pull request. A folder has no host, so its name has to do. */
 export async function isAt(address, url) {
   const [{ host, name }, wanted] = await Promise.all([address, repositoryOf(url)].map(repositoryAt))
   return name.toLowerCase() === wanted.name.toLowerCase() && (!host || host === wanted.host)
@@ -352,12 +355,14 @@ const moreTelling = (used, configured) => (hostIn(used).host ? used : (configure
 /** Where this remote is read from. */
 export const addressOf = async (folder, { name, url }) => moreTelling((await git(folder, 'remote', 'get-url', name)) ?? '', url)
 
-/** Whether this pull request goes into the repository of this remote. */
-async function goesInto(folder, remote, url) {
+/** Whether this pull request goes into the repository at this address, also when that has a new name on GitHub. */
+export async function goesInto(folder, address, url) {
   const [, login, name] = new URL(url).pathname.split('/')
-  const address = await addressOf(folder, (await remotesOf(folder)).find((one) => one.name === remote) ?? { name: remote })
   return (await comingFrom(folder, [address], [{ url, headRepositoryOwner: { login }, headRepository: { name } }])).length > 0
 }
+
+/** Whether a push to this remote goes where this pull request comes from. */
+export const isPushedTo = async (folder, remote, pullRequest) => (await comingFrom(folder, await addressesOf(folder, remote), [pullRequest])).length > 0
 
 /** Those of these pull requests whose branch is in the repository at one of these addresses. All of them are on the same host. */
 async function comingFrom(workspace, addresses, all) {
@@ -381,7 +386,7 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
   ({
     behind: `${name} has commits that your branch doesn't have, so nobody can review yours on top of it. Bring them in first.`,
     elsewhere: `Your pull request goes into ${pullRequest?.into}, but ${target === name ? 'the user wants it to go into' : `${name} was merged, and that work is in`} ${target}. Change that first: gh pr edit ${pullRequest?.url} --base ${inAShell(target)}`,
-    foreign: `Your pull request goes into another repository. ${name}, which it builds on, is on ${remote}. Open one that goes there instead.`,
+    foreign: `Your pull request goes into another repository than ${name}, which it builds on. Open one there instead.`,
     gone: `${name}, the branch that this builds on, is no longer ${remote ? `on ${remote}` : 'there'}, and it wasn't merged. Tell the user.`
   })[trouble]
 
@@ -394,13 +399,15 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
 export async function lookAtParent(folder, { onto, commit, into, url, remote, mainBranch }) {
   const tip = onto.remote ? await tipOnRemote(folder, onto.remote, onto.name) : await tipOf(folder, onto.branch)
   const isOnTop = Boolean(tip) && (await contains(folder, commit, tip))
-  const hasItsName = into === onto.name
-  // Another repository, like the one that a fork came from, can have a branch with the same name.
-  const isForeign = hasItsName && Boolean(onto.remote) && !(await goesInto(folder, onto.remote, url))
-  if (isOnTop && (!into || (hasItsName && !isForeign))) return { tip }
+  const readFrom = async (remote) => remote && addressOf(folder, (await remotesOf(folder)).find(({ name }) => name === remote) ?? { name: remote })
+  /** Another repository, like the one that a fork came from, can have branches with the same names. */
+  const goesTo = async (branches, address) => !into || (branches.includes(into) && (!address || (await goesInto(folder, address, url))))
+  const isRight = await goesTo([onto.name], await readFrom(onto.remote))
+  if (isOnTop && isRight) return { tip }
   const took = (await whoTookIt(folder, onto, remote, mainBranch)).map(({ branch }) => branch)
-  if (!took.length) return { trouble: !tip ? 'gone' : !isOnTop ? 'behind' : isForeign ? 'foreign' : 'elsewhere', target: onto.name }
-  return !into || (hasItsName && !isForeign) || took.includes(into) ? { tip: null } : { trouble: 'elsewhere', target: took.at(-1) }
+  if (!took.length && !isOnTop) return { trouble: tip ? 'behind' : 'gone', target: onto.name }
+  if (took.length && (isRight || (await goesTo(took, onto.pullRequest ? repositoryOf(onto.pullRequest) : await readFrom(remote))))) return { tip: null }
+  return { trouble: [onto.name, ...took].includes(into) ? 'foreign' : 'elsewhere', target: took.at(-1) ?? onto.name }
 }
 
 /** The commit that brought a pull request in. There's none of its own when somebody just pushed the work there. */

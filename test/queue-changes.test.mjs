@@ -1,7 +1,7 @@
 // Adding, changing and removing tasks in the queue, and what happens after a restart or a start that went wrong.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { rmSync, utimesSync } from 'node:fs'
+import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { approve, fakeOrca, git, newFolder, newProject, user, withAntigravity } from './helpers.mjs'
 import { newHub, newQueue } from './queue-helpers.mjs'
@@ -226,6 +226,7 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     assert.deepEqual(titles(queueIn(folder)), ['Two', 'Three'])
     assert.deepEqual([again.insteadOf, allRuns().find(({ id }) => id === second).replacedBy], [second, again.id])
     await assert.rejects(queueAgain(second, { orca }), /is back in the queue already/)
+    await unreadable(again.id, () => assert.rejects(queueAgain(second, { orca }), /is back in the queue already/))
     await started(again.id)
     assert.equal(oneBefore(loadRun(third)).previous.id, again.id)
     await planned(again.id)
@@ -283,6 +284,15 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     assert.equal(orca.launched.filter(({ agent }) => agent === 'codex').length, 2)
   })
 
+  /** Does something while nobody can read this run. */
+  async function unreadable(id, action) {
+    const file = join(runFolder(id), 'run.json')
+    const text = readFileSync(file, 'utf8')
+    writeFileSync(file, '{')
+    await action()
+    writeFileSync(file, text)
+  }
+
   test('a first task that could not start hands its place to the next try', async () => {
     const orca = fakeOrca(approve)
     const folder = newFolder()
@@ -311,13 +321,14 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     assert.deepEqual(both.map(({ status }) => status).sort(), ['fulfilled', 'rejected'])
     const again = /"One" has started already\. Go back to the last task to see it\. If you want this one too, press New task there\./
     await assert.rejects(startRun(retry, { orca }), again)
+    await unreadable(lastIn(folder).id, () => assert.rejects(startRun(retry, { orca }), again))
     // Or the first one got its task after all.
     await assert.rejects(startRun({ ...retry, insteadOf: lastIn(folder).id }, { orca }), again)
     assert.equal(listRuns().filter(({ workspace }) => workspace === folder).length, 1)
     assert.equal(orca.launched.length, 2)
     // Without its file, nobody can tell.
     rmSync(runFolder(retry.insteadOf), { recursive: true })
-    await assert.rejects(startRun(retry, { orca }), /Nobody can tell if this task has started already\. Go back to the last task to see it\./)
+    await assert.rejects(startRun(retry, { orca }), /Nobody can tell if this task has started already\. Look for its tabs first\. If there are none, start it as a new task\./)
     assert.equal(orca.launched.length, 2)
   })
 

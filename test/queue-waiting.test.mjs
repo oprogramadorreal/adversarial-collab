@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject, write } from './helpers.mjs'
-import { isOn, newQueue, whyInTheEnd } from './queue-helpers.mjs'
+import { anotherRemote, isOn, newQueue, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, resume, updateRun } from '../src/store.mjs'
 
@@ -223,6 +223,8 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     hub.change({ isHidden: true, chosen: 'up/stream' })
     assert.match(await waiting(second), /Couldn't ask GitHub about the pull request\..*Could not resolve to a Repository/)
     hub.change({ isHidden: false })
+    assert.match(await waiting(second), /is in https:\/\/github\.com\/up\/stream, and no remote here has that\./)
+    git(folder, 'remote', 'add', 'upstream', anotherRemote(folder, 'up/stream'))
     await started(second)
   })
 

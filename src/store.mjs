@@ -48,6 +48,16 @@ export function createRun(details) {
   }
 }
 
+/**
+ * The same, also for another try of a task that couldn't start. Then the old run says so too: when the new one can't be
+ * read for a moment, nobody may think that the old one can be tried again.
+ */
+export async function createTry(details) {
+  const run = createRun(details)
+  if (run.insteadOf) await updateRun(run.insteadOf, (old) => void (old.replacedBy = run.id))
+  return run
+}
+
 export function loadRun(id) {
   if (!/^[a-z0-9-]+$/.test(id ?? '')) throw new Problem(`"${id}" isn't a run name.`)
   try {
@@ -97,7 +107,7 @@ export const isIn = (path) => (run) => relative(run.workspace, path) === ''
 
 /**
  * Also those that wait in a queue, or were taken out of it. When one was started again, the new run says so in
- * `insteadOf`, and the old one gets its ID here as `replacedBy`. That's only in one place, so it's never half done.
+ * `insteadOf`, and the old one has its ID as `replacedBy`. One of them is enough, in case a command stopped in between.
  */
 export function allRuns() {
   let ids = []

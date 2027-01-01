@@ -2,7 +2,7 @@
 // the lead still has to see that the checks pass and mark the pull request ready. All of that shows in Git and on
 // GitHub, so nobody has to take the lead's word for it.
 import { join } from 'node:path'
-import { addressOf, contains, isAt, lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, wherePushed } from './git.mjs'
+import { addressOf, contains, goesInto, isAt, lookAtParent, mainBranchOf, mergeBaseOf, remotesOf, tipOf, wherePushed } from './git.mjs'
 import { checksOf, findPullRequests, lookAtPullRequest } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
@@ -164,13 +164,15 @@ async function refuseUnlessOnTop(folder, onto, { title, commit, into, url }) {
   const { trouble, target } = await lookAtParent(folder, { onto, commit, into, url, remote, mainBranch: await mainBranchOf(folder, remote) })
   if (trouble === 'behind') throw new Problem(`${onto.name} has new commits, and ${title}, which is built on it, doesn't have them. Ask its lead to bring them in and run the review again.`)
   if (trouble === 'elsewhere') throw new Problem(`The pull request of ${title} goes into ${into} now, and what it builds on is in ${target}. It has to go there.`)
-  if (trouble === 'foreign') throw new Problem(`The pull request of ${title} goes into another repository than the one with ${onto.name}, which it's built on. Ask its lead to open one there and run the review again.`)
+  if (trouble === 'foreign') throw new Problem(`The pull request of ${title} goes into another repository than ${onto.name}, which it's built on. Ask its lead to open one there and run the review again.`)
   if (trouble) throw new Problem(`${onto.name}, which ${title} is built on, is gone, and it wasn't merged.`)
 }
 
-/** The remote that has this pull request's repository, or else the first one. */
+/** The remote that has the repository of this pull request, or null when none has it. Without a pull request it's the first one. */
 export async function remoteOf(folder, url) {
   const remotes = await remotesOf(folder)
-  if (url && remotes.length > 1) for (const remote of remotes) if (await isAt(await addressOf(folder, remote), url)) return remote.name
-  return remotes[0]?.name ?? null
+  if (!url) return remotes[0]?.name ?? null
+  // Only when no address fits as it is, GitHub is asked if one of them is an old name.
+  for (const isIt of [isAt, goesInto.bind(null, folder)]) for (const remote of remotes) if (await isIt(await addressOf(folder, remote), url)) return remote.name
+  return null
 }

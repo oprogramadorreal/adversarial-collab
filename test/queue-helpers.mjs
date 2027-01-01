@@ -66,6 +66,13 @@ export function newHub(folder) {
   return hub
 }
 
+/** One more repository, as owner/name, with what this project's remote has now. Returns its address. */
+export function anotherRemote(folder, name) {
+  const address = `${newFolder().replaceAll('\\', '/')}/${name}`
+  git(folder, 'clone', '-q', '--bare', git(folder, 'remote', 'get-url', 'origin'), address)
+  return address
+}
+
 /** What's checked out. No branch when it's only a commit. */
 export const isOn = (folder) => ({ branch: git(folder, 'branch', '--show-current') || null, head: git(folder, 'rev-parse', 'HEAD') })
 

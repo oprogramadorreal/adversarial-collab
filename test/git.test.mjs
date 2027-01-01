@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
-import { commit, fakeGitHub, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
+import { commit, fakeGitHub, fakeSsh, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
 import { changedRepos, commitToReview, EMPTY_TREE, isAt, lookAt, lookInside, reposIn } from '../src/git.mjs'
 
 fakeGitHub()
@@ -23,8 +23,18 @@ test('an address is a repository on one host, however it is written', async () =
   assert.equal(await isAt('git@example.ghe.com:owner/project.git', 'https://example.ghe.com/owner/project/pull/7'), true)
   assert.equal(await isAt('https://git.example.com/owner/project.git', 'https://git.example.com/owner/project/pull/7'), true)
   for (const address of ['https://gitlab.com/owner/project', 'https://notgithub.com/owner/project', 'https://github.com.example.com/owner/project']) assert.equal(await isAt(address, link), false, address)
-  // A folder has no host, and C: isn't one.
-  for (const address of ['/srv/owner/project.git', 'C:/git/owner/project', '../owner/project', 'file:///srv/owner/project']) assert.equal(await isAt(address, link), true, address)
+  // A folder has no host.
+  for (const address of ['/srv/owner/project.git', '../owner/project', 'file:///srv/owner/project']) assert.equal(await isAt(address, link), true, address)
+})
+
+test('a name from the SSH settings is the host that SSH says, and never any host', async () => {
+  const link = 'https://github.com/owner/project/pull/7'
+  fakeSsh({ work: 'github.com', Work: 'gitlab.com', w: 'github.com', C: 'gitlab.com' })
+  for (const address of ['work:owner/project.git', 'git@work:owner/project', 'ssh://git@work/owner/project', 'ssh://git@work:22/owner/project.git', 'git@w:owner/project']) assert.equal(await isAt(address, link), true, address)
+  for (const address of ['Work:owner/project.git', 'git@Work:owner/project', 'work:owner/other']) assert.equal(await isAt(address, link), false, address)
+  for (const address of ['lost:owner/project', 'git@lost:owner/project', 'ssh://lost/owner/project']) await assert.rejects(isAt(address, link), /Couldn't find out which server "lost" is, so it isn't clear which repository that means\. Look at what this says: ssh -G lost/, address)
+  // Git takes a single letter for a drive, but only on Windows.
+  assert.equal(await isAt('C:/git/owner/project', link), process.platform === 'win32')
 })
 
 describe('a folder with several repositories', { concurrency: 4 }, () => {

@@ -9,7 +9,7 @@ import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
 import { dropPrompts, fill, hasOwnPrompt, keepPrompt, originalPrompt, ownPrompt, tidy } from './prompts.mjs'
-import { allRuns, createRun, isIn, isOpening, keepText, listRuns, lockWorkspace, startedAt, updateRun, whileOpening } from './store.mjs'
+import { allRuns, createTry, isIn, isOpening, keepText, listRuns, lockWorkspace, startedAt, updateRun, whileOpening } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 import { switchUltracode } from './ultracode.mjs'
 
@@ -40,14 +40,16 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
     if (old && isOpening(old.id)) throw new Problem(`"${old.title}" is still opening its chats. Give it a moment.`)
     // The form can be from before that, for example when it was sent twice.
     if (request.insteadOf && (!old || old.replacedBy || !['failed', 'starting'].includes(old.status))) {
-      throw new Problem(`${old ? `"${old.title}" has started already.` : 'Nobody can tell if this task has started already.'} Go back to the last task to see it. If you want this one too, press New task there.`)
+      throw new Problem(old
+        ? `"${old.title}" has started already. Go back to the last task to see it. If you want this one too, press New task there.`
+        : 'Nobody can tell if this task has started already. Look for its tabs first. If there are none, start it as a new task.')
     }
     if (newest?.queue && startedAt(newest) >= askedAt) throw new Problem(`"${newest.title}" has just started here from the queue. Two at once would change the same files.`)
     const team = await teamFor(request, { orca, settings })
     const ready = { ...team, ...(await placeOf(request)) }
     if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
     updateFiles(ready.installed)
-    const run = createRun({ version: 1, title: titleOf(ready.task), task: ready.task, createdAt: Date.now(), status: 'starting', workspace: request.workspace, ...(old && { insteadOf: old.id }), ...detailsOf(ready), asks: [], rounds: [] })
+    const run = await createTry({ version: 1, title: titleOf(ready.task), task: ready.task, createdAt: Date.now(), status: 'starting', workspace: request.workspace, ...(old && { insteadOf: old.id }), ...detailsOf(ready), asks: [], rounds: [] })
     return { run, ready }
   })
   onCreated(run)
@@ -105,7 +107,7 @@ async function openEach(run, { texts, selector, leadChat, nameOf, setups, task, 
 
   /** The computer can have slept in the middle of this, and then somebody started the task again. Only one lead gets it. */
   const refuseIfReplaced = () => {
-    if (allRuns().some(({ insteadOf }) => insteadOf === run.id)) throw new Problem('It was started again in the meantime.')
+    if (allRuns().find(({ id }) => id === run.id)?.replacedBy) throw new Problem('It was started again in the meantime.')
   }
 
   /** `memberIn` finds the agent in a saved run. */

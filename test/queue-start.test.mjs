@@ -4,7 +4,7 @@ import { readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
-import { isOn, newHub, newQueue } from './queue-helpers.mjs'
+import { anotherRemote, isOn, newHub, newQueue } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, updateRun } from '../src/store.mjs'
 
@@ -87,9 +87,7 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     const folder = newProject()
     const hub = newHub(folder)
     // Both are called main, and the work is only in the fork.
-    const upstream = `${newFolder().replaceAll('\\', '/')}/up/stream`
-    git(folder, 'clone', '-q', '--bare', git(folder, 'remote', 'get-url', 'origin'), upstream)
-    git(folder, 'remote', 'add', 'upstream', upstream)
+    git(folder, 'remote', 'add', 'upstream', anotherRemote(folder, 'up/stream'))
     git(folder, 'branch', '-qu', 'origin/main')
     hub.change({ chosen: 'up/stream' })
     const link = hub.open('main', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
@@ -122,6 +120,55 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     const second = await add({ from: 'previous' })
     await committed(first, 'one.js')
     assert.equal(await waiting(second), "feature is in a fork, so a pull request can't go into it. Edit this task to start from the default branch.")
+  })
+
+  test('commits go where the ones before are, also when Git would push somewhere else now', async () => {
+    const { folder, hub, first, add, waiting, started, approved, committed, planned, textFor } = await newQueue()
+    const second = await add({ task: 'Two', goal: 'current-branch', from: 'previous' })
+    const third = await add({ task: 'Three', goal: 'plan', from: 'previous' })
+    const fourth = await add({ task: 'Four', goal: 'current-branch', from: 'previous' })
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    const { url } = hub.pulls()[0]
+    git(folder, 'remote', 'add', 'other', anotherRemote(folder, 'some/other'))
+    for (const [id, finish] of [[second, () => committed(second, 'two.js')], [third, () => planned(third)], [fourth]]) {
+      if (id !== third) {
+        git(folder, 'config', 'remote.pushDefault', 'other')
+        const was = isOn(folder)
+        assert.equal(await waiting(id), `New commits would go to a on other now, and the ones before are in ${url}, which comes from somewhere else. Change where Git pushes a, or edit this task.`)
+        assert.deepEqual(isOn(folder), was)
+        git(folder, 'config', '--unset', 'remote.pushDefault')
+      }
+      await started(id)
+      if (id !== third) {
+        assert.deepEqual(loadRun(id).pullRequests, { '': url })
+        assert.ok(textFor(id).includes('git push origin refs/heads/a:refs/heads/a'))
+        assert.ok(textFor(id).includes(`Your commits go into the same PR, ${url}.`))
+      }
+      await finish?.()
+    }
+  })
+
+  test('the same goes for commits without a pull request, but a plan has none yet', async () => {
+    const { folder, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
+    const second = await add({ goal: 'current-branch', from: 'previous' })
+    await committed(first, 'one.js')
+    git(folder, 'remote', 'add', 'other', anotherRemote(folder, 'some/other'))
+    git(folder, 'config', 'remote.pushDefault', 'other')
+    assert.equal(await waiting(second), 'New commits would go to main on other now, and the ones before are on origin. Change where Git pushes main, or edit this task.')
+    git(folder, 'config', '--unset', 'remote.pushDefault')
+    await started(second)
+
+    const plans = await newQueue({ goal: 'plan' })
+    const plan = await plans.add({ task: 'Two', goal: 'plan' })
+    const last = await plans.add({ task: 'Three', goal: 'current-branch', from: 'previous' })
+    await plans.planned(plans.first)
+    git(plans.folder, 'remote', 'add', 'other', anotherRemote(plans.folder, 'some/other'))
+    git(plans.folder, 'config', 'remote.pushDefault', 'other')
+    await plans.started(plan)
+    await plans.planned(plan)
+    await plans.started(last)
+    assert.ok(plans.textFor(last).includes('git push other refs/heads/main:refs/heads/main') || plans.textFor(last).includes('git push -u other refs/heads/main:refs/heads/main'))
   })
 
   test('a project without a remote can have any branch', async () => {
@@ -302,6 +349,21 @@ describe('where nothing may get lost or mixed up', { concurrency: 6 }, () => {
     assert.equal(hub.tip('feature'), head)
   })
 
+  test('a plan stays about its branch when another one becomes the default', async () => {
+    const folder = folderWith({ api: newProject() })
+    const hub = newHub(join(folder, 'api'))
+    const { first, add, started, planned, textFor } = await newQueue({ goal: 'plan', folder, hub: null })
+    const second = await add({ task: 'Two', goal: 'plan', from: 'previous' })
+    await planned(first)
+    const main = hub.tip('main')
+    hub.git('update-ref', 'refs/heads/release', hub.git('-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit-tree', `${main}^{tree}`, '-p', main, '-m', 'Newer'))
+    hub.git('symbolic-ref', 'HEAD', 'refs/heads/release')
+    await started(second)
+    assert.match(textFor(second), /- In api: This plan is about `main`, commit/)
+    const { branch, head } = loadRun(second).about.repos.api
+    assert.deepEqual([branch, head], ['main', main])
+  })
+
   test('what a plan was about is what it was told, and not what happened to be checked out', async () => {
     const folder = folderWith({ api: newProject(), site: newProject() })
     const inRepo = (name) => join(folder, name)
@@ -431,10 +493,25 @@ describe('the review of work that builds on another task', { concurrency: 6 }, (
     push('b')
     const theirs = hub.open('b', 'a', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
     hub.change({ chosen: 'up/stream' })
-    await assert.rejects(check(), /Your pull request goes into another repository\. a, which it builds on, is on origin\. Open one that goes there instead\./)
+    await assert.rejects(check(), /Your pull request goes into another repository than a, which it builds on\. Open one there instead\./)
     hub.set(theirs, { state: 'CLOSED' })
     hub.change({ chosen: null })
     hub.open('b', 'a')
+    assert.match(await check(), /^APPROVED/)
+    assert.equal(loadRun(id).status, 'approved')
+  })
+
+  test('nor after the one below was merged, when that branch has the same name too', async () => {
+    const { folder, hub, id, check, push } = await onTop()
+    git(folder, 'switch', '-qc', 'b')
+    push('b')
+    const theirs = hub.open('b', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    hub.change({ chosen: 'up/stream' })
+    hub.merge('a', '--merge')
+    await assert.rejects(check(), /Your pull request goes into another repository than a, which it builds on\. Open one there instead\./)
+    hub.set(theirs, { state: 'CLOSED' })
+    hub.change({ chosen: null })
+    hub.open('b', 'main')
     assert.match(await check(), /^APPROVED/)
     assert.equal(loadRun(id).status, 'approved')
   })

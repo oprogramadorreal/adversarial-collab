@@ -28,6 +28,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
     headRepository: { name }, headRepositoryOwner: { login: owner }, ...pull, headRefName: head, baseRefName: base
   })
   const pull = hub.pulls.find(({ url }) => args.includes(url))
+  const others = [...new Set(hub.pulls.flatMap(({ into }) => into ?? []))]
 
   if (hub.trouble) fail(hub.trouble)
   if (command === 'pr' && args[0] === 'list') {
@@ -64,6 +65,8 @@ if (process.argv[1] && existsSync('.git/hub')) {
     say('')
   }
   if (command === 'repo') {
+    const other = others.find((one) => args[1].endsWith(`/${one}`))
+    if (other) say({ id: `id of ${other}`, defaultBranchRef: { name: hub.theirMain ?? 'main' }, viewerDefaultMergeMethod: hub.method })
     if (!args[1].endsWith(`/${owner}/${name}`)) fail(`GraphQL: Could not resolve to a Repository with the name '${args[1]}'.`)
     say({ id: `id of ${name}`, defaultBranchRef: { name: git('symbolic-ref', '--short', 'HEAD') }, viewerDefaultMergeMethod: hub.method })
   }
@@ -81,7 +84,13 @@ if (process.argv[1] && existsSync('.git/hub')) {
     git('update-ref', '-d', ref, from)
     say({ data: { updateRefs: { clientMutationId: null } } })
   }
-  if (command === 'api' && args.includes(`repos/${owner}/${name}`)) say(`${owner}/${name}`)
+  // An old name still leads to the new one.
+  const asked = args.find((arg) => /^repos\/[^/]+\/[^/]+$/.test(arg))?.slice('repos/'.length)
+  if (command === 'api' && asked) {
+    const now = hub.renamed?.[asked] ?? asked
+    if ([`${owner}/${name}`, ...others].some((one) => one.toLowerCase() === now.toLowerCase())) say(now)
+    fail('gh: Not Found (HTTP 404)')
+  }
   const compared = args.find((arg) => arg.includes('/compare/'))?.split('/compare/')[1].split('...')
   if (command === 'api' && compared) say(git('merge-base', decodeURIComponent(compared[0]), compared[1]))
   fail(`The stand-in for GitHub doesn't know this: ${[command, ...args].join(' ')}`)

@@ -1,8 +1,8 @@
 // A stand-in for Orca, and real Git repositories in a temporary folder.
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { after } from 'node:test'
 import { mayHaveOpened } from '../src/orca.mjs'
 import { startRun } from '../src/start.mjs'
@@ -32,6 +32,14 @@ export async function withoutPrograms(action) {
   } finally {
     process.env.PATH = PATH
   }
+}
+
+/** From now on, SSH only knows these names and where they lead. For any other one it fails, as with settings that it can't read. */
+export function fakeSsh(hosts) {
+  const folder = newFolder('ssh')
+  const known = Object.entries(hosts).map(([name, host]) => `[ "$*" = "-G ${name}" ] && echo "hostname ${host}" && exit 0`)
+  chmodSync(write(folder, 'ssh', ['#!/bin/sh', ...known, 'echo "Bad configuration option" >&2', 'exit 255', ''].join('\n')), 0o755)
+  process.env.PATH = `${folder}${delimiter}${process.env.PATH}`
 }
 
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()

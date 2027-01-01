@@ -4,7 +4,7 @@
 import { ghProgram, git, gitHub, pullRequestsFrom, remotesOf, repositoryAt, repositoryOf, run } from './git.mjs'
 import { Problem } from './problem.mjs'
 
-const FIELDS = 'url,state,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository,mergeStateStatus'
+const FIELDS = 'url,state,isDraft,headRefOid,headRefName,headRepository,headRepositoryOwner,baseRefName,isCrossRepository,mergeStateStatus'
 
 export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(folder, false, 'pr', 'view', url, '--json', FIELDS))
 
