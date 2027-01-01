@@ -111,13 +111,54 @@ describe('merging it from here', { concurrency: 6 }, () => {
       assert.match(await review(first, { orca, note: 'I found something else.' }), /^BLOCKED/)
       orca.answer = answer
     }
-    for (const look of [2, 3]) {
-      assert.match(await whyInTheEnd(world, second, again, look), /^"The first thing" (is still going\.|has just)|^The lead of "The first thing" stopped before an approval/)
+    const isBack = async () => {
       assert.deepEqual([hub.asked(), hub.pulls().map(({ state }) => state)], [[], ['OPEN']])
       assert.match(await review(first, { orca, note: 'It was nothing.' }), /^APPROVED/)
     }
+    for (const look of [2, 3]) {
+      assert.match(await whyInTheEnd(world, second, again, look), /^The lead of "The first thing" stopped before an approval/)
+      await isBack()
+    }
+    // Later than that, while GitHub is being asked. A chat is only read then when its tab is closed.
+    world.chatOf(first, 'A').isClosed = true
+    const { read } = orca
+    let looks = 0
+    orca.read = async (id, limit) => {
+      if (limit === 1 && ++looks === 3) {
+        orca.read = read
+        await again()
+      }
+      return read(id, limit)
+    }
+    assert.equal(await world.waiting(second), 'Something about "The first thing" has just changed.')
+    await isBack()
     await started(second)
     assert.equal(hub.asked().length, 1)
+  })
+
+  test('nor when a check fails in the last moment', async () => {
+    const world = await waitingForMerge({ merge: true })
+    const { hub, second, started } = world
+    assert.equal(await whyInTheEnd(world, second, () => hub.set('a', { checks: [{ name: 'build', bucket: 'fail' }], mergeStateStatus: 'UNSTABLE' })), 'The pull request of "The first thing" has checks that didn\'t pass: build.')
+    assert.deepEqual([hub.asked(), hub.pulls()[0].state], [[], 'OPEN'])
+    hub.set('a', { checks: [{ name: 'build', bucket: 'pass' }], mergeStateStatus: 'CLEAN' })
+    await started(second)
+  })
+
+  test('nor with anything that was not reviewed, because its base changed in the last moment', async () => {
+    const folder = newProject()
+    const hub = newHub(folder)
+    const old = hub.tip('main')
+    const newer = commit(folder, 'other.js', 'export {}\n')
+    git(folder, 'push', '-q', 'origin', 'main')
+    const world = await newQueue({ folder, hub })
+    const second = await world.add({ when: 'merged', merge: true })
+    await world.approved(world.first, 'a')
+    hub.set('a', { isDraft: false })
+    assert.match(await whyInTheEnd(world, second, () => hub.git('update-ref', 'refs/heads/main', old)), /^The pull request of "The first thing" is compared with something else since the approval/)
+    assert.deepEqual([hub.asked(), hub.tip('main')], [[], old])
+    hub.git('update-ref', 'refs/heads/main', newer)
+    await world.started(second)
   })
 
   for (const look of [1, 2, 3]) {
@@ -131,8 +172,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
         assert.match(await review(first, { orca }), /^APPROVED/)
       }, look)
       const again = '"The first thing" isn\'t in the same pull request any more, and this one merges it. Edit this task to choose again.'
-      assert.equal(why, look === 3 ? 'Something about "The first thing" has just changed.' : again)
-      assert.equal(await world.waiting(second), again)
+      assert.deepEqual([why, await world.waiting(second)], [again, again])
       assert.deepEqual(hub.asked(), [])
     })
   }
@@ -339,7 +379,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
   })
 
   test('nor when the lead asks for the review again before anybody looked', async () => {
-    const { hub, orca, first, add, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+    const { hub, orca, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
     const second = await add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
     await committed(first, 'one.js')
     const one = hub.open('feature', 'main')
@@ -347,6 +387,10 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const other = hub.open('feature', 'main')
     assert.match(await review(first, { orca }), /^APPROVED/)
     assert.deepEqual(loadRun(first).pullRequests, { '': other })
+    // What counts for the one that was merged doesn't change, only because there's another one.
+    hub.set(one, { checks: [{ name: 'build', bucket: 'fail' }] })
+    assert.equal(await waiting(second), `Another pull request of "The first thing", ${one}, has checks that didn't pass: build.`)
+    hub.set(one, { checks: [] })
     await started(second)
     assert.deepEqual([hub.asked(), hub.pulls().map(({ url, state }) => [url, state])], [[], [[one, 'MERGED'], [other, 'OPEN']]])
   })

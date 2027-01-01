@@ -4,7 +4,7 @@
 // everything before can be done again. After that, nothing starts again unless the user asks for it.
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { endOf, lastRoundOf, stateOf, WAS_CLOSED } from './finish.mjs'
+import { endOf, lastRoundOf, refuseUnlessReady, stateOf, WAS_CLOSED } from './finish.mjs'
 import { fitting, isAboutTheOneBefore, kindOf, stillGoFor } from './follow.mjs'
 import { contains, knownMainBranch, lookAt, lookInside, parentToKeep, remotesOf, reposIn, repositoryOf, whoTookIt } from './git.mjs'
 import { lookAtRepository, merge, mergedBesides, whyNotMergeable } from './github.mjs'
@@ -303,8 +303,10 @@ async function lookBefore(run, { orca, isStarting, quietMs }) {
   const ends = await endOf(previous, { chats, orca, quietMs })
   if (queue.when === 'merged') {
     for (const end of ends) {
-      if (end.pullRequest && !end.isMerged) Object.assign(end, await mergedBesides(join(workspace, end.repo), end.pullRequest))
-      await refuseUnlessMerged(run, previous, end)
+      const folder = join(workspace, end.repo)
+      const besides = end.pullRequest && !end.isMerged ? await mergedBesides(folder, end.pullRequest) : {}
+      if (besides.isMerged) await refuseUnlessReady(folder, besides.pullRequest, { commit: end.commit, its: `Another pull request of "${previous.title}", ${besides.pullRequest.url},` })
+      end.method = await refuseUnlessMerged(run, previous, Object.assign(end, besides))
     }
   }
   if (isStarting(workspace)) throw new Problem('Another task is just starting here.')
@@ -312,12 +314,12 @@ async function lookBefore(run, { orca, isStarting, quietMs }) {
   return { previous, ends }
 }
 
-/** Fine as well when this task is going to merge it, and GitHub would let it. */
+/** Fine as well when this task is going to merge it, and GitHub would let it. Then it returns how that repository does it. */
 async function refuseUnlessMerged({ workspace, queue }, { title }, { repo, commit, pullRequest, isMerged, isClosed, elsewhere }) {
   if (isMerged) return
   if (isClosed) throw new Problem(`"${title}" is finished, but its pull request ${WAS_CLOSED}`)
   if (!pullRequest) throw new Problem(`"${title}" is finished, but it has no pull request that could be merged.`)
-  const { main } = await lookAtRepository(join(workspace, repo), pullRequest.url)
+  const { main, method } = await lookAtRepository(join(workspace, repo), pullRequest.url)
   const { baseRefName: into } = pullRequest
   if (!queue.merge) throw new Problem(`"${title}" is finished. This starts when somebody has merged its pull request${into === main ? '' : `, and that work is in ${main}. It goes into ${into} for now`}.`)
   if (into !== main) throw new Problem(`The pull request of "${title}" goes into ${into}, and not into ${main}, so it isn't merged from here.`)
@@ -326,6 +328,7 @@ async function refuseUnlessMerged({ workspace, queue }, { title }, { repo, commi
   if (why) throw new Problem(`"${title}" is finished, but it can't be merged now. ${why}`)
   const { asked } = queue
   if (asked?.commit === commit && Date.now() - asked.at < ASK_AGAIN_MS) throw new Problem(asked.problem ?? `GitHub was asked to merge "${title}", and it hasn't done it yet.`)
+  return method
 }
 
 /** Never two at once in the same files, also when the other one isn't from the queue. */
@@ -373,8 +376,10 @@ async function claim(id, context) {
   // Only once: every change to a file makes the worker look again.
   if (!previous.isMerged && ends.length && ends.every(({ isMerged }) => isMerged)) await updateRun(previous.id, (saved) => void (saved.isMerged = true))
   if (queue.merge && ends.some(({ isMerged }) => !isMerged)) {
-    await refuseIfItGoesOn(run, previous, context)
-    await askToMerge(run, previous, ends[0])
+    // GitHub only makes sure of the commit. So right before it's asked, everything else is looked at once more: the checks,
+    // and what the pull request is compared with. With an older base, it would bring in what nobody reviewed.
+    const now = await lookBefore(run, inTheEnd)
+    if (!now.ends[0].isMerged) await askToMerge(run, now.previous, now.ends[0])
     return 'look again'
   }
   const places = await placesFor(run, previous, ends)
@@ -420,7 +425,7 @@ async function claim(id, context) {
 const inShort = ({ previous, ends }, places) => JSON.stringify([previous.id, approvedRound(previous)?.number, ends.map(({ repo, commit, isMerged }) => [repo, commit, isMerged]), places])
 const hasChanged = ({ title }) => new Problem(`Something about "${title}" has just changed.`)
 
-/** The very last look, so that two never work at once, and nothing is merged while somebody is at it. It only asks Orca, because that's quick. */
+/** The very last look, so that two never work at once. It only asks Orca, because that's quick. */
 async function refuseIfItGoesOn(run, previous, { orca, quietMs }) {
   const chats = await orca.agents()
   const round = await lastRoundOf(loadRun(previous.id), { chats, orca, quietMs })
@@ -434,7 +439,7 @@ async function refuseIfItGoesOn(run, previous, { orca, quietMs }) {
  * merged, and not another one after it. It's saved before GitHub is asked, so a worker that stops right then doesn't
  * ask again at once.
  */
-async function askToMerge({ id, workspace }, previous, { repo, commit, pullRequest: { url } }) {
+async function askToMerge({ id, workspace }, previous, { repo, commit, method, pullRequest: { url } }) {
   const keep = (problem) => updateRun(id, (saved) => void (saved.queue.asked = { commit, at: Date.now(), problem }))
   await updateRun(previous.id, (saved) => {
     if (JSON.stringify(saved) !== JSON.stringify(previous)) throw hasChanged(previous)
@@ -442,7 +447,7 @@ async function askToMerge({ id, workspace }, previous, { repo, commit, pullReque
   })
   await keep()
   try {
-    await merge(join(workspace, repo), url, commit)
+    await merge(join(workspace, repo), url, commit, method)
   } catch (error) {
     await keep(error.message)
   }

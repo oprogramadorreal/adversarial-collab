@@ -82,15 +82,11 @@ export const whyNotMergeable = ({ mergeStateStatus, baseRefName }) =>
 const METHODS = { MERGE: '--merge', SQUASH: '--squash', REBASE: '--rebase' }
 
 /**
- * Merges it as this repository usually does, only if it still ends in this commit, and only into the branch that
- * is the default one right now. Nothing is forced: the
- * repository's rules count. Throws when GitHub refuses. Coming back doesn't mean that it's merged, because
- * GitHub can also put it in a queue. Only its state says that.
+ * Merges it with this `method`, and only if it still ends in this commit. That's all that GitHub makes sure of, so
+ * everything else has to be looked at right before. Nothing is forced: the repository's rules count. Throws when GitHub
+ * refuses. Coming back doesn't mean that it's merged, because GitHub can also put it in a queue. Only its state says that.
  */
-export async function merge(folder, url, commit) {
-  const [{ main, method }, { state, baseRefName }] = await Promise.all([lookAtRepository(folder, url), lookAtPullRequest(folder, url)])
-  if (state === 'MERGED') return
-  if (baseRefName !== main) throw new Problem(`It goes into ${baseRefName} now, and not into ${main}, so it isn't merged from here.`)
+export async function merge(folder, url, commit, method) {
   const { error, stderr } = await run(ghProgram(), ['pr', 'merge', url, METHODS[method] ?? '--merge', '--match-head-commit', commit], folder, 60_000)
   if (error) throw new Problem(`GitHub didn't merge it. ${(stderr || error.message).trim().split('\n').slice(0, 3).join(' ')}`)
 }

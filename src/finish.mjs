@@ -144,7 +144,8 @@ async function refuseIfMoved(folder, { title, branch, commit, isPushed }) {
   if (tip && tip !== commit) throw new Problem(`${branch} has new commits since the approval of ${title}, which was for ${short(commit)}. ${AGAIN}`)
 }
 
-async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine, onto, its = `The pull request of ${title}` }) {
+/** Whether its checks passed, and it's what was approved. `its` is how the reason starts. */
+export async function refuseUnlessReady(folder, pullRequest, { title, commit, base, isDraftFine, onto, its = `The pull request of ${title}` }) {
   const { url, state, isDraft, headRefOid, baseRefName } = pullRequest
   if (state === 'CLOSED') throw new Problem(`${its} ${WAS_CLOSED}`)
   if (headRefOid !== commit) throw new Problem(`${its} has other commits than the one that was approved, ${short(commit)}. ${AGAIN}`)
