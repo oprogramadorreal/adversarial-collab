@@ -9,7 +9,7 @@ import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
 import { dropPrompts, fill, hasOwnPrompt, keepPrompt, originalPrompt, ownPrompt, tidy } from './prompts.mjs'
-import { allRuns, createTry, isIn, isOpening, keepText, listRuns, lockWorkspace, startedAt, updateRun, whileOpening } from './store.mjs'
+import { allRuns, createRun, isIn, isOpening, keepText, listRuns, lockWorkspace, replaceRun, startedAt, updateRun, whileOpening } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 import { switchUltracode } from './ultracode.mjs'
 
@@ -36,24 +36,27 @@ export async function startRun(request, { orca = realOrca, onCreated = () => {},
   const askedAt = Date.now()
   const { run, ready } = await lockWorkspace(request.workspace, async () => {
     const newest = listRuns().find(isIn(request.workspace))
-    const old = request.insteadOf && allRuns().find(({ id }) => id === request.insteadOf)
-    if (old && isOpening(old.id)) throw new Problem(`"${old.title}" is still opening its chats. Give it a moment.`)
-    // The form can be from before that, for example when it was sent twice.
-    if (request.insteadOf && (!old || old.replacedBy || !['failed', 'starting'].includes(old.status))) {
-      throw new Problem(old
-        ? `"${old.title}" has started already. Go back to the last task to see it. If you want this one too, press New task there.`
-        : 'Nobody can tell if this task has started already. Look for its tabs first. If there are none, start it as a new task.')
-    }
+    const { insteadOf } = request
+    if (insteadOf) refuseUnlessFailed(allRuns().find(({ id }) => id === insteadOf))
     if (newest?.queue && startedAt(newest) >= askedAt) throw new Problem(`"${newest.title}" has just started here from the queue. Two at once would change the same files.`)
     const team = await teamFor(request, { orca, settings })
     const ready = { ...team, ...(await placeOf(request)) }
     if (Date.now() > until) throw new Problem('Orca took too long to answer, so nothing was started. Try again.')
     updateFiles(ready.installed)
-    const run = await createTry({ version: 1, title: titleOf(ready.task), task: ready.task, createdAt: Date.now(), status: 'starting', workspace: request.workspace, ...(old && { insteadOf: old.id }), ...detailsOf(ready), asks: [], rounds: [] })
+    const details = { version: 1, title: titleOf(ready.task), task: ready.task, createdAt: Date.now(), status: 'starting', workspace: request.workspace, ...detailsOf(ready), asks: [], rounds: [] }
+    // All of that took a moment, and the lead can have said in it that it has its task.
+    const run = insteadOf ? await replaceRun(insteadOf, (old) => refuseUnlessFailed(old) ?? details) : createRun(details)
     return { run, ready }
   })
   onCreated(run)
   return openChats(run, ready, { orca })
+}
+
+/** Only a start that went wrong can be tried again. The form can be from before that, for example when it was sent twice. */
+function refuseUnlessFailed(old) {
+  if (!old) throw new Problem('Nobody can tell if this task has started already. Look for its tabs first. If there are none, start it as a new task.')
+  if (isOpening(old.id)) throw new Problem(`"${old.title}" is still opening its chats. Give it a moment.`)
+  if (old.replacedBy || !['failed', 'starting'].includes(old.status)) throw new Problem(`"${old.title}" has started already. Go back to the last task to see it. If you want this one too, press New task there.`)
 }
 
 /** Checks who works on a task and what they start with. It doesn't look at the project, so it's also for a task that starts later. */

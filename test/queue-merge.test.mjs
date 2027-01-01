@@ -226,7 +226,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.match(await review(first, { orca }), /^APPROVED/)
     git(upstream, 'update-ref', 'refs/heads/main', head)
     hub.set(link, { state: 'MERGED', headRefOid: head, mergeCommit: { oid: head } })
-    assert.equal(await waiting(second), 'The pull request of the task before is in https://github.com/up/stream, and no remote here has that. Add it, so that its default branch can be checked: git remote add upstream https://github.com/up/stream')
+    assert.equal(await waiting(second), 'The last pull request before this task is in https://github.com/up/stream, and no remote here has that. Add it, so that its default branch can be checked: git remote add upstream https://github.com/up/stream')
     assert.equal(isOn(folder).branch, 'a')
     // Under its old name it's still the same one.
     hub.change({ renamed: { 'old/stream': 'up/stream' } })
@@ -234,6 +234,25 @@ describe('merging it from here', { concurrency: 6 }, () => {
     git(folder, 'remote', 'add', 'upstream', 'https://github.com/old/stream.git')
     await started(second)
     assert.deepEqual(isOn(folder), { branch: null, head })
+  })
+
+  test('another pull request of the same branch never takes the place of the one that is known', async () => {
+    const { folder, hub } = onFeature()
+    const theirs = hub.open('feature', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    hub.change({ chosen: 'up/stream' })
+    const { first, add, look, started, committed } = await newQueue({ goal: 'current-branch', folder, hub })
+    const second = await add({ task: 'Two', goal: 'current-branch', from: 'previous' })
+    const third = await add({ task: 'Three', when: 'merged', merge: true })
+    await committed(first, 'one.js')
+    await started(second)
+    // Somebody opens one in the fork too, and that's what gh finds from now on.
+    const own = hub.open('feature', 'main')
+    hub.change({ chosen: null })
+    await committed(second, 'two.js')
+    assert.deepEqual([loadRun(first).pullRequests, loadRun(second).pullRequests], [{ '': theirs }, { '': theirs }])
+    await look()
+    assert.deepEqual(hub.pulls().map(({ url, state }) => [url, state]), [[theirs, 'MERGED'], [own, 'OPEN']])
+    assert.equal(loadRun(third).status, 'queued')
   })
 
   test('the same name on another GitHub is another repository', async () => {

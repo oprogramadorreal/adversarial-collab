@@ -66,10 +66,10 @@ export function newHub(folder) {
   return hub
 }
 
-/** One more repository, as owner/name, with what this project's remote has now. Returns its address. */
-export function anotherRemote(folder, name) {
+/** One more repository, as owner/name, with what this project's remote has now, or what's `from` somewhere else. Returns its address. */
+export function anotherRemote(folder, name, from = git(folder, 'remote', 'get-url', 'origin')) {
   const address = `${newFolder().replaceAll('\\', '/')}/${name}`
-  git(folder, 'clone', '-q', '--bare', git(folder, 'remote', 'get-url', 'origin'), address)
+  git(folder, 'clone', '-q', '--bare', from, address)
   return address
 }
 

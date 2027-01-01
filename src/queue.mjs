@@ -6,13 +6,13 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { endOf, lastRoundOf, stateOf, WAS_CLOSED } from './finish.mjs'
 import { fitting, isAboutTheOneBefore, kindOf, stillGoFor } from './follow.mjs'
-import { contains, knownMainBranch, lookAt, lookInside, remotesOf, reposIn, whoTookIt } from './git.mjs'
+import { contains, knownMainBranch, lookAt, lookInside, remotesOf, reposIn, repositoryOf, whoTookIt } from './git.mjs'
 import { lookAtRepository, merge, whyNotMergeable } from './github.mjs'
 import { updateFiles } from './install.mjs'
-import { branchAsItIs, deleteBranch, latestMain, mainNow, refuseUnlessPushed, wayTo, whereCommitsGo } from './place.mjs'
+import { branchAsItIs, deleteBranch, latestMain, mainNow, wayTo, whereCommitsGo, whereItIs } from './place.mjs'
 import { Problem } from './problem.mjs'
 import { detailsOf, openChats, placeOf, settingsNow, teamFor, textOf, titleOf } from './start.mjs'
-import { allRuns, commitsOf, createRun, createTry, isIn, isOpening, keepText, leadHasTask, listRuns, loadRun, lockWorkspace, updateRun } from './store.mjs'
+import { allRuns, commitsOf, createRun, isIn, isOpening, keepText, leadHasTask, listRuns, loadRun, lockWorkspace, pullRequestsOf, replaceRun, updateRun } from './store.mjs'
 import { shortList } from './text.mjs'
 import { approvedRound, isStuck, mayStillWork, queuedViewOf, shownBefore } from './view.mjs'
 
@@ -101,7 +101,7 @@ export const settingsOf = ({ chosen, texts = {} }) => {
   return { chosen: chosen ?? now.chosen, texts: Object.fromEntries(Object.entries(now.texts).map(([role, text]) => [role, texts[role] === undefined ? text : textOf(role, texts[role])])) }
 }
 
-/** What the run keeps about the queue. `after` and `version` are the task that the user saw as the one before. */
+/** What the run keeps about the queue. `after` and `version` are the task that the user saw as the one before, and `withRemote` the repositories that had a remote then. */
 async function queueFor(request, previous, { chosen, texts }) {
   const { when, from, merge: isMergedForMe, deleteBranch: isDeleted, ultracode, workspace, after, version, goal } = request
   if (!previous) throw new Problem("There's no task here that this one could wait for. Start it as a new task.")
@@ -116,7 +116,13 @@ async function queueFor(request, previous, { chosen, texts }) {
   if (choices.merge && !isRepo) throw new Problem("In a folder with several repositories, merging is up to you. If only some of the pull requests could be merged, there'd be no way back.")
   if (!isRepo) await refuseUnlessClear(workspace, from, previous)
   const own = Object.fromEntries(Object.entries(texts).map(([role, { text, isOwn }]) => [role, isOwn ? text : null]))
-  return { after: previous.id, afterGoal: kindOf(previous.goal), afterVersion: now.version, ...choices, ultracode, settings: { chosen, texts: own }, waiting: null }
+  const withRemote = await onlyWithRemote(workspace, isRepo ? [''] : await reposIn(workspace))
+  return { after: previous.id, afterGoal: kindOf(previous.goal), afterVersion: now.version, ...choices, ultracode, settings: { chosen, texts: own }, withRemote, waiting: null }
+}
+
+async function onlyWithRemote(folder, repos) {
+  const remotes = await Promise.all(repos.map((repo) => remotesOf(join(folder, repo))))
+  return repos.filter((_, index) => remotes[index].length)
 }
 
 /** The next task only touches the repositories that the ones before changed. A folder without any is fine: a plan needs none. */
@@ -169,20 +175,20 @@ function refuseIfStarted(run, what) {
  */
 export async function queueAgain(id, { orca, isSure = false }) {
   await findLostLead(id, orca)
-  return lockWorkspace(loadRun(id).workspace, async () => {
-    const { queue, task, title, goal, workspace, lead, reviewers, ...old } = allRuns().find((run) => run.id === id)
+  return lockWorkspace(loadRun(id).workspace, () => replaceRun(id, ({ queue, task, title, goal, workspace, lead, reviewers, ...old }) => {
     if (isOpening(id)) throw new Problem(`"${title}" is still opening its chats. Give it a moment.`)
     if (old.replacedBy) throw new Problem(`"${title}" is back in the queue already.`)
     if (!queue || !(old.status === 'failed' || isStuck({ ...old, lead }))) throw new Problem(`"${title}" is going after all. Look at its lead's tab.`)
     if (mayStillWork({ ...old, lead }) && !isSure) throw new Problem(`Nobody knows if the lead of "${title}" got its task. Look at its tab first.`)
     const without = ({ sessionId, step, notOff, ...member }) => ({ ...member, sessionId: null })
-    return createTry({ version: 1, title, task, createdAt: Date.now(), status: 'queued', workspace, insteadOf: id, goal: kindOf(goal), lead: without(lead), reviewers: reviewers.map(without), queue: { ...queue, waiting: null, asked: undefined }, asks: [], rounds: [] })
-  })
+    return { version: 1, title, task, createdAt: Date.now(), status: 'queued', workspace, goal: kindOf(goal), lead: without(lead), reviewers: reviewers.map(without), queue: { ...queue, waiting: null, asked: undefined }, asks: [], rounds: [] }
+  }))
 }
 
 /** Orca's answer can get lost while a lead opens with its task. The run's name is in that task, so its chat can be found. */
 async function findLostLead(id, orca) {
   const run = loadRun(id)
+  if (run.replacedBy) return
   // One that went on without that answer has its task for sure, but nobody knows yet which chat it is.
   if (!mayStillWork(run) && (run.lead.sessionId || !['running', 'approved', 'needs-human'].includes(run.status))) return
   const { sessionId, agent } = run.lead
@@ -433,15 +439,39 @@ function reposBefore(run) {
   return [...repos].sort()
 }
 
+/**
+ * The project on GitHub whose default branch counts for this task, or null for the one of the first remote. It's where
+ * the last pull request before this task is. In a fork, both have a default branch with the same name.
+ */
+function projectFor(run, repo) {
+  const runs = allRuns()
+  for (let before = oneBefore(run, runs).previous; before; before = before.queue ? oneBefore(before, runs).previous : null) {
+    const link = pullRequestsOf(before)[repo]
+    if (link) return repositoryOf(link)
+    const place = before.before?.places.find((one) => one.repo === repo)
+    if (place) return place.project
+  }
+  return null
+}
+
+/** Without its remote, a project would only get a branch here, and the user chose something else. */
+async function refuseWithoutRemote({ workspace, queue }, repos) {
+  const had = repos.filter((repo) => queue.withRemote?.includes(repo))
+  const has = await onlyWithRemote(workspace, had)
+  const gone = had.filter((repo) => !has.includes(repo))
+  if (gone.length) throw new Problem(`${gone[0] ? `In ${shortList(gone)}: There` : 'There'} was a remote when you chose this, and now there's none, so the work would only stay here. Add the remote again, or edit this task if that's what you want.`)
+}
+
 /** Where this task starts in each repository, in the words of `handover`, with how to get there as `target`. */
 async function placesFor(run, previous, ends) {
   const { workspace, queue } = run
   const isRepo = (await lookAt(workspace)) !== null
+  await refuseWithoutRemote(run, isRepo ? [''] : await reposIn(workspace))
   if (!isRepo) await refuseUnlessClear(workspace, queue.from, previous)
   if (!isRepo && previous.goal === 'plan') return placesAfterPlan(run, previous)
   const repos = isRepo ? [''] : queue.from === 'default' ? reposBefore(run) : ends.map(({ repo }) => repo)
   const places = []
-  for (const repo of repos) places.push({ repo, ...(await inRepo(repo, () => placeIn(join(workspace, repo), run, previous, ends.find((end) => end.repo === repo)))) })
+  for (const repo of repos) places.push({ repo, ...(await inRepo(repo, () => placeIn(join(workspace, repo), run, previous, ends.find((end) => end.repo === repo), projectFor(run, repo)))) })
   return places
 }
 
@@ -460,7 +490,8 @@ async function inRepo(repo, action) {
  * switched, and each has to be on the branch that the plan was about, with everything that the plan was about. One that
  * is on its default branch isn't worth a word.
  */
-async function placesAfterPlan({ workspace, goal }, previous) {
+async function placesAfterPlan(run, previous) {
+  const { workspace, goal } = run
   const repos = await reposIn(workspace)
   const planned = previous.about?.repos
   if (!planned && (repos.length || previous.about)) throw new Problem(`Nobody knows which branches "${previous.title}" was about. Remove this task, and start it as a new one.`)
@@ -468,13 +499,13 @@ async function placesAfterPlan({ workspace, goal }, previous) {
   if (gone.length) throw new Problem(`"${previous.title}" was also about ${shortList(gone)}, and there's no repository there any more. Bring it back, or remove this task and start it as a new one.`)
   const places = []
   for (const repo of repos) {
-    const place = await inRepo(repo, () => placeAfterPlan(join(workspace, repo), goal, previous, planned[repo] ?? {}))
+    const place = await inRepo(repo, () => placeAfterPlan(join(workspace, repo), goal, previous, planned[repo] ?? {}, projectFor(run, repo)))
     if (place) places.push({ repo, ...place })
   }
   return places
 }
 
-async function placeAfterPlan(folder, goal, previous, about) {
+async function placeAfterPlan(folder, goal, previous, about, project) {
   const { branch: was } = about
   const { branch: now, head } = (await lookAt(folder)) ?? {}
   if (!was) {
@@ -482,17 +513,17 @@ async function placeAfterPlan(folder, goal, previous, about) {
     return refuseUnlessPlanned(folder, previous, about, { name: 'what is checked out', commit: head })
   }
   if (goal !== 'plan' && now !== was) throw new Problem(`"${previous.title}" was about ${was}, and ${now ? `${now} is` : 'no branch is'} checked out now. Switch to ${was} first.`)
-  const { branch: main } = await mainNow(folder)
+  const { branch: main } = await mainNow(folder, project)
   const isMain = was === main
   // A plan switches nothing, so it can be about the newest default branch whatever is checked out.
-  const end = await (isMain && goal === 'plan' ? latestMain(folder) : branchAsItIs(folder, about, isMain ? 'plan' : goal))
+  const end = await (isMain && goal === 'plan' ? latestMain(folder, project) : branchAsItIs(folder, about, isMain ? 'plan' : goal))
   const { branch, name = branch, commit, remote } = end
   await refuseUnlessPlanned(folder, previous, about, { name: was, commit })
   const why = whyNotOn(end, goal)
   if (why) throw new Problem(`${why} Remove this task, and start it as a new one.`)
   if (isMain && now === was && head === commit && !about.remote && !about.pullRequest) return null
   const pullRequest = await sharedPullRequest(folder, goal, about)
-  return { from: isMain ? 'default' : 'previous', branch: name, commit, main, pullRequest, work: null, isHere: head === commit, pushedTo: about.remote, onto: { branch, name, remote, commit, pullRequest }, target: null }
+  return { from: isMain ? 'default' : 'previous', branch: name, commit, main, project, pullRequest, work: null, isHere: head === commit, pushedTo: about.remote, onto: { branch, name, remote, commit, pullRequest }, target: null }
 }
 
 /** The pull request of the branch that the next task goes on with. */
@@ -508,15 +539,16 @@ const whyNotOn = ({ name, isMerged, isFork, pullRequest }, goal) =>
   isMerged && goal !== 'plan' ? `${name} was merged into ${pullRequest.baseRefName} already, so what's added to it now would never get there.`
     : isFork && goal === 'pr' ? `${name} is in a fork, so a pull request can't go into it.` : ''
 
-async function placeIn(folder, { goal, queue }, previous, end) {
+async function placeIn(folder, { goal, queue }, previous, end, projectBefore) {
   const url = end?.pullRequest?.url ?? null
+  const project = url ? repositoryOf(url) : projectBefore
   const isPlan = goal === 'plan'
   /** A plan reads the project at that commit, so nothing is switched for it. */
   const isHere = async (commit) => !isPlan || (await lookAt(folder)).head === commit
   const on = queue.from === 'previous' ? (end?.name ?? previous.about?.branch) : null
   if (queue.from === 'previous' && !on) throw new Problem(`"${previous.title}" wasn't on a branch, so there's none to go on with. Edit this task to start from the default branch.`)
-  const { branch: main, isAway } = on ? await mainNow(folder, url) : {}
-  const latest = !on || (on === main && !isAway) ? await latestMain(folder, url) : null
+  const { branch: main, isAway } = on ? await mainNow(folder, project) : {}
+  const latest = !on || (on === main && !isAway) ? await latestMain(folder, project) : null
   const isThere = Boolean(latest && end?.isMerged) && (await hasMerged(folder, latest.commit, url))
   const wanted = end?.commit ?? previous.about?.head
   const hasIt = Boolean(latest) && (isThere || !wanted || (await contains(folder, latest.commit, wanted)))
@@ -526,14 +558,14 @@ async function placeIn(folder, { goal, queue }, previous, end) {
   // A fork has a default branch of its own with the same name, so the name alone doesn't say that it's the same one.
   if (on && !hasIt) {
     const from = end ?? (await branchAsItIs(folder, previous.about, goal))
-    const { branch, name, commit, remote } = from
+    const { branch, name, commit } = from
     if (!end) await refuseUnlessPlanned(folder, previous, previous.about, { name: branch, commit })
     const why = whyNotOn({ ...from, isFork: from.isFork || on === main }, goal)
     if (why) throw new Problem(`${why} Edit this task to start from the default branch.`)
-    if (goal === 'pr' && end && (remote || url)) await refuseUnlessPushed(folder, from)
+    const remote = goal === 'pr' && end ? await whereItIs(folder, { ...end, pullRequest: url }) : from.remote
     const pullRequest = await sharedPullRequest(folder, goal, before)
     return {
-      from: 'previous', branch: name, commit, main, pullRequest,
+      from: 'previous', branch: name, commit, main, project, pullRequest,
       work: end ? { branch: name, pullRequest: url, isMerged: end.isMerged, isHere: true } : null,
       isHere: await isHere(commit),
       pushedTo: before.remote,
@@ -549,7 +581,7 @@ async function placeIn(folder, { goal, queue }, previous, end) {
     throw new Problem(`"${previous.title}" was merged into ${into}, but ${branch} doesn't have it ${into === branch ? 'any more' : 'yet'}.`)
   }
   return {
-    from: 'default', branch, commit, main: branch,
+    from: 'default', branch, commit, main: branch, project,
     // Work on the default branch itself can have a pull request too, which goes somewhere else.
     ...(on && !isThere ? { pullRequest: await sharedPullRequest(folder, goal, before), pushedTo: before.remote } : { pullRequest: null }),
     work: end ? { branch: end.name, pullRequest: url, isMerged: isThere, isHere: hasIt } : null,

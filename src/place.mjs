@@ -8,8 +8,8 @@ import { shortList } from './text.mjs'
 
 /**
  * Which branch is the default one right now. The remote says so, because it can be another one than this folder
- * knows. Without a remote, there can be none. `url` is a pull request in the repository that counts. When no remote has
- * that one, only GitHub knows its default branch, and `isAway` says that it can't be fetched.
+ * knows. Without a remote, there can be none. `url` is the project on GitHub that counts, or a pull request there. When
+ * no remote has that one, only GitHub knows its default branch, and `isAway` says that it can't be fetched.
  */
 export async function mainNow(folder, url) {
   const remote = await remoteOf(folder, url)
@@ -23,7 +23,7 @@ export async function mainNow(folder, url) {
 /** The same with its newest commit, which is here after that. */
 export async function latestMain(folder, url) {
   const { remote, branch, isAway } = await mainNow(folder, url)
-  if (isAway) throw new Problem(`The pull request of the task before is in ${repositoryOf(url)}, and no remote here has that. Add it, so that its default branch can be checked: git remote add upstream ${repositoryOf(url)}`)
+  if (isAway) throw new Problem(`The last pull request before this task is in ${repositoryOf(url)}, and no remote here has that. Add it, so that its default branch can be checked: git remote add upstream ${repositoryOf(url)}`)
   if (!branch) throw new Problem("This project has no remote and no branch called main or master, so it isn't clear where to start.")
   if (!remote) return { remote, branch, commit: await tipOf(folder, branch) }
   await changeGit(folder, `Couldn't get the latest ${branch} from ${remote}.`, 'fetch', '--quiet', remote, trackingSpec(remote, branch))
@@ -34,23 +34,30 @@ export async function latestMain(folder, url) {
  * The branch that a plan was about, as it is now, in the words of `endOf`. `goal` is what the next task finishes with
  * there. A plan only reads it. Commits need a branch that isn't merged yet, and a pull request one that's pushed.
  */
-export async function branchAsItIs(folder, { branch, name = branch, pullRequest: url }, goal) {
+export async function branchAsItIs(folder, { branch, name = branch, pullRequest: url, remote }, goal) {
   const commit = await tipOf(folder, branch)
   if (!commit) throw new Problem(`There's no branch called ${branch} here any more.`)
   const pullRequest = url && goal !== 'plan' ? await lookAtPullRequest(folder, url) : url ? { url } : null
   const isFork = Boolean(pullRequest?.isCrossRepository)
   const isMerged = pullRequest?.state === 'MERGED'
   const end = { branch, name, commit, remote: null, pullRequest, isFork, isMerged }
-  if (goal !== 'pr' || isFork || isMerged || !(await remoteOf(folder))) return end
-  const upstream = await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`)
-  const remote = url ? await remoteOf(folder, url) : (await remoteFor(folder, { branch, upstream })).remote
-  await refuseUnlessPushed(folder, { branch, name, commit, remote })
-  return { ...end, remote }
+  return goal !== 'pr' || isFork || isMerged ? end : { ...end, remote: await whereItIs(folder, { branch, name, commit, remote, pullRequest: url }) }
 }
 
-/** A pull request can only go into a branch that's on the remote, and the one there can be another one with the same name. */
-export async function refuseUnlessPushed(folder, { branch, name, commit, remote }) {
+/** Where commits on this branch would be pushed now. */
+const pushRemoteOf = async (folder, branch) =>
+  (await remoteFor(folder, { branch, upstream: await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`) })).remote ?? null
+
+/**
+ * The remote with this branch, or null in a project that never had one. A pull request can only go into a branch that's
+ * there, and the one there can be another one with the same name. `before` is the remote that it was pushed to, if
+ * that's known.
+ */
+export async function whereItIs(folder, { branch, name, commit, remote: before, pullRequest: url }) {
+  const remote = url ? await remoteOf(folder, url) : (before ?? (await pushRemoteOf(folder, branch)))
+  if (!remote && !url) return null
   if (!remote || (await tipOnRemote(folder, remote, name)) !== commit) throw new Problem(`${branch} isn't on ${remote ?? 'a remote'} as it is here, so a pull request can't go into it. Push it first.`)
+  return remote
 }
 
 /**
@@ -59,11 +66,10 @@ export async function refuseUnlessPushed(folder, { branch, name, commit, remote 
  * those, if that's known.
  */
 export async function whereCommitsGo(folder, { branch, remote: before, pullRequest: url }) {
-  const upstream = await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`)
-  const { remote } = await remoteFor(folder, { branch, upstream })
-  if (!remote) return null
+  const remote = await pushRemoteOf(folder, branch)
   const pullRequest = url ? await lookAtPullRequest(folder, url) : null
   const isOpen = pullRequest?.state === 'OPEN'
+  if (!remote && (isOpen || before)) throw new Problem(`There's no remote here any more, so new commits would only stay here, and the ones before are ${isOpen ? `in ${url}` : `on ${before}`}. Add it again, or edit this task.`)
   const isSame = isOpen ? pullRequest.headRefName === branch && (await isPushedTo(folder, remote, pullRequest)) : !before || before === remote
   if (!isSame) throw new Problem(`New commits would go to ${branch} on ${remote} now, and the ones before are ${isOpen ? `in ${url}, which comes from somewhere else` : `on ${before}`}. Change where Git pushes ${branch}, or edit this task.`)
   return isOpen ? url : null

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { approve, fakeOrca, git, newFolder, newProject, user, withAntigravity } from './helpers.mjs'
 import { newHub, newQueue } from './queue-helpers.mjs'
+import { ask } from '../src/ask.mjs'
 import { chooseModel, chooseReviewers } from '../src/models.mjs'
 import { addTask, cancelTask, changeTask, formOf, lastIn, oneBefore, queueAgain, queuedView, queueIn, seenBefore, tasksIn } from '../src/queue.mjs'
 import { changePrompt, resetPrompts, startRun } from '../src/start.mjs'
-import { allRuns, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
+import { allRuns, isIn, leadHasTask, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
 
 const titles = (runs) => runs.map(({ title }) => title)
@@ -347,6 +349,56 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     await look()
     return { orca, second, look, leads: () => orca.launched.filter(({ agent }) => agent === 'codex').length - 1 }
   }
+
+  test('a lead that says it has its task while another try gets ready keeps it', async () => {
+    const isOver = (id) => assert.rejects(ask(id, 'Hello'), /This task was started again in another chat, so it's over in this one\. Change nothing more, and tell the user\./)
+    /** As after a start where nobody knows if the message arrived. */
+    const unclear = (id) => updateRun(id, (run) => {
+      Object.assign(run, { status: 'starting', createdAt: Date.now() - 6 * 60_000, ...(run.startedAt && { startedAt: Date.now() - 6 * 60_000 }) })
+      run.lead.step = 'sending'
+    })
+    const orca = fakeOrca(approve)
+    const folder = newFolder()
+    const request = { task: 'One', lead: 'claude', reviewers: 1, goal: 'plan', workspace: folder }
+    const { id } = await startRun(request, { orca })
+    await unclear(id)
+    const { installedAgents } = orca
+    orca.installedAgents = async () => {
+      await updateRun(id, leadHasTask)
+      return installedAgents()
+    }
+    await assert.rejects(startRun({ ...request, insteadOf: id }, { orca }), /"One" has started already/)
+    assert.deepEqual([listRuns().filter(isIn(folder)).map((run) => [run.id, run.status]), orca.launched.length], [[[id, 'running']], 2])
+    orca.installedAgents = installedAgents
+    await unclear(id)
+    const { id: again } = await startRun({ ...request, insteadOf: id }, { orca })
+    await isOver(id)
+    assert.deepEqual([loadRun(id).status, loadRun(again).status], ['starting', 'running'])
+
+    // The same in the queue, when its first command is just being saved.
+    const { orca: other, folder: here, first, add, started, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan' })
+    await planned(first)
+    await started(second)
+    await unclear(second)
+    // Orca can't show its chat, so only the lead itself can say it.
+    other.chats.delete(loadRun(second).lead.sessionId)
+    let goOn
+    const saving = updateRun(second, async (run) => {
+      await new Promise((resolve) => (goOn = resolve))
+      leadHasTask(run)
+    })
+    while (!goOn) await sleep(5)
+    const trying = queueAgain(second, { orca: other, isSure: true })
+    await sleep(300)
+    goOn()
+    await saving
+    await assert.rejects(trying, /"Two" is going after all/)
+    assert.deepEqual(allRuns().filter(isIn(here)).map((run) => run.id).sort(), [first, second].sort())
+    await unclear(second)
+    await queueAgain(second, { orca: other, isSure: true })
+    await isOver(second)
+  })
 
   test('a start that only takes long is not started again', async () => {
     const { second, leads } = await slowly(async (id, orca) => {

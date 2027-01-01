@@ -34,11 +34,17 @@ export async function withoutPrograms(action) {
   }
 }
 
-/** From now on, SSH only knows these names and where they lead. For any other one it fails, as with settings that it can't read. */
+/**
+ * From now on, SSH knows these names and where they lead. Without any, its settings can't be read. Git for Windows can
+ * insist on its own SSH, which finds them in the tests' home folder. Anywhere else a script takes its place.
+ */
 export function fakeSsh(hosts) {
-  const folder = newFolder('ssh')
-  const known = Object.entries(hosts).map(([name, host]) => `[ "$*" = "-G ${name}" ] && echo "hostname ${host}" && exit 0`)
-  chmodSync(write(folder, 'ssh', ['#!/bin/sh', ...known, 'echo "Bad configuration option" >&2', 'exit 255', ''].join('\n')), 0o755)
+  const [folder, settings] = [newFolder('ssh'), join(process.env.HOME, '.ssh')]
+  const known = Object.entries(hosts ?? {})
+  mkdirSync(settings, { recursive: true })
+  write(settings, 'config', hosts ? known.map(([name, host]) => `Host ${name}\n  HostName ${host}\n`).join('') : 'Nonsense yes\n')
+  const answers = known.map(([name, host]) => `[ "$*" = "-G ${name}" ] && echo "hostname ${host}" && exit 0`)
+  chmodSync(write(folder, 'ssh', ['#!/bin/sh', ...answers, 'exit 255', ''].join('\n')), 0o755)
   process.env.PATH = `${folder}${delimiter}${process.env.PATH}`
 }
 
@@ -126,7 +132,8 @@ export function fakeGitHub() {
     `const { argv } = process
 const { existsSync, readFileSync, writeSync } = require('fs')
 const isList = argv.includes('--head')
-if (isList || argv.includes('--hostname')) {
+const isView = argv.includes('view')
+if (isList || isView || argv.includes('--hostname')) {
   const fail = (text) => {
     writeSync(2, text)
     process.exit(1)
@@ -135,7 +142,10 @@ if (isList || argv.includes('--hostname')) {
   if (!existsSync('.git/github')) fail('none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use "gh auth login"')
   const { pullRequests, compared } = JSON.parse(readFileSync('.git/github', 'utf8'))
   const branch = argv[argv.indexOf('--head') + 1]
-  const said = isList ? JSON.stringify(pullRequests.filter(({ headRefName }) => headRefName === branch)) : compared[argv.find((arg) => arg.startsWith('repos/'))]
+  // One with isElsewhere is in a repository where gh doesn't look on its own.
+  const listed = () => pullRequests.filter(({ headRefName, isElsewhere }) => headRefName === branch && !isElsewhere)
+  const shown = () => ({ state: 'OPEN', ...(pullRequests.find(({ url }) => argv.includes(url)) ?? { state: 'CLOSED' }) })
+  const said = isList || isView ? JSON.stringify(isList ? listed() : shown()) : compared[argv.find((arg) => arg.startsWith('repos/'))]
   if (!said) fail('gh: Bad credentials (HTTP 401)\\nTry authenticating with:  gh auth login')
   writeSync(1, said)
   process.exit(0)

@@ -32,9 +32,10 @@ test('a name from the SSH settings is the host that SSH says, and never any host
   fakeSsh({ work: 'github.com', Work: 'gitlab.com', w: 'github.com', C: 'gitlab.com' })
   for (const address of ['work:owner/project.git', 'git@work:owner/project', 'ssh://git@work/owner/project', 'ssh://git@work:22/owner/project.git', 'git@w:owner/project']) assert.equal(await isAt(address, link), true, address)
   for (const address of ['Work:owner/project.git', 'git@Work:owner/project', 'work:owner/other']) assert.equal(await isAt(address, link), false, address)
-  for (const address of ['lost:owner/project', 'git@lost:owner/project', 'ssh://lost/owner/project']) await assert.rejects(isAt(address, link), /Couldn't find out which server "lost" is, so it isn't clear which repository that means\. Look at what this says: ssh -G lost/, address)
   // Git takes a single letter for a drive, but only on Windows.
   assert.equal(await isAt('C:/git/owner/project', link), process.platform === 'win32')
+  fakeSsh(null)
+  for (const address of ['lost:owner/project', 'git@lost:owner/project', 'ssh://lost/owner/project']) await assert.rejects(isAt(address, link), /Couldn't find out which server "lost" is, so it isn't clear which repository that means\. Look at what this says: ssh -G lost/, address)
 })
 
 describe('a folder with several repositories', { concurrency: 4 }, () => {
@@ -220,8 +221,6 @@ describe('the commit to review', { concurrency: 4 }, () => {
     // Right after a push, GitHub can still show the commit before.
     has({ headRefOid: main })
     await assert.rejects(commitToReview({ ...run, pullRequest: link }), { message: /pull\/1 doesn't have your latest commit, [0-9a-f]{12}, yet.*Try again/, isTemporary: true })
-    has({ headRefOid: main }, { url: `${link}2` })
-    assert.equal((await commitToReview({ ...run, pullRequest: link })).pullRequest, `${link}2`)
 
     // The branch can have another name there.
     git(folder, 'push', '-qu', 'origin', 'feature:me/feature')
@@ -233,6 +232,15 @@ describe('the commit to review', { concurrency: 4 }, () => {
     // Only GitHub knows where it left main when this folder doesn't have it.
     git(folder, 'update-ref', '-d', 'refs/remotes/origin/main')
     assert.deepEqual(await found({ headRefName: 'me/feature', baseRefName: 'main' }), [main, link])
+  })
+
+  test('a pull request that is known stays the one while it is open', async () => {
+    const { main, release, link, run, found } = await onGitHub()
+    run.pullRequest = link
+    const other = { url: `${link}2`, baseRefName: 'main' }
+    assert.deepEqual(await found({ isElsewhere: true }, other), [release, link])
+    await assert.rejects(found({ headRefOid: main }, other), /pull\/1 doesn't have your latest commit/)
+    assert.deepEqual(await found({ state: 'CLOSED', isElsewhere: true }, other), [main, other.url])
   })
 
   test("doesn't take silence from GitHub for an answer", async () => {

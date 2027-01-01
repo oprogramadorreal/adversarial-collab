@@ -299,12 +299,22 @@ async function checkTheirBranch({ workspace, project: { head, branch, upstream, 
 
 /** The link of the open pull request that comes from this branch at one of these addresses. */
 async function pullRequestFrom({ workspace, addresses, branch, commit, known }) {
-  const own = await pullRequestsFrom({ workspace, addresses, branch, isOptional: !known })
+  const its = await stillOpen(workspace, { known, addresses, branch })
+  const own = its ? [its] : await pullRequestsFrom({ workspace, addresses, branch, isOptional: !known })
   if (!own.length) return null
-  const complete = own.filter(({ headRefOid }) => headRefOid === commit)
-  const { url } = complete.find(({ url }) => url === known) ?? complete[0] ?? {}
+  const { url } = own.find(({ headRefOid }) => headRefOid === commit) ?? {}
   if (url) return url
   throw new Problem(`${own[0].url} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
+}
+
+/**
+ * The pull request that a run knows, as long as it's open and comes from this branch. Then it stays that one, whatever
+ * gh finds first: the user may have said that it can be merged, and that's not about any other one.
+ */
+async function stillOpen(workspace, { known, addresses, branch }) {
+  if (!known) return null
+  const one = JSON.parse(await gitHub(workspace, false, 'pr', 'view', known, '--json', 'url,state,headRefName,headRefOid,baseRefName,headRepository,headRepositoryOwner'))
+  return one.state === 'OPEN' && one.headRefName === branch && (await comingFrom(workspace, addresses, [one])).length ? one : null
 }
 
 /**
@@ -505,12 +515,13 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
  * same name and even the same commit, so it only counts when it comes from where this was pushed.
  */
 async function openPullRequest(workspace, { remote, branch, commit, known }) {
-  const found = await gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName,headRepository,headRepositoryOwner')
-  const open = JSON.parse(found ?? '[]')
-  const own = await comingFrom(workspace, await addressesOf(workspace, remote), open.filter(({ headRefOid }) => headRefOid === commit))
-  const pullRequest = own.find(({ url }) => url === known) ?? own[0]
+  const addresses = await addressesOf(workspace, remote)
+  const its = await stillOpen(workspace, { known, addresses, branch })
+  const list = () => gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName,headRepository,headRepositoryOwner')
+  const open = its ? [its] : JSON.parse((await list()) ?? '[]')
+  const [pullRequest] = await comingFrom(workspace, addresses, open.filter(({ headRefOid }) => headRefOid === commit))
   if (!pullRequest) {
-    if (!open.some(({ url }) => url === known)) return null
+    if (!its) return null
     throw new Problem(`${known} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
   }
   const { url, baseRefName: into } = pullRequest

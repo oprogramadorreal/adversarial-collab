@@ -49,12 +49,18 @@ export function createRun(details) {
 }
 
 /**
- * The same, also for another try of a task that couldn't start. Then the old run says so too: when the new one can't be
- * read for a moment, nobody may think that the old one can be tried again.
+ * Another try of a task that couldn't start, as a new run. `detailsFrom` gets the old one and refuses, or returns what
+ * the new one is like. Nobody else can change the old one meanwhile, because its lead can be there after all and say so
+ * in that moment. Both runs remember it: when one can't be read for a moment, nobody may think that it can be tried again.
  */
-export async function createTry(details) {
-  const run = createRun(details)
-  if (run.insteadOf) await updateRun(run.insteadOf, (old) => void (old.replacedBy = run.id))
+export async function replaceRun(id, detailsFrom) {
+  let run
+  await updateRun(id, (old, save) => {
+    const details = detailsFrom({ ...old, replacedBy: old.replacedBy ?? allRuns().find(({ insteadOf }) => insteadOf === id)?.id })
+    save()
+    run = createRun({ ...details, insteadOf: id })
+    old.replacedBy = run.id
+  })
   return run
 }
 
@@ -198,6 +204,7 @@ export const resume = (id, marks) =>
 
 /** Only a lead that has its task runs a command, whatever Orca said about sending it. */
 export function leadHasTask(run) {
+  if (run.replacedBy) throw new Problem("This task was started again in another chat, so it's over in this one. Change nothing more, and tell the user.")
   if (run.lead.step !== 'sending') return
   delete run.lead.step
   delete run.problem

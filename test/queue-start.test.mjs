@@ -171,6 +171,108 @@ describe('where the next one starts', { concurrency: 6 }, () => {
     assert.ok(plans.textFor(last).includes('git push other refs/heads/main:refs/heads/main') || plans.textFor(last).includes('git push -u other refs/heads/main:refs/heads/main'))
   })
 
+  test('a remote that disappeared does not turn a pull request into a branch', async () => {
+    const { folder, hub, first, add, change, waiting, started, approved, planned, textFor } = await newQueue()
+    const second = await add({ task: 'Two', goal: 'plan', from: 'previous' })
+    const third = await add({ task: 'Three', from: 'previous' })
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    const address = git(folder, 'remote', 'get-url', 'origin')
+    const isGone = "There was a remote when you chose this, and now there's none, so the work would only stay here. Add the remote again, or edit this task if that's what you want."
+    const addAgain = () => {
+      git(folder, 'remote', 'add', 'origin', address)
+      git(folder, 'fetch', '-q', 'origin')
+      git(folder, 'branch', '-qu', 'origin/a', 'a')
+    }
+    git(folder, 'remote', 'remove', 'origin')
+    assert.equal(await waiting(second), isGone)
+    // The work before this one is still in a pull request, so that's not enough.
+    await change(second, { goal: 'current-branch' })
+    assert.match(await waiting(second), /^There's no remote here any more, so new commits would only stay here, and the ones before are in https:\S+\. Add it again, or edit this task\.$/)
+    await change(second, { goal: 'pr' })
+    assert.equal(await waiting(second), "a isn't on a remote as it is here, so a pull request can't go into it. Push it first.")
+    await change(second, { goal: 'plan' })
+    addAgain()
+    await started(second)
+    await planned(second)
+    git(folder, 'remote', 'remove', 'origin')
+    assert.equal(await waiting(third), isGone)
+    await change(third, {})
+    assert.equal(await waiting(third), "a isn't on a remote as it is here, so a pull request can't go into it. Push it first.")
+    addAgain()
+    await started(third)
+    assert.equal(loadRun(third).goal, 'pr')
+    assert.match(textFor(third), /Your PR has to go into `a`, not into `main`/)
+  })
+
+  test('after a plan, or in one of several repositories, a remote that disappeared is noticed too', async () => {
+    const { folder, first, add, change, waiting, started, planned } = await newQueue({ goal: 'plan' })
+    const second = await add()
+    await planned(first)
+    git(folder, 'remote', 'remove', 'origin')
+    assert.match(await waiting(second), /^There was a remote when you chose this/)
+    await change(second, {})
+    await started(second)
+    assert.equal(loadRun(second).goal, 'branch')
+
+    const many = folderWith({ api: newProject(), site: newProject({ remote: false }) })
+    const world = await newQueue({ goal: 'plan', folder: many, hub: null })
+    const next = await world.add({ from: 'previous' })
+    await world.planned(world.first)
+    git(join(many, 'api'), 'remote', 'remove', 'origin')
+    assert.match(await world.waiting(next), /^In api: There was a remote when you chose this/)
+  })
+
+  test('a branch that stayed here has to be pushed first, once there is a remote', async () => {
+    const folder = newProject({ remote: false })
+    const { first, add, waiting, started, approved } = await newQueue({ folder, hub: null })
+    const second = await add({ from: 'previous' })
+    await approved(first, 'a')
+    const remote = anotherRemote(folder, 'own/project', folder)
+    git(folder, 'remote', 'add', 'origin', remote)
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    git(remote, 'update-ref', '-d', 'refs/heads/a')
+    assert.equal(await waiting(second), "a isn't on origin as it is here, so a pull request can't go into it. Push it first.")
+    git(folder, 'push', '-qu', 'origin', 'a')
+    await started(second)
+    assert.deepEqual([loadRun(second).goal, loadRun(second).start.onto.remote], ['pr', 'origin'])
+  })
+
+  test('a plan in between does not forget which project it was about', async () => {
+    const newer = (bare, text) => {
+      const main = git(bare, 'rev-parse', 'refs/heads/main')
+      const next = git(bare, '-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit-tree', `${main}^{tree}`, '-p', main, '-m', text)
+      git(bare, 'update-ref', 'refs/heads/main', next)
+      return next
+    }
+    for (const from of ['previous', 'default']) {
+      const folder = newProject()
+      const hub = newHub(folder)
+      const upstream = anotherRemote(folder, 'up/stream')
+      git(folder, 'remote', 'add', 'upstream', upstream)
+      hub.change({ chosen: 'up/stream' })
+      const { orca, first, add, started, planned, textFor } = await newQueue({ folder, hub })
+      const second = await add({ task: 'Two', goal: 'plan' })
+      const third = await add({ task: 'Three', goal: 'plan', from })
+      const fourth = await add({ task: 'Four', from })
+      git(folder, 'switch', '-qc', 'a')
+      commit(folder, 'a.js', 'export {}\n')
+      git(folder, 'push', '-qu', 'origin', 'a')
+      hub.open('a', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7', isDraft: false })
+      assert.match(await review(first, { orca }), /^APPROVED/)
+      await started(second)
+      await planned(second)
+      await started(third)
+      await planned(third)
+      // Both go on by themselves, and both are called main.
+      newer(hub.git('rev-parse', '--absolute-git-dir'), 'In the fork')
+      const theirs = newer(upstream, 'In the project')
+      await started(fourth)
+      assert.deepEqual(isOn(folder), { branch: null, head: theirs }, from)
+      assert.ok(textFor(fourth).includes(`Start from the latest \`main\`, commit ${theirs.slice(0, 12)}`), from)
+    }
+  })
+
   test('a project without a remote can have any branch', async () => {
     const folder = newProject({ remote: false })
     git(folder, 'branch', '-qm', 'main', 'trunk')
