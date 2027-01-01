@@ -37,17 +37,22 @@ export async function findPullRequests(folder, { addresses, branch, commit }) {
 }
 
 /**
- * What another pull request with the same commit changes about this one, in the words of `endOf`. When that one was merged
- * into the same branch, the work is there already. `elsewhere` is the link of one that was merged in another project.
- * As long as nobody knows which one it's about (`isAny`), that's fine as well.
+ * What the other pull requests with the same commit change about this one, in the words of `endOf`. When one of them was
+ * merged into the same branch, the work is there already. When this one isn't from the review (`isKnown`), nobody said
+ * which one it's about, so the default branch of any of their projects is as good. `elsewhere` is the link of one
+ * in another project, which `isMergedThere` or is still open.
  */
-export async function mergedBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }, isAny) {
+export async function lookBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }, isKnown) {
   const addresses = [`${new URL(url).origin}/${headRepositoryOwner?.login}/${headRepository?.name}`]
-  const merged = (await findPullRequests(folder, { addresses, branch, commit })).filter((one) => one.state === 'MERGED' && one.url !== url)
+  const all = (await findPullRequests(folder, { addresses, branch, commit })).filter(({ headRefOid }) => headRefOid === commit)
   const isHere = (one) => repositoryOf(one.url) === repositoryOf(url)
-  const there = merged.find((one) => (isAny || isHere(one)) && one.baseRefName === baseRefName)
-  if (there) return { pullRequest: await lookAtPullRequest(folder, there.url), isMerged: true }
-  return { elsewhere: merged.find((one) => !isHere(one))?.url }
+  const merged = all.filter(({ state }) => state === 'MERGED')
+  for (const one of merged) {
+    const isIt = isKnown ? isHere(one) && one.baseRefName === baseRefName : one.baseRefName === (await lookAtRepository(folder, one.url)).main
+    if (isIt) return { pullRequest: await lookAtPullRequest(folder, one.url), isMerged: true }
+  }
+  const elsewhere = [...merged, ...all].find((one) => !isHere(one))
+  return { elsewhere: elsewhere?.url, isMergedThere: elsewhere?.state === 'MERGED' }
 }
 
 /** What its repository is like right now: its ID, its default branch, and how it usually merges. */
@@ -101,8 +106,8 @@ export async function tipOnGitHub(folder, url, branch) {
 }
 
 /**
- * When a branch was made there, by this computer's clock, or null when GitHub doesn't know. It keeps a list of what
- * happened to every branch, with the newest first.
+ * When a branch was made there, by this computer's clock and at the earliest, or null when GitHub doesn't know. It keeps
+ * a list of what happened to every branch, with the newest first.
  */
 export async function madeOnGitHub(folder, url, branch) {
   const { hostname, pathname } = new URL(repositoryOf(url))
@@ -115,7 +120,8 @@ export async function madeOnGitHub(folder, url, branch) {
   if (!said) return null
   const now = Date.parse(/^date: (.+)$/im.exec(said)?.[1] ?? '')
   const made = Date.parse(JSON.parse(said.slice(said.search(/^\[/m)))[0]?.timestamp ?? '')
-  return made + asked - now || null
+  // Its clock only says the second, so it can have been almost one later there.
+  return made + asked - now - 1000 || null
 }
 
 const DELETE = 'mutation($id: ID!, $name: GitRefname!, $from: GitObjectID!, $to: GitObjectID!) { updateRefs(input: { repositoryId: $id, refUpdates: [{ name: $name, beforeOid: $from, afterOid: $to }] }) { clientMutationId } }'

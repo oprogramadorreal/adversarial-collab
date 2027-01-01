@@ -1069,11 +1069,11 @@ function StartOfQueued({ of: task, before }: { of: Queued; before: Before }) {
         {isMerged ? (
           <>
             <Switch label="Merge it for me" checked={merge} onChange={(merge) => change({ merge })} />
-            <Text muted size="xs">{merge ? 'As soon as it is finished and GitHub allows it, the way this repository usually merges.' : 'Nothing is merged from here.'}</Text>
+            <Text muted size="xs">{merge ? `As soon as it is finished and GitHub allows it, the way this repository usually merges.${before.goal === 'pr' ? '' : ' Only if it was there when the task was approved.'}` : 'Nothing is merged from here.'}</Text>
             {canBeDeleted(before.goal, task.goal) ? (
               <>
                 <Switch label="Delete its branch after that" checked={deleteBranch} onChange={(deleteBranch) => change({ deleteBranch })} />
-                <Text muted size="xs">{deleteBranch ? 'On GitHub and here, unless it has newer commits.' : "It isn't deleted from here. GitHub does it if the repository is set that way."}</Text>
+                <Text muted size="xs">{deleteBranch ? 'On GitHub and here, unless it has newer commits or was there before that task.' : "It isn't deleted from here. GitHub does it if the repository is set that way."}</Text>
               </>
             ) : null}
           </>

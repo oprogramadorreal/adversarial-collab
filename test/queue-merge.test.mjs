@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { block, commit, git, newProject, write } from './helpers.mjs'
-import { anotherRemote, isOn, newHub, newQueue, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
+import { approve, block, commit, git, newProject, write } from './helpers.mjs'
+import { anotherRemote, isOn, newHub, newQueue, startedEarlier, waitingForMerge, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
@@ -171,7 +171,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
         hub.open('a', 'main', { isDraft: false })
         assert.match(await review(first, { orca }), /^APPROVED/)
       }, look)
-      const again = '"The first thing" isn\'t in the same pull request any more, and this one merges it. Edit this task to choose again.'
+      const again = `"The first thing" isn't in the same pull request any more, but in ${hub.pulls()[1].url}, and this one merges it. Edit this task to choose again.`
       assert.deepEqual([why, await world.waiting(second)], [again, again])
       assert.deepEqual(hub.asked(), [])
     })
@@ -264,13 +264,14 @@ describe('merging it from here', { concurrency: 6 }, () => {
     commit(folder, 'a.js', 'export {}\n')
     git(folder, 'push', '-qu', 'origin', 'a')
     hub.open('a', 'main', { isDraft: false })
+    const own = hub.pulls()[0].url
     const reviewed = hub.open('a', 'release', { isDraft: false })
     assert.match(await review(first, { orca }), /^APPROVED/)
     assert.match(await waiting(second), /goes into release, and not into main/)
     hub.set(reviewed, { state: 'CLOSED', headRefOid: hub.tip('a') })
     assert.match(await waiting(second), /was closed without being merged\. If another one took its place, ask its lead to run the review again\./)
     await review(first, { orca })
-    assert.equal(await waiting(second), '"The first thing" isn\'t in the same pull request any more, and this one merges it. Edit this task to choose again.')
+    assert.equal(await waiting(second), `"The first thing" isn't in the same pull request any more, but in ${own}, and this one merges it. Edit this task to choose again.`)
     assert.deepEqual(hub.asked(), [])
     await change(second, {})
     await started(second)
@@ -329,11 +330,14 @@ describe('merging it from here', { concurrency: 6 }, () => {
   }
 
   test('another pull request of the same branch never takes the place of the one that is known', async () => {
-    const { hub, first, second, third, theirs, own, look, committed } = await withTwo()
+    const { hub, first, second, third, theirs, own, look, waiting, committed } = await withTwo()
     await committed(second, 'two.js')
     assert.deepEqual([loadRun(first).pullRequests, loadRun(second).pullRequests], [{ '': theirs }, { '': theirs }])
+    assert.equal(await waiting(third), `"Two" has an open pull request in another project too, ${own}. Nobody said which one to merge. Merge the right one yourself, or close the other one.`)
+    assert.deepEqual(hub.asked(), [])
+    hub.set(own, { state: 'CLOSED', headRefOid: hub.tip('feature') })
     await look()
-    assert.deepEqual(hub.pulls().map(({ url, state }) => [url, state]), [[theirs, 'MERGED'], [own, 'OPEN']])
+    assert.deepEqual(hub.pulls().map(({ url, state }) => [url, state]), [[theirs, 'MERGED'], [own, 'CLOSED']])
     assert.equal(loadRun(third).status, 'queued')
   })
 
@@ -348,23 +352,45 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual([hub.asked(), hub.pulls().map(({ url, state }) => [url, state])], [[], [[theirs, 'MERGED'], [own, 'OPEN']]])
   })
 
-  test('a pull request that somebody opened after the review is the one of that task too, and no other one is merged after it', async () => {
-    const { hub, orca, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+  const NOT_KNOWN = '"The first thing" had no pull request yet when it was approved, so none is merged from here. Merge the right one yourself, or edit this task.'
+  const cameLater = (link) => `"The first thing" only got a pull request after it was approved, ${link}, and this one merges it. Edit this task to choose again.`
+
+  test('a pull request that came after the approval is only merged when the user says so again', async () => {
+    const { hub, orca, first, add, change, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
     const second = await add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
     await committed(first, 'one.js')
-    const one = hub.open('feature', 'main')
-    hub.change({ refuses: 'GitHub is down.' })
-    assert.match(await waiting(second), /GitHub is down\./)
-    assert.deepEqual(loadRun(first).pullRequests, { '': one })
+    const one = hub.open('feature', 'main', { checks: [{ name: 'build', bucket: 'pending' }] })
+    assert.match(await waiting(second), /has checks that aren't done: build\./)
+    hub.set(one, { checks: [] })
+    assert.equal(await waiting(second), NOT_KNOWN)
     hub.set(one, { state: 'CLOSED', headRefOid: hub.tip('feature') })
-    hub.change({ refuses: null })
     const other = hub.open('feature', 'main')
-    await asLongAgo(second)
-    assert.match(await waiting(second), /was closed without being merged/)
+    assert.equal(await waiting(second), NOT_KNOWN)
+    assert.deepEqual([hub.asked(), loadRun(first).pullRequests], [[], { '': null }])
     assert.match(await review(first, { orca }), /^APPROVED/)
-    assert.match(await waiting(second), /isn't in the same pull request any more, and this one merges it\./)
-    hub.set(other, { state: 'CLOSED', headRefOid: hub.tip('feature') })
-    assert.deepEqual(hub.pulls().map(({ state }) => state), ['CLOSED', 'CLOSED'])
+    assert.equal(await waiting(second), cameLater(loadRun(first).pullRequests['']))
+    assert.deepEqual(hub.asked(), [])
+    await change(second, { task: 'Two', goal: 'plan' })
+    await started(second)
+    assert.deepEqual([hub.asked().length, hub.pulls().map(({ url, state }) => [url, state])], [1, [[one, 'CLOSED'], [other, 'MERGED']]])
+  })
+
+  test('one that came during the review is just the one of that task', async () => {
+    const { folder, hub, orca, first, add, started } = await newQueue()
+    const second = await add({ when: 'merged', merge: true })
+    git(folder, 'switch', '-qc', 'a')
+    commit(folder, 'a.js', 'export {}\n')
+    git(folder, 'push', '-qu', 'origin', 'a')
+    orca.answer = block
+    assert.match(await review(first, { orca }), /^BLOCKED/)
+    assert.deepEqual(loadRun(first).pullRequests, { '': null })
+    orca.answer = approve
+    hub.open('a', 'main', { isDraft: false })
+    commit(folder, 'b.js', 'export {}\n')
+    git(folder, 'push', '-q')
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    await started(second)
+    assert.equal(hub.asked().length, 1)
   })
 
   test('nor when that one was merged before anybody looked', async () => {
@@ -379,7 +405,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
   })
 
   test('nor when the lead asks for the review again before anybody looked', async () => {
-    const { hub, orca, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+    const { hub, orca, first, add, change, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
     const second = await add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
     await committed(first, 'one.js')
     const one = hub.open('feature', 'main')
@@ -387,6 +413,8 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const other = hub.open('feature', 'main')
     assert.match(await review(first, { orca }), /^APPROVED/)
     assert.deepEqual(loadRun(first).pullRequests, { '': other })
+    assert.equal(await waiting(second), cameLater(loadRun(first).pullRequests['']))
+    await change(second, { task: 'Two', goal: 'plan' })
     // What counts for the one that was merged doesn't change, only because there's another one.
     hub.set(one, { checks: [{ name: 'build', bucket: 'fail' }] })
     assert.equal(await waiting(second), `Another pull request of "The first thing", ${one}, has checks that didn't pass: build.`)
@@ -396,7 +424,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
   })
 
   test('nor when a pull request was approved before it was opened', async () => {
-    const { folder, hub, orca, first, add, started } = await newQueue()
+    const { folder, hub, orca, first, add, change, waiting, started } = await newQueue()
     const second = await add({ when: 'merged', merge: true })
     git(folder, 'switch', '-qc', 'a')
     commit(folder, 'a.js', 'export {}\n')
@@ -407,12 +435,14 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const other = hub.open('a', 'main', { isDraft: false })
     await review(first, { orca })
     assert.deepEqual([loadRun(first).status, loadRun(first).pullRequests], ['approved', { '': other }])
+    assert.equal(await waiting(second), cameLater(loadRun(first).pullRequests['']))
+    await change(second)
     await started(second)
     assert.deepEqual([hub.asked(), hub.pulls().map(({ url, state }) => [url, state])], [[], [[one, 'MERGED'], [other, 'OPEN']]])
   })
 
   test('nor one in the fork after the one in the project was merged', async () => {
-    const { hub, orca, first, add, waiting, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+    const { hub, orca, first, add, change, waiting, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
     const second = await add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
     const head = await committed(first, 'one.js')
     const theirs = hub.open('feature', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
@@ -422,62 +452,67 @@ describe('merging it from here', { concurrency: 6 }, () => {
     git(folder, 'remote', 'add', 'upstream', 'https://github.com/up/stream.git')
     const own = hub.open('feature', 'main')
     assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.equal(await waiting(second), cameLater(loadRun(first).pullRequests['']))
+    await change(second, { task: 'Two', goal: 'plan' })
     assert.equal(await waiting(second), `"The first thing" was merged with ${theirs} already. ${own} goes into another project, so it isn't merged from here. Merge it yourself, or edit this task.`)
     assert.deepEqual(hub.asked(), [])
   })
 
-  /** Commits on a branch that were approved without a pull request, in a fork. `theirs()` opens one into the original project. */
+  /** Commits on a branch that were approved without a pull request, in a fork. `theirs()` opens one into the original project, whose default branch is trunk. */
   async function inAFork() {
     const { folder, hub } = onFeature()
     hub.useAddress()
     const world = await newQueue({ goal: 'current-branch', folder, hub })
     const second = await world.add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
-    await world.committed(world.first, 'one.js')
-    git(folder, 'config', `url.${anotherRemote(folder, 'up/stream')}.insteadOf`, 'https://github.com/up/stream.git')
+    const head = await world.committed(world.first, 'one.js')
+    const upstream = anotherRemote(folder, 'up/stream')
+    git(upstream, 'branch', '-m', 'main', 'trunk')
+    hub.change({ theirMain: 'trunk' })
+    git(folder, 'config', `url.${upstream}.insteadOf`, 'https://github.com/up/stream.git')
     git(folder, 'remote', 'add', 'upstream', 'https://github.com/up/stream.git')
-    return { ...world, second, theirs: () => hub.open('feature', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' }) }
+    const theirs = () => hub.open('feature', 'trunk', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
+    const mergeTheirs = (link) => {
+      git(folder, 'push', '-q', upstream, `${head}:trunk`)
+      hub.set(link, { state: 'MERGED', headRefOid: head, mergeCommit: { oid: head } })
+    }
+    return { ...world, second, head, theirs, mergeTheirs }
   }
 
-  test('the one that was found first stays the one to merge, whatever gh finds later', async () => {
-    const { hub, first, second, theirs, waiting, started } = await inAFork()
-    const own = hub.open('feature', 'main')
-    hub.set(own, { mergeStateStatus: 'BLOCKED' })
-    assert.match(await waiting(second), /GitHub doesn't allow it yet/)
-    assert.deepEqual(loadRun(first).pullRequests, { '': own })
-    const other = theirs()
-    hub.change({ chosen: 'up/stream' })
-    assert.match(await waiting(second), /GitHub doesn't allow it yet/)
-    assert.deepEqual(hub.asked(), [])
-    hub.set(own, { mergeStateStatus: 'CLEAN' })
-    await started(second)
-    assert.deepEqual([hub.asked().length, hub.pulls().map(({ url, state }) => [url, state])], [1, [[own, 'MERGED'], [other, 'OPEN']]])
-  })
-
-  test('but not one that could never be merged from here', async () => {
-    const { hub, first, second, waiting, started } = await inAFork()
-    hub.git('branch', 'release', 'main')
-    const other = hub.open('feature', 'release')
-    assert.match(await waiting(second), /goes into release, and not into main, so it isn't merged from here/)
-    assert.deepEqual(loadRun(first).pullRequests, { '': null })
-    const own = hub.open('feature', 'main')
-    await started(second)
-    assert.deepEqual([hub.asked().length, hub.pulls().map(({ url, state }) => [url, state])], [1, [[other, 'OPEN'], [own, 'MERGED']]])
-  })
-
-  test('with one in each of two projects, nobody guesses which one to merge', async () => {
-    const { hub, first, second, theirs, waiting, started } = await inAFork()
+  test('with one in each of two projects, nobody guesses which one to merge, also after another look of the review', async () => {
+    const { hub, orca, first, second, theirs, mergeTheirs, change, waiting, started } = await inAFork()
     const own = hub.open('feature', 'main')
     const other = theirs()
     for (const chosen of [null, 'up/stream']) {
       hub.change({ chosen })
-      const why = await waiting(second)
-      assert.match(why, /^"The first thing" has a pull request in more than one project: \S+ and \S+\. Nobody said which one to merge, so merge the right one yourself, or edit this task\.$/)
-      assert.ok(why.includes(own) && why.includes(other))
+      assert.equal(await waiting(second), NOT_KNOWN)
     }
-    assert.deepEqual([hub.asked(), loadRun(first).pullRequests], [[], { '': null }])
-    hub.merge(own, '--merge')
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.deepEqual(loadRun(first).pullRequests, { '': other })
+    assert.equal(await waiting(second), cameLater(loadRun(first).pullRequests['']))
+    await change(second, { task: 'Two', goal: 'plan' })
+    assert.equal(await waiting(second), `"The first thing" has an open pull request in another project too, ${own}. Nobody said which one to merge. Merge the right one yourself, or close the other one.`)
+    assert.deepEqual(hub.asked(), [])
+    hub.set(own, { state: 'CLOSED', headRefOid: hub.tip('feature') })
+    hub.set(other, { mergeStateStatus: 'BLOCKED' })
+    assert.match(await waiting(second), /GitHub doesn't allow it yet/)
+    mergeTheirs(other)
     await started(second)
-    assert.deepEqual([hub.asked(), hub.pulls().map(({ state }) => state)], [[], ['MERGED', 'OPEN']])
+    assert.deepEqual(hub.asked(), [])
+  })
+
+  test('once somebody has merged one of them, it goes on from the default branch of that project', async () => {
+    const { hub, second, head, theirs, mergeTheirs, waiting, started } = await inAFork()
+    hub.git('branch', 'release', 'main')
+    const own = hub.open('feature', 'release')
+    assert.match(await waiting(second), /goes into release, and not into main, so it isn't merged from here/)
+    hub.merge(own, '--merge')
+    assert.equal(await waiting(second), '"The first thing" was merged into release, but main doesn\'t have it yet.')
+    const other = theirs()
+    assert.match(await waiting(second), /doesn't have it yet/)
+    mergeTheirs(other)
+    const { before } = await started(second)
+    assert.deepEqual(before.places.map(({ branch, commit, project }) => [branch, commit, project]), [['trunk', head, 'https://github.com/up/stream']])
+    assert.deepEqual(hub.asked(), [])
   })
 
   test('but commits can go on in the open one', async () => {
@@ -508,8 +543,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
     hub.merge(theirs, '--merge')
     await committed(second, 'two.js')
     assert.deepEqual([loadRun(second).pullRequests, loadRun(second).formerPullRequests], [{ '': own }, [theirs]])
-    const why = '"Two" isn\'t in the same pull request any more, and this one merges it. Edit this task to choose again.'
-    assert.equal(await waiting(third), why)
+    assert.equal(await waiting(third), `"Two" isn't in the same pull request any more, but in ${own}, and this one merges it. Edit this task to choose again.`)
     assert.deepEqual(hub.asked(), [])
     await change(third, { merge: false })
     assert.match(await waiting(third), /starts when somebody has merged its pull request/)
@@ -525,14 +559,17 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const other = hub.open('feature', 'main', { url: `https://example.ghe.com/${owner}/${name}/pull/1` })
     assert.match(await waiting(second), /it has no pull request that could be merged/)
     hub.set(other, { state: 'CLOSED' })
-    hub.open('feature', 'main')
+    const own = hub.open('feature', 'main')
+    assert.equal(await waiting(second), NOT_KNOWN)
+    hub.merge(own, '--merge')
     await started(second)
-    assert.equal(hub.pulls()[0].state, 'CLOSED')
+    assert.deepEqual([hub.asked(), hub.pulls()[0].state], [[], 'CLOSED'])
   })
 
   test('a fork can have a pull request with the same name and the same commit, but it is not the one', async () => {
-    const { folder, hub, orca, first, add, waiting, started } = await newQueue()
+    const { folder, hub, orca, first, add, change, waiting, started } = await newQueue()
     const second = await add({ when: 'merged', merge: true, deleteBranch: true })
+    await startedEarlier(first)
     git(folder, 'switch', '-qc', 'a')
     commit(folder, 'a.js', 'export {}\n')
     git(folder, 'push', '-qu', 'origin', 'a')
@@ -544,6 +581,8 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const other = ofFork()
     assert.match(await review(first, { orca }), /^APPROVED/)
     assert.deepEqual(loadRun(first).pullRequests, { '': own })
+    assert.equal(await waiting(second), cameLater(own))
+    await change(second)
     assert.match(await waiting(second), /has checks that didn't pass: build/)
     assert.deepEqual(hub.asked(), [])
     // Nor is it what takes the place of a closed one.

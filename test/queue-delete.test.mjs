@@ -46,11 +46,11 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     assert.notEqual(hub.tip('a'), null)
   })
 
-  /** A branch that was there an hour before the task, with a task after it that merges and deletes. */
-  async function withOldBranch() {
+  /** A branch that was there `before` the task, which is on it in the end, with a task after it that merges and deletes. */
+  async function withOldBranch({ before = 3_600_000, startsOn = 'main' } = {}) {
     const folder = newProject()
     const hub = newHub(folder)
-    process.env.GIT_COMMITTER_DATE = new Date(Date.now() - 3_600_000).toISOString()
+    process.env.GIT_COMMITTER_DATE = new Date(Date.now() - before).toISOString()
     try {
       git(folder, 'switch', '-qc', 'release')
       commit(folder, 'release.js', 'export {}\n')
@@ -58,7 +58,9 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     } finally {
       delete process.env.GIT_COMMITTER_DATE
     }
+    git(folder, 'switch', '-q', startsOn)
     const world = await newQueue({ folder, hub })
+    git(folder, 'switch', '-q', 'release')
     const second = await world.add({ when: 'merged', merge: true, deleteBranch: true })
     hub.open('release', 'main', { isDraft: false })
     const isLeft = async (branch) => {
@@ -76,6 +78,15 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     assert.match(await review(first, { orca }), /^APPROVED/)
     await isLeft('release')
     assert.ok(hub.tip('release'))
+  })
+
+  test('also when somebody made it right before, or the task started on it and the clock was wrong', async () => {
+    for (const how of [{ before: 0 }, { before: -3_600_000, startsOn: 'release' }]) {
+      const { hub, orca, first, isLeft } = await withOldBranch(how)
+      assert.match(await review(first, { orca }), /^APPROVED/)
+      await isLeft('release')
+      assert.ok(hub.tip('release'))
+    }
   })
 
   test('nor is it when GitHub deleted it after the merge, and only the one here is left', async () => {

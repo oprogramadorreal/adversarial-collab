@@ -9,7 +9,7 @@ import { approve, commit, fakeOrca, git, newFolder, newProject, write } from './
 import { addTask, changeTask, goThrough, lastIn, oneBefore, seenBefore } from '../src/queue.mjs'
 import { review } from '../src/review.mjs'
 import { startRun } from '../src/start.mjs'
-import { loadRun } from '../src/store.mjs'
+import { loadRun, updateRun } from '../src/store.mjs'
 
 let isThere = false
 function useStandIn() {
@@ -75,6 +75,9 @@ export function anotherRemote(folder, name, from = git(folder, 'remote', 'get-ur
   return address
 }
 
+/** Makes this task start a minute earlier, because no lead makes its branch in the same second. */
+export const startedEarlier = (id) => updateRun(id, (run) => void (run[run.startedAt ? 'startedAt' : 'createdAt'] -= 60_000))
+
 /** What's checked out. No branch when it's only a commit. */
 export const isOn = (folder) => ({ branch: git(folder, 'branch', '--show-current') || null, head: git(folder, 'rev-parse', 'HEAD') })
 
@@ -106,6 +109,7 @@ export async function newQueue({ goal = 'pr', task = 'The first thing', folder =
     },
     /** What the lead of a pull request does up to the approval: its own branch, a commit, a draft and a review. */
     approved: async (id, branch, base = 'main') => {
+      await startedEarlier(id)
       git(folder, 'switch', '-qc', branch)
       const head = commit(folder, `${branch}.js`, `export const ${branch} = 1\n`)
       if (hub) {

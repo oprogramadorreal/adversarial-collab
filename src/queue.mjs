@@ -7,12 +7,12 @@ import { join } from 'node:path'
 import { endOf, lastRoundOf, refuseUnlessReady, stateOf, WAS_CLOSED } from './finish.mjs'
 import { fitting, isAboutTheOneBefore, kindOf, stillGoFor } from './follow.mjs'
 import { contains, knownMainBranch, lookAt, lookInside, parentToKeep, remotesOf, reposIn, repositoryOf, whoTookIt } from './git.mjs'
-import { lookAtRepository, merge, mergedBesides, whyNotMergeable } from './github.mjs'
+import { lookAtRepository, lookBesides, merge, whyNotMergeable } from './github.mjs'
 import { updateFiles } from './install.mjs'
 import { branchAsItIs, deleteBranch, latestMain, mainNow, wayTo, whereCommitsGo, whereItIs } from './place.mjs'
 import { Problem } from './problem.mjs'
 import { detailsOf, openChats, placeOf, settingsNow, teamFor, textOf, titleOf } from './start.mjs'
-import { allRuns, commitsOf, createRun, isIn, isOpening, keepPullRequests, keepText, leadHasTask, listRuns, loadRun, lockWorkspace, pullRequestsOf, replacementOf, replaceRun, startedAt, updateRun } from './store.mjs'
+import { allRuns, commitsOf, createRun, isIn, isOpening, keepText, leadHasTask, listRuns, loadRun, lockWorkspace, pullRequestsOf, replacementOf, replaceRun, startedAt, updateRun } from './store.mjs'
 import { shortList } from './text.mjs'
 import { approvedRound, isStuck, mayStillWork, queuedViewOf, shownBefore } from './view.mjs'
 
@@ -68,7 +68,12 @@ export function whyChooseAgain({ queue }, { previous, lost }, runs = allRuns()) 
   if (kindOf(previous.goal) !== queue.afterGoal) return because(`"${previous.title}" finishes with something else now`, needsIt)
   const { id } = previous
   if (stillGoFor(queue, { id, version: queue.afterVersion }, { id, version: versionOf(previous, runs) })) return ''
-  return because(`"${previous.title}" ${previous.formerPullRequests ? "isn't in the same pull request any more" : 'was changed or started again'}`, queue.merge ? 'merges it' : 'deletes its branch')
+  const { formerPullRequests: former } = previous
+  const links = Object.values(pullRequestsOf(previous)).filter(Boolean).join(', ')
+  const what = !former ? 'was changed or started again'
+    : former.at(-1) ? `isn't in the same pull request any more${links && `, but in ${links}`}`
+    : `only got a pull request after it was approved, ${links}`
+  return because(`"${previous.title}" ${what}`, queue.merge ? 'merges it' : 'deletes its branch')
 }
 
 /** What the panel says about a task in the queue. */
@@ -286,7 +291,7 @@ const keepReason = async (id, error) => {
   await updateRun(id, (run) => void (isSame(run) || (run.queue.waiting = error.message)))
 }
 
-/** Throws why this task can't start now. Otherwise it's what the one before left behind. Changes nothing here. */
+/** Throws why this task can't start now. Otherwise it's what the one before left behind. Changes nothing. */
 async function lookBefore(run, { orca, isStarting, quietMs }) {
   const { queue, workspace } = run
   const lookUp = () => {
@@ -304,7 +309,8 @@ async function lookBefore(run, { orca, isStarting, quietMs }) {
   if (queue.when === 'merged') {
     for (const end of ends) {
       const folder = join(workspace, end.repo)
-      const besides = end.pullRequest && !end.isMerged ? await mergedBesides(folder, end.pullRequest, Boolean(end.rivals)) : {}
+      end.isKnown = Boolean(pullRequestsOf(previous)[end.repo])
+      const besides = end.pullRequest && !(end.isKnown && end.isMerged) ? await lookBesides(folder, end.pullRequest, end.isKnown) : {}
       if (besides.isMerged) await refuseUnlessReady(folder, besides.pullRequest, { commit: end.commit, its: `Another pull request of "${previous.title}", ${besides.pullRequest.url},` })
       end.method = await refuseUnlessMerged(run, previous, Object.assign(end, besides))
     }
@@ -315,26 +321,10 @@ async function lookBefore(run, { orca, isStarting, quietMs }) {
 }
 
 /**
- * From now on, this is the pull request of the task before, which somebody only opened after the review. The user lets one
- * be merged, and not another one that gh finds later. With more than one, nobody can tell which one that is.
+ * Fine as well when this task is going to merge it, and GitHub would let it. Then it returns how that repository does it.
+ * The user lets one pull request be merged, which is the one from the review. Nobody chooses one for them.
  */
-async function chooseToMerge(previous, { repo, rivals, url }) {
-  if (rivals.length > 1) throw new Problem(`"${previous.title}" has a pull request in more than one project: ${rivals.join(' and ')}. Nobody said which one to merge, so merge the right one yourself, or edit this task.`)
-  await updateRun(previous.id, (saved) => {
-    refuseIfChanged(saved, previous)
-    keepPullRequests(saved, { [repo]: url })
-    Object.assign(previous, structuredClone(saved))
-  })
-}
-
-/** A review can have ended since this task looked at the one before. */
-function refuseIfChanged(saved, previous) {
-  if (JSON.stringify(saved) !== JSON.stringify(previous)) throw hasChanged(previous)
-}
-
-/** Fine as well when this task is going to merge it, and GitHub would let it. Then it returns how that repository does it. */
-async function refuseUnlessMerged({ workspace, queue }, previous, { repo, commit, pullRequest, isMerged, isClosed, elsewhere, rivals }) {
-  const { title } = previous
+async function refuseUnlessMerged({ workspace, queue }, { title }, { repo, commit, pullRequest, isMerged, isClosed, isKnown, elsewhere, isMergedThere }) {
   if (isMerged) return
   if (isClosed) throw new Problem(`"${title}" is finished, but its pull request ${WAS_CLOSED}`)
   if (!pullRequest) throw new Problem(`"${title}" is finished, but it has no pull request that could be merged.`)
@@ -342,8 +332,9 @@ async function refuseUnlessMerged({ workspace, queue }, previous, { repo, commit
   const { baseRefName: into } = pullRequest
   if (!queue.merge) throw new Problem(`"${title}" is finished. This starts when somebody has merged its pull request${into === main ? '' : `, and that work is in ${main}. It goes into ${into} for now`}.`)
   if (into !== main) throw new Problem(`The pull request of "${title}" goes into ${into}, and not into ${main}, so it isn't merged from here.`)
-  if (elsewhere) throw new Problem(`"${title}" was merged with ${elsewhere} already. ${pullRequest.url} goes into another project, so it isn't merged from here. Merge it yourself, or edit this task.`)
-  if (rivals) await chooseToMerge(previous, { repo, rivals, url: pullRequest.url })
+  if (!isKnown) throw new Problem(`"${title}" had no pull request yet when it was approved, so none is merged from here. Merge the right one yourself, or edit this task.`)
+  if (isMergedThere) throw new Problem(`"${title}" was merged with ${elsewhere} already. ${pullRequest.url} goes into another project, so it isn't merged from here. Merge it yourself, or edit this task.`)
+  if (elsewhere) throw new Problem(`"${title}" has an open pull request in another project too, ${elsewhere}. Nobody said which one to merge. Merge the right one yourself, or close the other one.`)
   const why = whyNotMergeable(pullRequest)
   if (why) throw new Problem(`"${title}" is finished, but it can't be merged now. ${why}`)
   const { asked } = queue
@@ -454,12 +445,14 @@ async function refuseIfItGoesOn(run, previous, { orca, quietMs }) {
 }
 
 /**
- * Only when the task before is still just as it was when this one looked at it. It's saved before GitHub is asked, so a
- * worker that stops right then doesn't ask again at once.
+ * Only when the task before is still just as it was when this one looked at it, because a review can have ended since
+ * then. It's saved before GitHub is asked, so a worker that stops right then doesn't ask again at once.
  */
 async function askToMerge({ id, workspace }, previous, { repo, commit, method, pullRequest: { url } }) {
   const keep = (problem) => updateRun(id, (saved) => void (saved.queue.asked = { commit, at: Date.now(), problem }))
-  await updateRun(previous.id, (saved) => refuseIfChanged(saved, previous))
+  await updateRun(previous.id, (saved) => {
+    if (JSON.stringify(saved) !== JSON.stringify(previous)) throw hasChanged(previous)
+  })
   await keep()
   try {
     await merge(join(workspace, repo), url, commit, method)

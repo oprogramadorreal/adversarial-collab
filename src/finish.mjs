@@ -2,7 +2,7 @@
 // the lead still has to see that the checks pass and mark the pull request ready. All of that shows in Git and on
 // GitHub, so nobody has to take the lead's word for it.
 import { join } from 'node:path'
-import { contains, isSamePlace, lookAtParent, mainBranchOf, mergeBaseOf, remoteOf, repositoryOf, tipOf, wherePushed } from './git.mjs'
+import { contains, isSamePlace, lookAtParent, mainBranchOf, mergeBaseOf, remoteOf, tipOf, wherePushed } from './git.mjs'
 import { checksOf, findPullRequests, lookAtPullRequest } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
@@ -30,9 +30,9 @@ export async function stateOf(sessionId, { chats, orca }) {
 
 /**
  * What a finished task left behind, as { repo, branch, commit, remote, name, isFork, pullRequest, isMerged, isClosed }
- * for each repository. `name` is what the branch is called on that remote. `rivals` is only there when the run doesn't
- * know its pull request: then it has one for each project where this work could go. A plan leaves nothing. When the task
- * isn't over, or nobody can tell, it throws the reason in words for the user. `chats` is Orca's list of open agents.
+ * for each repository. `name` is what the branch is called on that remote, and `startedOn` the one that was checked out
+ * before the task. A plan leaves nothing. When the task isn't over, or nobody can tell, it throws the reason in words for
+ * the user. `chats` is Orca's list of open agents.
  */
 export async function endOf(run, context) {
   const ends = []
@@ -89,7 +89,7 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
   const folder = join(run.workspace, repo)
   const title = `"${run.title}"`
   const start = repo ? (run.start.repos[repo] ?? {}) : run.start
-  const end = { repo, branch, commit, base, remote: null, name: branch, isFork: false, pullRequest: null, isMerged: false, isClosed: false }
+  const end = { repo, branch, commit, base, startedOn: start.branch, remote: null, name: branch, isFork: false, pullRequest: null, isMerged: false, isClosed: false }
   /** The one from the review. When it's closed, no other one takes its place without another review. */
   const reviewed = pullRequestsOf(run)[repo]
   const isPullRequest = isPushed && run.goal !== 'current-branch'
@@ -113,7 +113,6 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
     const isComplete = ({ headRefOid }) => headRefOid === commit
     const url = reviewed ?? (found.find((one) => isComplete(one) && one.baseRefName === main) ?? found.find(isComplete) ?? found[0])?.url
     const its = url ? await lookAtPullRequest(folder, url) : null
-    if (!reviewed) end.rivals = [...new Map(found.filter(isComplete).map((one) => [repositoryOf(one.url), one.url])).values()]
     end.isClosed = its?.state === 'CLOSED'
     if (!end.isClosed) end.pullRequest = its
     // The same commits can go to more than one place. After a merge, later ones there aren't about this task.

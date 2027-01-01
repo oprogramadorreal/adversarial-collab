@@ -103,11 +103,12 @@ export const pullRequestsOf = (run) => run.pullRequests ?? (run.pullRequest ? { 
 
 /**
  * Saves the pull request of each of these repositories. The ones that the run had before are remembered too: when the
- * user said that it can be merged, that was about them.
+ * user said that it can be merged, that was about them. Null is for work that was approved when it had none yet.
  */
 export function keepPullRequests(run, links) {
   const had = pullRequestsOf(run)
-  const former = Object.keys(links).filter((repo) => had[repo] && had[repo] !== links[repo]).map((repo) => had[repo])
+  const wasApproved = run.rounds.some(({ result }) => result === 'approved')
+  const former = Object.keys(links).filter((repo) => had[repo] !== links[repo] && (had[repo] || (had[repo] === null && wasApproved))).map((repo) => had[repo])
   if (former.length) run.formerPullRequests = [...(run.formerPullRequests ?? []), ...former]
   run.pullRequests = { ...had, ...links }
 }
