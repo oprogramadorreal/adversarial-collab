@@ -46,6 +46,25 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     assert.notEqual(hub.tip('a'), null)
   })
 
+  test("the same on a company's own server", async () => {
+    const world = await newQueue()
+    const { folder, hub, first, add, approved, waiting, started } = world
+    const address = hub.useServer('github.example.com')
+    const second = await add({ when: 'merged', deleteBranch: true })
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    git(folder, 'remote', 'add', 'upstream', 'https://github.example.com/up/stream.git')
+    const [own] = hub.pulls()
+    assert.ok(own.url.startsWith(address.replace(/\.git$/, '')))
+    const theirs = hub.open('a', 'main', { into: 'up/stream', url: 'https://github.example.com/up/stream/pull/7' })
+    hub.merge(own.url, '--merge')
+    assert.ok((await waiting(second)).includes(`can't be deleted. Another open pull request needs it: ${theirs}.`))
+    assert.notEqual(hub.tip('a'), null)
+    hub.set(theirs, { state: 'CLOSED' })
+    await started(second)
+    assert.equal(hub.tip('a'), null)
+  })
+
   /** A branch that was there `before` the task, which is on it in the end, with a task after it that merges and deletes. */
   async function withOldBranch({ before = 3_600_000, startsOn = 'main' } = {}) {
     const folder = newProject()

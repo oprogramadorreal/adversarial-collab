@@ -508,9 +508,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
     const isPullRequest = goal === 'pr'
     const { folder, hub } = isPullRequest ? { folder: newProject(), hub: null } : onFeature()
     const world = { folder, hub: hub ?? newHub(folder) }
-    const [owner, name] = world.hub.git('rev-parse', '--absolute-git-dir').split('/').slice(-2)
-    const address = `https://${server}/${owner}/${name}.git`
-    world.hub.useAddress(address)
+    const address = world.hub.useServer(server)
     const other = anotherRemote(folder, 'twin/place')
     git(folder, 'config', `url.${other}.insteadOf`, `https://${server}/${twin}.git`)
     if (isRemote) git(folder, 'remote', 'add', 'twin', `https://${server}/${twin}.git`)
@@ -524,7 +522,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
     git(folder, 'push', '-q', 'origin', branch)
     if (isRemote) git(folder, 'push', '-q', 'twin', branch)
     assert.equal(git(other, 'rev-parse', branch), head)
-    const own = world.hub.open(branch, 'main', { isDraft: false, url: `https://${server}/${owner}/${name}/pull/1` })
+    const own = world.hub.open(branch, 'main', { isDraft: false })
     const theirs = world.hub.open(branch, 'main', { isDraft: false, into: 'twin/place', url: `https://${server}/twin/place/pull/2`, isCrossRepository: false, headRepository: { name: 'place' }, headRepositoryOwner: { login: 'twin' } })
     assert.match(await review(queue.first, { orca: queue.orca }), /^APPROVED/)
     assert.deepEqual(loadRun(queue.first).pullRequests, { '': own })

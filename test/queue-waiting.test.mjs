@@ -265,6 +265,30 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
       assert.equal(await waiting(second), `Another pull request of "The first thing", ${theirs}, has checks that didn't pass: lint.`, address)
       git(folder, 'remote', 'remove', 'upstream')
     }
+    // A server that gh isn't signed in to is never asked.
+    git(folder, 'remote', 'add', 'upstream', 'https://git.example.com/up/stream.git')
+    await started(second)
+  })
+
+  test("the same on a company's own server", async () => {
+    const folder = newProject()
+    const hub = newHub(folder)
+    hub.useServer('github.example.com')
+    const { first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', folder, hub })
+    const second = await add({ goal: 'plan' })
+    await committed(first, 'one.js')
+    git(folder, 'remote', 'add', 'upstream', 'https://github.example.com/up/stream.git')
+    const theirs = hub.open('main', 'main', { into: 'up/stream', url: 'https://github.example.com/up/stream/pull/7', checks: [{ name: 'lint', bucket: 'fail' }] })
+    // Also when it's the only one, and gh looks in the project itself.
+    assert.equal(await waiting(second), `The pull request of "The first thing" has checks that didn't pass: lint.`)
+    const own = hub.open('main', 'release')
+    hub.git('branch', 'release', 'main')
+    assert.ok((await waiting(second)).includes("has checks that didn't pass: lint."))
+    hub.set(theirs, { checks: [] })
+    hub.set(own, { checks: [{ name: 'build', bucket: 'pending' }] })
+    assert.ok((await waiting(second)).includes("has checks that aren't done: build."))
+    hub.set(own, { checks: [] })
+    git(folder, 'config', `url.${anotherRemote(folder, 'up/stream')}.insteadOf`, 'https://github.example.com/up/stream.git')
     await started(second)
   })
 

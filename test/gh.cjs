@@ -31,6 +31,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
   const others = [...new Set(hub.pulls.flatMap(({ into }) => into ?? []))]
 
   if (hub.trouble) fail(hub.trouble)
+  if (command === 'auth' && args[0] === 'status') say((hub.servers ?? ['github.com']).map((server) => `${server}\n  ✓ Logged in to ${server} account somebody (keyring)\n  - Active account: true\n`).join('\n'))
   if (command === 'pr' && args[0] === 'list') {
     // A pull request can go `into` another repository. Without --repo, gh looks in the one that was `chosen`.
     const mine = `${owner}/${name}`

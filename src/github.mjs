@@ -8,8 +8,25 @@ const FIELDS = 'url,state,isDraft,headRefOid,headRefName,headRepository,headRepo
 
 export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(folder, false, 'pr', 'view', url, '--json', FIELDS))
 
-/** Those of these addresses that are on GitHub, each repository once, like github.com/owner/name. A company can have a `server` of its own. */
-const onGitHub = async (addresses, server) => new Set((await Promise.all(addresses.map(repositoryAt))).filter(({ isOnGitHub, host }) => isOnGitHub || (host && host === server)).map(({ host, name }) => `${host}/${name}`.toLowerCase()))
+/**
+ * The servers that gh is signed in to. A company can have one of its own with any name, and only gh knows that it's
+ * GitHub. Nothing is asked of any other server.
+ */
+async function serversOfGh(folder) {
+  const { error, stdout, stderr } = await run(ghProgram(), ['auth', 'status'], folder, 20_000)
+  const said = `${stdout}\n${stderr}`
+  // Each one has a line of its own, also when its sign-in doesn't work right now.
+  const servers = [...said.matchAll(/^([\w-]+(?:\.[\w-]+)+)\s*$/gm)].map(([, server]) => server.toLowerCase())
+  if (!servers.length && error && error.code !== 'ENOENT' && !/not logged in/i.test(said)) throw new Problem("Couldn't ask gh which servers it's signed in to. Try again.", { isTemporary: true })
+  return servers
+}
+
+/** Those of these addresses that are on GitHub, each repository once, like github.com/owner/name. */
+async function onGitHub(folder, addresses) {
+  const places = (await Promise.all(addresses.map(repositoryAt))).filter(({ host }) => host)
+  const servers = places.some(({ isOnGitHub }) => !isOnGitHub) ? await serversOfGh(folder) : []
+  return new Set(places.filter(({ isOnGitHub, host }) => isOnGitHub || servers.includes(host)).map(({ host, name }) => `${host}/${name}`.toLowerCase()))
+}
 
 /** The addresses of all remotes, for reading and for pushing, as they're configured and as Git rewrites them. */
 async function addressesIn(folder) {
@@ -24,9 +41,9 @@ async function addressesIn(folder) {
  * chooses one. No answer only means none when the project is somewhere else, because otherwise nobody knows if
  * there are checks to wait for. With `isFromAny`, they can come from this branch at any remote too.
  */
-export async function findPullRequests(folder, { addresses, branch, commit, isFromAny, server }) {
+export async function findPullRequests(folder, { addresses, branch, commit, isFromAny }) {
   const remotes = await addressesIn(folder)
-  const [own, known] = await Promise.all([addresses, remotes].map((some) => onGitHub(some, server)))
+  const [own, known] = await Promise.all([addresses, remotes].map((some) => onGitHub(folder, some)))
   const from = isFromAny ? [...addresses, ...remotes] : addresses
   const ask = (into) => pullRequestsFrom({ workspace: folder, addresses: from, branch, state: 'all', into }).catch((error) => {
     // A remote can be there long after its repository is gone. But the one with this branch is there, also when gh can't see it.
@@ -47,9 +64,8 @@ export async function findPullRequests(folder, { addresses, branch, commit, isFr
  * can have one, so gh has to see all of them.
  */
 export async function lookBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }, { isKnown, remote }) {
-  const { origin, hostname: server } = new URL(url)
-  const addresses = [`${origin}/${headRepositoryOwner?.login}/${headRepository?.name}`, ...(remote ? await addressesOf(folder, remote) : [])]
-  const all = (await findPullRequests(folder, { addresses, branch, commit, isFromAny: true, server })).filter(({ headRefOid }) => headRefOid === commit)
+  const addresses = [`${new URL(url).origin}/${headRepositoryOwner?.login}/${headRepository?.name}`, ...(remote ? await addressesOf(folder, remote) : [])]
+  const all = (await findPullRequests(folder, { addresses, branch, commit, isFromAny: true })).filter(({ headRefOid }) => headRefOid === commit)
   const isHere = (one) => repositoryOf(one.url) === repositoryOf(url)
   const merged = all.filter(({ state }) => state === 'MERGED')
   for (const one of merged) {

@@ -42,7 +42,7 @@ export function newHub(folder) {
     open(head, base, more = {}) {
       const now = load()
       const number = now.pulls.length + 1
-      const pull = { number, url: `https://github.com/${bare.split('/').slice(-2).join('/')}/pull/${number}`, head, base, state: 'OPEN', isDraft: true, checks: [], ...more }
+      const pull = { number, url: `https://${now.servers?.[0] ?? 'github.com'}/${bare.split('/').slice(-2).join('/')}/pull/${number}`, head, base, state: 'OPEN', isDraft: true, checks: [], ...more }
       save({ ...now, pulls: [...now.pulls, pull] })
       return pull.url
     },
@@ -61,6 +61,13 @@ export function newHub(folder) {
     useAddress(address = `https://github.com/${bare.split('/').slice(-2).join('/')}.git`) {
       git(folder, 'config', `url.${bare}.insteadOf`, address)
       git(folder, 'remote', 'set-url', 'origin', address)
+    },
+    /** Has the project on a company's own server, and gh signed in there. Returns the address. */
+    useServer(server) {
+      const address = `https://${server}/${bare.split('/').slice(-2).join('/')}.git`
+      hub.change({ servers: [server] })
+      hub.useAddress(address)
+      return address
     },
     tip: (branch) => git(bare, 'for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`) || null,
     git: (...args) => git(bare, ...args)
