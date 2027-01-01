@@ -890,6 +890,7 @@ describe('the review of work that builds on another task', { concurrency: 6 }, (
     const folder = join(newFolder(), 'shallow')
     git(from, 'clone', '-q', '--depth', '1', '--no-single-branch', `file:///${remote.replace(/^\//, '')}`, folder)
     git(folder, 'remote', 'set-url', 'origin', remote)
+    for (const key of ['user.name', 'user.email']) git(folder, 'config', key, git(from, 'config', key))
     git(folder, 'switch', '-q', 'release')
     const { orca, hub, first, add, waiting, started, planned } = await newQueue({ folder, goal: 'plan' })
     const second = await add({ task: 'Two', from: 'previous' })
