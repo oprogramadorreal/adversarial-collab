@@ -239,6 +239,26 @@ export async function mainBranchOf(folder, remote) {
 }
 
 /**
+ * The default branch right now. The remote says so, because it can be another one than this folder knows. Without a remote,
+ * there can be none.
+ */
+export async function mainOn(folder, remote) {
+  if (!remote) return mainBranchOf(folder)
+  const branch = (await git(folder, 'ls-remote', '--symref', remote, 'HEAD'))?.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1]
+  if (!branch) throw new Problem(`Couldn't ask ${remote} for its default branch.`, { isTemporary: true })
+  return branch
+}
+
+/** The newest commit of a branch on this remote, which is here after that. Without a remote, it's the one here. */
+export async function latestOf(folder, remote, branch) {
+  if (!remote) return tipOf(folder, branch)
+  await changeGit(folder, `Couldn't get the latest ${branch} from ${remote}.`, 'fetch', '--quiet', remote, trackingSpec(remote, branch)).catch(({ message }) => {
+    throw new Problem(message, { isTemporary: true })
+  })
+  return git(folder, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`)
+}
+
+/**
  * The exact commit to review, and what to compare it with. Refuses anything a reviewer couldn't
  * see or that could still change: uncommitted files, and commits missing from the remote.
  */
@@ -447,15 +467,21 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
 
 /**
  * What a task keeps about the branch that it builds on. Without a pull request, only the address says later which
- * repository that is, also when the remote leads somewhere else by then. And when the default branch had everything in it
- * from the start, that doesn't say that it was merged.
+ * repository that is, also when the remote leads somewhere else by then. `mainWithout` is the default branch when that
+ * didn't have everything in it from the start. Only then it says something that it has it later.
  */
 export async function parentToKeep(folder, onto) {
   if (onto.pullRequest) return onto
   const { remote } = onto
-  const wasInMain = (await whoTookIt(folder, onto, remote)).length > 0
+  const { main, hasIt } = await lookAtMain(folder, remote, onto.commit)
   const its = remote && (await remotesOf(folder)).find(({ name }) => name === remote)
-  return { ...onto, wasInMain, address: its ? withoutSecrets(await addressOf(folder, its)) : undefined }
+  return { ...onto, mainWithout: hasIt ? null : main, address: its ? withoutSecrets(await addressOf(folder, its)) : undefined }
+}
+
+/** The default branch right now, and whether it has this commit. */
+async function lookAtMain(folder, remote, commit) {
+  const main = await mainOn(folder, remote)
+  return { main, hasIt: Boolean(main) && (await contains(folder, await latestOf(folder, remote, main), commit)) }
 }
 
 /** The remote that leads to where that branch is, whatever it's called now, or null when none does. */
@@ -482,7 +508,9 @@ export async function lookAtParent(folder, { onto, commit, into, url }) {
   const goesTo = (branches) => !into || (!isForeign && branches.includes(into))
   const isRight = goesTo([onto.name])
   if (isOnTop && isRight) return { tip }
-  const took = tip && onto.wasInMain ? [] : (await whoTookIt(folder, onto, remote)).map(({ branch }) => branch)
+  // As long as that branch is there, another default branch than the one from the start doesn't say that it was merged.
+  const isSure = (branch) => !tip || Boolean(onto.pullRequest) || branch === onto.mainWithout
+  const took = (await whoTookIt(folder, onto, remote)).map(({ branch }) => branch).filter(isSure)
   if (!took.length && !isOnTop) return { trouble: tip ? 'behind' : 'gone', target: onto.name }
   if (took.length && (isRight || goesTo(took))) return { tip: null }
   return { trouble: isForeign ? 'foreign' : 'elsewhere', target: took.at(-1) ?? onto.name }
@@ -494,10 +522,8 @@ const mergedAs = ({ mergeCommit, headRefOid }) => mergeCommit?.oid ?? headRefOid
 /** The branches that this one was merged into, one after the other, each with the commit that brought it in. In a stack that isn't the main one at once. */
 export async function whoTookIt(folder, { pullRequest, commit }, remote) {
   if (!pullRequest) {
-    const mainBranch = await mainBranchOf(folder, remote)
-    if (!mainBranch) return []
-    if (remote) await git(folder, 'fetch', '--quiet', remote, trackingSpec(remote, mainBranch))
-    return (await contains(folder, remote ? `refs/remotes/${remote}/${mainBranch}` : `refs/heads/${mainBranch}`, commit)) ? [{ branch: mainBranch, commit }] : []
+    const { main, hasIt } = await lookAtMain(folder, remote, commit)
+    return hasIt ? [{ branch: main, commit }] : []
   }
   const branches = []
   const fields = 'url,state,baseRefName,headRefOid,mergeCommit,isCrossRepository'
@@ -518,7 +544,7 @@ export async function whoTookIt(folder, { pullRequest, commit }, remote) {
 export const repositoryOf = (url) => url.replace(/\/pull\/\d+.*$/, '')
 
 /** What a fetch of one branch leaves behind, also in a project that usually fetches something else. */
-export const trackingSpec = (remote, branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`
+const trackingSpec = (remote, branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`
 
 /** Whether `commit` has `other` in its history. Also no when this folder doesn't have one of them. */
 export const contains = async (folder, commit, other) => (await git(folder, 'merge-base', '--is-ancestor', other, commit)) !== null

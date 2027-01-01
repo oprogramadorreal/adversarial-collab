@@ -2,7 +2,7 @@
 // the lead still has to see that the checks pass and mark the pull request ready. All of that shows in Git and on
 // GitHub, so nobody has to take the lead's word for it.
 import { join } from 'node:path'
-import { contains, isSamePlace, lookAtParent, mainBranchOf, mergeBaseOf, remoteOf, tipOf, wherePushed } from './git.mjs'
+import { contains, isSamePlace, lookAtParent, mainBranchOf, mainOn, mergeBaseOf, remoteOf, tipOf, wherePushed } from './git.mjs'
 import { checksOf, findPullRequests, lookAtPullRequest } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
@@ -109,7 +109,7 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
     end.addresses = start.addresses
     if (start.addresses && !(await isSamePlace(folder, start.addresses, addresses))) throw new Problem(`${end.remote} is another repository now than when ${title} started, and that's where its commits went. Change it back first.`)
     const found = await findPullRequests(folder, { addresses, branch, commit })
-    const main = await mainBranchOf(folder, end.remote)
+    const main = reviewed ? null : await mainOn(folder, end.remote)
     const isComplete = ({ headRefOid }) => headRefOid === commit
     const url = reviewed ?? (found.find((one) => isComplete(one) && one.baseRefName === main) ?? found.find(isComplete) ?? found[0])?.url
     const its = url ? await lookAtPullRequest(folder, url) : null

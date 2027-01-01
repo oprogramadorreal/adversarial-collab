@@ -1,6 +1,6 @@
 // Where a task in the queue starts, and what it leaves alone.
 import assert from 'node:assert/strict'
-import { readFileSync, renameSync, rmSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, folderWith, git, newFolder, newProject, write } from './helpers.mjs'
@@ -826,6 +826,55 @@ describe('the review of work that builds on another task', { concurrency: 6 }, (
     assert.match(await check(), /^APPROVED/)
     await started(third)
   })
+
+  for (const when of ['before it starts', 'while it runs']) {
+    test(`nor does another default branch say that it was merged, when that changes ${when}`, async () => {
+      const folder = newProject()
+      const hub = newHub(folder)
+      git(folder, 'switch', '-qc', 'release')
+      commit(folder, 'release.js', 'export {}\n')
+      git(folder, 'push', '-qu', 'origin', 'release')
+      const change = () => {
+        hub.git('branch', 'trunk', 'release')
+        hub.git('symbolic-ref', 'HEAD', 'refs/heads/trunk')
+        assert.equal(git(folder, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'), 'origin/main', 'this folder does not know that yet')
+      }
+      if (when === 'before it starts') change()
+      const { orca, first, add, waiting, started, planned } = await newQueue({ folder, hub, goal: 'plan' })
+      const second = await add({ task: 'Two', from: 'previous' })
+      const third = await add({ task: 'Three' })
+      await planned(first)
+      await started(second)
+      if (when === 'while it runs') change()
+      git(folder, 'switch', '-qc', 'b')
+      commit(folder, 'b.js', 'export {}\n')
+      git(folder, 'push', '-qu', 'origin', 'b')
+      hub.open('b', 'trunk', { isDraft: false })
+      const check = () => review(second, { orca })
+      const refused = /Your pull request goes into trunk, but the user wants it to go into release\./
+      await assert.rejects(check(), refused)
+      git(folder, 'fetch', '-q', 'origin')
+      git(folder, 'remote', 'set-head', 'origin', '-a')
+      await assert.rejects(check(), refused, 'now it does')
+      hub.set('b', { base: 'release' })
+      assert.match(await check(), /^APPROVED/)
+      hub.set('b', { base: 'trunk' })
+      assert.equal(await waiting(third), 'The pull request of "Two" goes into trunk now, and what it builds on is in release. It has to go there.')
+
+      // Once it's gone, the default branch has to have it, and that has to be the newest one.
+      hub.git('update-ref', '-d', 'refs/heads/release')
+      git(folder, 'push', '-q', 'origin', `${git(folder, 'commit-tree', 'release^{tree}', '-p', 'release', '-m', 'Later')}:refs/heads/trunk`)
+      git(folder, 'update-ref', '-d', 'refs/remotes/origin/trunk')
+      const lock = join(folder, '.git', 'refs', 'remotes', 'origin', 'trunk.lock')
+      writeFileSync(lock, '')
+      await assert.rejects(check(), /Couldn't get the latest trunk from origin\./)
+      assert.match(await waiting(third), /Couldn't get the latest trunk from origin\./)
+      assert.equal(loadRun(second).status, 'approved')
+      rmSync(lock)
+      assert.match(await check(), /^APPROVED/)
+      await started(third)
+    })
+  }
 
   test('a branch below that is gone says so, unless it was merged', async () => {
     const { folder, hub, a, check, push } = await onTop()

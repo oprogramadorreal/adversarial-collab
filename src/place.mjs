@@ -1,22 +1,18 @@
 // Where a task in the queue starts. It looks at everything first, and only then switches branches. It never forces,
 // stashes or discards anything: when Git refuses, or something could get lost or mixed up, the task waits.
-import { addressesOf, changeGit, contains, git, isPushedTo, isSamePlace, lookAt, madeHere, mainBranchOf, remoteFor, remoteOf, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
+import { addressesOf, changeGit, contains, git, isPushedTo, isSamePlace, latestOf, lookAt, madeHere, mainOn, remoteFor, remoteOf, repositoryOf, tipOf, tipOnRemote } from './git.mjs'
 import { deleteOnGitHub, madeOnGitHub, lookAtPullRequest, lookAtRepository, openPullRequestsWith, tipOnGitHub } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
 
 /**
- * Which branch is the default one right now. The remote says so, because it can be another one than this folder
- * knows. Without a remote, there can be none. `url` is the project on GitHub that counts, or a pull request there. When
- * no remote has that one, only GitHub knows its default branch, and `isAway` says that it can't be fetched.
+ * Which branch is the default one right now. `url` is the project on GitHub that counts, or a pull request there. When no
+ * remote has that one, only GitHub knows its default branch, and `isAway` says that it can't be fetched.
  */
 export async function mainNow(folder, url) {
   const remote = await remoteOf(folder, url)
   if (!remote && url) return { remote, branch: (await lookAtRepository(folder, url)).main, isAway: true }
-  if (!remote) return { remote, branch: await mainBranchOf(folder) }
-  const branch = (await git(folder, 'ls-remote', '--symref', remote, 'HEAD'))?.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1]
-  if (!branch) throw new Problem(`Couldn't ask ${remote} for its default branch.`, { isTemporary: true })
-  return { remote, branch }
+  return { remote, branch: await mainOn(folder, remote) }
 }
 
 /** The same with its newest commit, which is here after that. */
@@ -24,9 +20,7 @@ export async function latestMain(folder, url) {
   const { remote, branch, isAway } = await mainNow(folder, url)
   if (isAway) throw new Problem(`The last pull request before this task is in ${repositoryOf(url)}, and no remote here has that. Add it, so that its default branch can be checked: git remote add upstream ${repositoryOf(url)}`)
   if (!branch) throw new Problem("This project has no remote and no branch called main or master, so it isn't clear where to start.")
-  if (!remote) return { remote, branch, commit: await tipOf(folder, branch) }
-  await changeGit(folder, `Couldn't get the latest ${branch} from ${remote}.`, 'fetch', '--quiet', remote, trackingSpec(remote, branch))
-  return { remote, branch, commit: await git(folder, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`) }
+  return { remote, branch, commit: await latestOf(folder, remote, branch) }
 }
 
 /**
