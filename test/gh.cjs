@@ -23,7 +23,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
   const after = (flag) => args[args.indexOf(flag) + 1]
   const has = (flag) => args.includes(flag)
   const [owner, name] = bare.split('/').slice(-2)
-  const shown = ({ checks, head, base, into, ...pull }) => ({
+  const shown = ({ checks, head, base, into, baseBefore, ...pull }) => ({
     mergeStateStatus: 'CLEAN', mergeCommit: null, isCrossRepository: Boolean(into), headRefOid: pull.state === 'OPEN' ? git('rev-parse', `refs/heads/${head}`) : pull.headRefOid,
     headRepository: { name }, headRepositoryOwner: { login: owner }, ...pull, headRefName: head, baseRefName: base
   })
@@ -59,7 +59,7 @@ if (process.argv[1] && existsSync('.git/hub')) {
     const parents = (has('--squash') ? [base] : [base, head]).flatMap((id) => ['-p', id])
     const oid = git('-c', 'user.name=GitHub', '-c', 'user.email=github@example.com', 'commit-tree', tree, ...parents, '-m', `Merge #${pull.number}`)
     git('update-ref', `refs/heads/${pull.base}`, oid)
-    Object.assign(pull, { state: 'MERGED', headRefOid: head, mergeCommit: { oid } })
+    Object.assign(pull, { state: 'MERGED', headRefOid: head, baseBefore: base, mergeCommit: { oid } })
     if (hub.deletesBranches) git('update-ref', '-d', `refs/heads/${pull.head}`)
     save()
     say('')
@@ -84,6 +84,8 @@ if (process.argv[1] && existsSync('.git/hub')) {
     git('update-ref', '-d', ref, from)
     say({ data: { updateRefs: { clientMutationId: null } } })
   }
+  const merged = hub.pulls.find(({ url }) => args.includes(`repos${new URL(url).pathname.replace('/pull/', '/pulls/')}`))
+  if (command === 'api' && merged) say(merged.baseBefore)
   // An old name still leads to the new one.
   const asked = args.find((arg) => /^repos\/[^/]+\/[^/]+$/.test(arg))?.slice('repos/'.length)
   if (command === 'api' && asked) {

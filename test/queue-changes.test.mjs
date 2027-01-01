@@ -4,13 +4,14 @@ import { describe, test } from 'node:test'
 import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { approve, fakeOrca, git, newFolder, newProject, user, withAntigravity } from './helpers.mjs'
+import { approve, fakeOrca, git, newFolder, newProject, user, withAntigravity, write } from './helpers.mjs'
 import { newHub, newQueue } from './queue-helpers.mjs'
 import { ask } from '../src/ask.mjs'
 import { chooseModel, chooseReviewers } from '../src/models.mjs'
 import { addTask, cancelTask, changeTask, formOf, lastIn, oneBefore, queueAgain, queuedView, queueIn, seenBefore, tasksIn } from '../src/queue.mjs'
+import { review } from '../src/review.mjs'
 import { changePrompt, resetPrompts, startRun } from '../src/start.mjs'
-import { allRuns, isIn, leadHasTask, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
+import { allRuns, createRun, isIn, leadHasTask, listRuns, loadRun, runFolder, updateRun } from '../src/store.mjs'
 import { viewOf } from '../src/view.mjs'
 
 const titles = (runs) => runs.map(({ title }) => title)
@@ -419,6 +420,39 @@ describe('when a start goes wrong', { concurrency: 6 }, () => {
     assert.deepEqual([loadRun(second).status, loadRun(second).problem, leads()], ['failed', 'It was started again in the meantime.', 0])
     await look()
     assert.deepEqual([loadRun(again.id).status, leads()], ['running', 1])
+  })
+
+  test('nor do both get it when that happens in the same moment', async () => {
+    const { orca, first, add, look, planned } = await plans({ orca: withAntigravity(fakeOrca(approve)) })
+    const second = await add({ task: 'Two', goal: 'plan', lead: 'antigravity', reviewers: ['codex'] })
+    await planned(first)
+    const { rename } = orca
+    let trying
+    // The last thing before the lead opens.
+    orca.rename = async () => {
+      orca.rename = rename
+      await updateRun(second, (run) => void (run.startedAt -= 6 * 60_000))
+      const longAgo = new Date(Date.now() - 60 * 60_000)
+      utimesSync(join(runFolder(second), 'opening'), longAgo, longAgo)
+      queueMicrotask(() => (trying = queueAgain(second, { orca }).catch((error) => error)))
+    }
+    await look()
+    await trying
+    await look()
+    assert.equal(orca.launched.filter(({ agent }) => agent === 'antigravity').length, 1)
+    assert.equal(allRuns().filter((run) => [run.id, run.insteadOf].includes(second) && run.status === 'running').length, 1)
+  })
+
+  test('a lead also hears that it is over when that could only be saved in the new run', async () => {
+    const { orca, first, add, started, planned } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan' })
+    await planned(first)
+    await started(second)
+    // As a command leaves it that stopped right after that.
+    const { id, ...old } = loadRun(second)
+    createRun({ ...old, status: 'queued', insteadOf: id })
+    for (const tried of [ask(id, 'Hello', { orca }), review(id, { orca, plan: write(newFolder(), 'plan.md', '1. Do it.\n') })]) await assert.rejects(tried, /This task was started again in another chat/)
+    assert.equal(loadRun(second).rounds.length, 0)
   })
 
   test('a lead that got its task counts, whatever the launch ended with', async () => {

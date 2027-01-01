@@ -1,6 +1,6 @@
 // Where a task in the queue starts. It looks at everything first, and only then switches branches. It never forces,
 // stashes or discards anything: when Git refuses, or something could get lost or mixed up, the task waits.
-import { changeGit, contains, git, isPushedTo, lookAt, mainBranchOf, remoteFor, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
+import { addressesOf, changeGit, contains, git, isPushedTo, isSamePlace, lookAt, mainBranchOf, remoteFor, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
 import { deleteOnGitHub, lookAtPullRequest, lookAtRepository, openPullRequestsWith, tipOnGitHub } from './github.mjs'
 import { remoteOf } from './finish.mjs'
 import { Problem } from './problem.mjs'
@@ -34,28 +34,29 @@ export async function latestMain(folder, url) {
  * The branch that a plan was about, as it is now, in the words of `endOf`. `goal` is what the next task finishes with
  * there. A plan only reads it. Commits need a branch that isn't merged yet, and a pull request one that's pushed.
  */
-export async function branchAsItIs(folder, { branch, name = branch, pullRequest: url, remote }, goal) {
+export async function branchAsItIs(folder, { branch, name = branch, pullRequest: url, remote, addresses }, goal) {
   const commit = await tipOf(folder, branch)
   if (!commit) throw new Problem(`There's no branch called ${branch} here any more.`)
   const pullRequest = url && goal !== 'plan' ? await lookAtPullRequest(folder, url) : url ? { url } : null
   const isFork = Boolean(pullRequest?.isCrossRepository)
   const isMerged = pullRequest?.state === 'MERGED'
   const end = { branch, name, commit, remote: null, pullRequest, isFork, isMerged }
-  return goal !== 'pr' || isFork || isMerged ? end : { ...end, remote: await whereItIs(folder, { branch, name, commit, remote, pullRequest: url }) }
+  return goal !== 'pr' || isFork || isMerged ? end : { ...end, remote: await whereItIs(folder, { branch, name, commit, remote, addresses, pullRequest: url }) }
 }
 
 /** Where commits on this branch would be pushed now. */
-const pushRemoteOf = async (folder, branch) =>
-  (await remoteFor(folder, { branch, upstream: await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`) })).remote ?? null
+const pushesOf = async (folder, branch) =>
+  remoteFor(folder, { branch, upstream: await git(folder, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`) })
 
 /**
  * The remote with this branch, or null in a project that never had one. A pull request can only go into a branch that's
- * there, and the one there can be another one with the same name. `before` is the remote that it was pushed to, if
- * that's known.
+ * there, and the one there can be another one with the same name. `before` is the remote that it was pushed to and
+ * `addresses` where that led, if that's known.
  */
-export async function whereItIs(folder, { branch, name, commit, remote: before, pullRequest: url }) {
-  const remote = url ? await remoteOf(folder, url) : (before ?? (await pushRemoteOf(folder, branch)))
+export async function whereItIs(folder, { branch, name, commit, remote: before, addresses, pullRequest: url }) {
+  const remote = url ? await remoteOf(folder, url) : (before ?? (await pushesOf(folder, branch)).remote)
   if (!remote && !url) return null
+  if (!url && addresses && !(await isSamePlace(folder, addresses, await addressesOf(folder, remote)))) throw new Problem(`${remote} is another repository now than the one that ${branch} was pushed to. Change it back, or edit this task.`)
   if (!remote || (await tipOnRemote(folder, remote, name)) !== commit) throw new Problem(`${branch} isn't on ${remote ?? 'a remote'} as it is here, so a pull request can't go into it. Push it first.`)
   return remote
 }
@@ -63,15 +64,15 @@ export async function whereItIs(folder, { branch, name, commit, remote: before, 
 /**
  * The open pull request that new commits on this branch go into, or null when it has none. Git's settings for where to
  * push can have changed, and then they would go somewhere else than the ones before. `before` is the remote that has
- * those, if that's known.
+ * those and `addresses` where that led, if that's known.
  */
-export async function whereCommitsGo(folder, { branch, remote: before, pullRequest: url }) {
-  const remote = await pushRemoteOf(folder, branch)
+export async function whereCommitsGo(folder, { branch, remote: before, addresses, pullRequest: url }) {
+  const { remote, addresses: now } = await pushesOf(folder, branch)
   const pullRequest = url ? await lookAtPullRequest(folder, url) : null
   const isOpen = pullRequest?.state === 'OPEN'
   if (!remote && (isOpen || before)) throw new Problem(`There's no remote here any more, so new commits would only stay here, and the ones before are ${isOpen ? `in ${url}` : `on ${before}`}. Add it again, or edit this task.`)
-  const isSame = isOpen ? pullRequest.headRefName === branch && (await isPushedTo(folder, remote, pullRequest)) : !before || before === remote
-  if (!isSame) throw new Problem(`New commits would go to ${branch} on ${remote} now, and the ones before are ${isOpen ? `in ${url}, which comes from somewhere else` : `on ${before}`}. Change where Git pushes ${branch}, or edit this task.`)
+  const isSame = isOpen ? pullRequest.headRefName === branch && (await isPushedTo(folder, remote, pullRequest)) : addresses ? await isSamePlace(folder, addresses, now) : !before || before === remote
+  if (!isSame) throw new Problem(`New commits would go to ${branch} on ${remote} now, and the ones before are ${isOpen ? `in ${url}, which comes from somewhere else` : before === remote ? 'in the repository that this was before' : `on ${before}`}. Change where Git pushes ${branch}, or edit this task.`)
   return isOpen ? url : null
 }
 

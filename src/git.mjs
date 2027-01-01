@@ -166,15 +166,16 @@ function splitName(place, remotes) {
 }
 
 /**
- * Where work on the user's branch goes: always to the branch with the same name on this `remote`. `isNew`
- * says that none has it yet, so another one is fine too. Nothing without remotes. When it could belong to
+ * Where work on the user's branch goes: always to the branch with the same name on this `remote`, which can be at
+ * another of these `addresses` later. `isNew` says that none has it yet, so another one is fine too. Nothing without remotes. When it could belong to
  * a branch with another name, only the user knows if that's the same one, or the one this was made from.
  */
 export async function remoteFor(folder, { branch, upstream }) {
   const found = await findRemote(folder, { branch, upstream })
+  if (!found.remote) return found
   // Names that can't go in this command are refused now, and not after all the work.
-  if (found.remote) pushCommand({ ...found, branch })
-  return found
+  pushCommand({ ...found, branch })
+  return { ...found, addresses: (await addressesOf(folder, found.remote)).map(withoutSecrets) }
 }
 
 async function findRemote(folder, { branch, upstream }) {
@@ -213,11 +214,15 @@ function inAShell(name) {
   return `'${name}'`
 }
 
-/** The default branch's name, if this folder knows it without asking anybody. */
+/**
+ * The default branch's name, if this folder knows it without asking anybody. With several remotes, like in a fork, it
+ * isn't clear yet which one will count. Then it's only known when it has the same name in all of them.
+ */
 export async function knownMainBranch(folder) {
-  const remote = (await remotesOf(folder))[0]?.name
-  if (!remote) return mainBranchOf(folder)
-  return (await git(folder, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`))?.slice(remote.length + 1) || null
+  const remotes = await remotesOf(folder)
+  if (!remotes.length) return mainBranchOf(folder)
+  const names = await Promise.all(remotes.map(async ({ name }) => (await git(folder, 'symbolic-ref', '--quiet', '--short', `refs/remotes/${name}/HEAD`))?.slice(name.length + 1)))
+  return names.every((name) => name && name === names[0]) ? names[0] : null
 }
 
 export async function mainBranchOf(folder, remote) {
@@ -262,8 +267,10 @@ export async function commitToReview({ workspace, goal, start, pullRequest: know
 
   let pullRequest = null
   if (goal === 'pr') {
-    const pushedAs = await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })
-    pullRequest = await openPullRequest(workspace, { ...pushedAs, commit: head, known })
+    const its = await lookAtKnown(workspace, known)
+    const { url, baseRefName: into } = its ?? {}
+    if (isMergedWith(its, head)) pullRequest = { url, into, base: await mergeBaseOf(workspace, url, await baseBefore(workspace, url), head) }
+    else pullRequest = await openPullRequest(workspace, { ...(await branchOnTheRemote(workspace, { head, branch, upstream, remotes, mainBranch })), commit: head, its })
   }
   const parent = onto && (await lookAtParent(workspace, { onto, commit: head, into: pullRequest?.into, url: pullRequest?.url, remote, mainBranch }))
   if (parent?.trouble) throw new Problem(stackTrouble(parent, onto, pullRequest))
@@ -284,6 +291,8 @@ async function checkTheirBranch({ workspace, project: { head, branch, upstream, 
   }
   refuseLooseChanges(changes, start.changes)
   if (head === start.head) throw new Problem(`${branch} has no new commits since this task started.`)
+  const its = await lookAtKnown(workspace, known)
+  if (isMergedWith(its, head)) return its.url
 
   const remotes = await remotesOf(workspace)
   const followed = splitName(upstream, remotes)
@@ -294,27 +303,30 @@ async function checkTheirBranch({ workspace, project: { head, branch, upstream, 
   for (const tip of tips) {
     if (tip !== head) throw new Problem(`Your latest commit, ${head.slice(0, 12)}, isn't on ${remote} yet. Push it first: ${pushCommand({ remote, branch, isNew })}`)
   }
-  return pullRequestFrom({ workspace, addresses, branch, commit: head, known })
+  return pullRequestFrom({ workspace, addresses, branch, commit: head, its })
 }
 
 /** The link of the open pull request that comes from this branch at one of these addresses. */
-async function pullRequestFrom({ workspace, addresses, branch, commit, known }) {
-  const its = await stillOpen(workspace, { known, addresses, branch })
-  const own = its ? [its] : await pullRequestsFrom({ workspace, addresses, branch, isOptional: !known })
+async function pullRequestFrom({ workspace, addresses, branch, commit, its }) {
+  const own = (await isStillOpen(workspace, { its, addresses, branch })) ? [its] : await pullRequestsFrom({ workspace, addresses, branch, isOptional: !its })
   if (!own.length) return null
   const { url } = own.find(({ headRefOid }) => headRefOid === commit) ?? {}
   if (url) return url
   throw new Problem(`${own[0].url} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
 }
 
-/**
- * The pull request that a run knows, as long as it's open and comes from this branch. Then it stays that one, whatever
- * gh finds first: the user may have said that it can be merged, and that's not about any other one.
- */
-async function stillOpen(workspace, { known, addresses, branch }) {
-  if (!known) return null
-  const one = JSON.parse(await gitHub(workspace, false, 'pr', 'view', known, '--json', 'url,state,headRefName,headRefOid,baseRefName,headRepository,headRepositoryOwner'))
-  return one.state === 'OPEN' && one.headRefName === branch && (await comingFrom(workspace, addresses, [one])).length ? one : null
+/** The pull request that a run knows already, as it is on GitHub now. */
+const lookAtKnown = async (workspace, known) =>
+  known ? JSON.parse(await gitHub(workspace, false, 'pr', 'view', known, '--json', 'url,state,headRefName,headRefOid,baseRefName,headRepository,headRepositoryOwner')) : null
+
+/** Then it's over, and its branch can be gone. No other one takes its place. */
+const isMergedWith = (its, commit) => its?.state === 'MERGED' && its.headRefOid === commit
+
+/** As long as it is, it stays the one for this branch, whatever gh finds first. */
+async function isStillOpen(workspace, { its, addresses, branch }) {
+  if (its?.state !== 'OPEN' || its.headRefName !== branch) return false
+  if (!(await comingFrom(workspace, addresses, [its])).length) throw new Problem(`${its.url} comes from another repository than the one that ${branch} is pushed to now. Somebody changed that, so tell the user.`)
+  return true
 }
 
 /**
@@ -341,7 +353,8 @@ function hostIn(address) {
  * means, and Git always finds the SSH that it uses itself. Without an answer, it could be any repository.
  */
 export async function repositoryAt(address) {
-  const name = address.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/')
+  const path = address.replace(/\/+$/, '').replace(/\.git$/, '')
+  const name = path.split(/[/:]/).slice(-2).join('/')
   const onGitHub = (host) => /(?:^|\.)(github\.com|[\w-]+\.ghe\.com)$/i.exec(host)?.[1]
   let { host, isSsh } = hostIn(address)
   if (isSsh && /^\w[\w.-]*$/.test(host ?? '') && !onGitHub(host)) {
@@ -350,7 +363,26 @@ export async function repositoryAt(address) {
     if (!meant) throw new Problem(`Couldn't find out which server "${host}" is, so it isn't clear which repository that means. Look at what this says: ssh -G ${host}`, { isTemporary: true })
     host = meant
   }
-  return { host: (onGitHub(host) ?? host)?.toLowerCase() ?? null, name, isOnGitHub: Boolean(onGitHub(host)) }
+  return { host: (onGitHub(host) ?? host)?.toLowerCase() ?? null, name, path: path.replace(/^[a-z][\w+.-]+:\/\/[^/]*\/|^[^/]*?:/i, ''), isOnGitHub: Boolean(onGitHub(host)) }
+}
+
+/** An address as a run can keep it. */
+export const withoutSecrets = (address) => address.replace(/^([a-z][\w+.-]+:\/\/)[^/]*@/i, '$1')
+
+/**
+ * Whether these are still where a remote leads, as far as an earlier look at its addresses can say. The same remote can
+ * lead somewhere else later. The same repository can have another address too, or a new name on GitHub.
+ */
+export async function isSamePlace(folder, before, now) {
+  const isSame = async (one, other) => {
+    if (one === other) return true
+    const [a, b] = await Promise.all([one, other].map(repositoryAt))
+    if (!a.host || !b.host) return false
+    if (a.host === b.host && a.path.toLowerCase() === b.path.toLowerCase()) return true
+    return a.isOnGitHub && a.host === b.host && goesInto(folder, one, `https://${b.host}/${b.name}`)
+  }
+  for (const one of before) if (!(await Promise.all(now.map((other) => isSame(one, withoutSecrets(other))))).includes(true)) return false
+  return true
 }
 
 /** Whether this address is the repository of this pull request. A folder has no host, so its name has to do. */
@@ -364,6 +396,7 @@ const moreTelling = (used, configured) => (hostIn(used).host ? used : (configure
 
 /** Where this remote is read from. */
 export const addressOf = async (folder, { name, url }) => moreTelling((await git(folder, 'remote', 'get-url', name)) ?? '', url)
+export const addressOfRemote = async (folder, remote) => addressOf(folder, (await remotesOf(folder)).find(({ name }) => name === remote) ?? { name: remote })
 
 /** Whether this pull request goes into the repository at this address, also when that has a new name on GitHub. */
 export async function goesInto(folder, address, url) {
@@ -409,14 +442,15 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
 export async function lookAtParent(folder, { onto, commit, into, url, remote, mainBranch }) {
   const tip = onto.remote ? await tipOnRemote(folder, onto.remote, onto.name) : await tipOf(folder, onto.branch)
   const isOnTop = Boolean(tip) && (await contains(folder, commit, tip))
-  const readFrom = async (remote) => remote && addressOf(folder, (await remotesOf(folder)).find(({ name }) => name === remote) ?? { name: remote })
+  const readFrom = async (remote) => remote && addressOfRemote(folder, remote)
+  const its = onto.pullRequest && repositoryOf(onto.pullRequest)
   /** Another repository, like the one that a fork came from, can have branches with the same names. */
   const goesTo = async (branches, address) => !into || (branches.includes(into) && (!address || (await goesInto(folder, address, url))))
-  const isRight = await goesTo([onto.name], await readFrom(onto.remote))
+  const isRight = await goesTo([onto.name], its ?? onto.address ?? (await readFrom(onto.remote)))
   if (isOnTop && isRight) return { tip }
   const took = (await whoTookIt(folder, onto, remote, mainBranch)).map(({ branch }) => branch)
   if (!took.length && !isOnTop) return { trouble: tip ? 'behind' : 'gone', target: onto.name }
-  if (took.length && (isRight || (await goesTo(took, onto.pullRequest ? repositoryOf(onto.pullRequest) : await readFrom(remote))))) return { tip: null }
+  if (took.length && (isRight || (await goesTo(took, its ?? (await readFrom(remote)))))) return { tip: null }
   return { trouble: [onto.name, ...took].includes(into) ? 'foreign' : 'elsewhere', target: took.at(-1) ?? onto.name }
 }
 
@@ -464,7 +498,7 @@ export async function tipOnRemote(folder, remote, branch, name = remote) {
 const pushedTo = async (folder, remote) => ((await git(folder, 'remote', 'get-url', '--push', '--all', remote)) ?? '').split('\n')
 
 /** The same addresses, for finding out which repositories those are. */
-async function addressesOf(folder, remote, used) {
+export async function addressesOf(folder, remote, used) {
   used ??= await pushedTo(folder, remote)
   if (used.every((address) => hostIn(address).host)) return used
   const configured = (await git(folder, 'config', '--get-all', `remote.${remote}.pushurl`)) ?? (await git(folder, 'config', '--get-all', `remote.${remote}.url`)) ?? ''
@@ -514,18 +548,24 @@ async function branchOnTheRemote(workspace, { head, branch, upstream, remotes, m
  * Once a run knows its pull request, no longer seeing the repository isn't an answer. A fork can have a branch with the
  * same name and even the same commit, so it only counts when it comes from where this was pushed.
  */
-async function openPullRequest(workspace, { remote, branch, commit, known }) {
+async function openPullRequest(workspace, { remote, branch, commit, its }) {
   const addresses = await addressesOf(workspace, remote)
-  const its = await stillOpen(workspace, { known, addresses, branch })
-  const list = () => gitHub(workspace, !known, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName,headRepository,headRepositoryOwner')
-  const open = its ? [its] : JSON.parse((await list()) ?? '[]')
+  const isOpen = await isStillOpen(workspace, { its, addresses, branch })
+  const list = () => gitHub(workspace, !its, 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid,baseRefName,headRepository,headRepositoryOwner')
+  const open = isOpen ? [its] : JSON.parse((await list()) ?? '[]')
   const [pullRequest] = await comingFrom(workspace, addresses, open.filter(({ headRefOid }) => headRefOid === commit))
   if (!pullRequest) {
-    if (!its) return null
-    throw new Problem(`${known} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
+    if (!isOpen) return null
+    throw new Problem(`${its.url} doesn't have your latest commit, ${commit.slice(0, 12)}, yet. GitHub can take a moment after a push. Try again.`, { isTemporary: true })
   }
   const { url, baseRefName: into } = pullRequest
   return { url, into, base: await mergeBaseOf(workspace, url, into, commit) }
+}
+
+/** Where the branch that a merged pull request went into was right before that. */
+function baseBefore(folder, url) {
+  const { hostname, pathname } = new URL(url)
+  return gitHub(folder, false, 'api', '--hostname', hostname, `repos${pathname.replace('/pull/', '/pulls/')}`, '--jq', '.base.sha')
 }
 
 /** Where this commit left the branch that its pull request goes into. */

@@ -182,7 +182,7 @@ describe('merging it from here', { concurrency: 6 }, () => {
   })
 
   test('when the reviewed pull request is closed, no other one is merged', async () => {
-    const { folder, hub, orca, first, add, waiting, started } = await newQueue()
+    const { folder, hub, orca, first, add, change, waiting, started } = await newQueue()
     const second = await add({ when: 'merged', merge: true })
     hub.git('branch', 'release', 'main')
     git(folder, 'switch', '-qc', 'a')
@@ -194,8 +194,10 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.match(await waiting(second), /goes into release, and not into main/)
     hub.set(reviewed, { state: 'CLOSED', headRefOid: hub.tip('a') })
     assert.match(await waiting(second), /was closed without being merged\. If another one took its place, ask its lead to run the review again\./)
-    assert.deepEqual(hub.asked(), [])
     await review(first, { orca })
+    assert.equal(await waiting(second), '"The first thing" isn\'t in the same pull request any more, and this one merges it. Edit this task to choose again.')
+    assert.deepEqual(hub.asked(), [])
+    await change(second, {})
     await started(second)
     assert.deepEqual(hub.pulls().map(({ state }) => state), ['MERGED', 'CLOSED'])
   })
@@ -236,18 +238,23 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual(isOn(folder), { branch: null, head })
   })
 
-  test('another pull request of the same branch never takes the place of the one that is known', async () => {
+  /** A second task on a branch with a pull request into another project, and a third one that merges it. Then somebody opens one in the fork too, and that's what gh finds from now on. */
+  async function withTwo() {
     const { folder, hub } = onFeature()
     const theirs = hub.open('feature', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' })
     hub.change({ chosen: 'up/stream' })
-    const { first, add, look, started, committed } = await newQueue({ goal: 'current-branch', folder, hub })
-    const second = await add({ task: 'Two', goal: 'current-branch', from: 'previous' })
-    const third = await add({ task: 'Three', when: 'merged', merge: true })
-    await committed(first, 'one.js')
-    await started(second)
-    // Somebody opens one in the fork too, and that's what gh finds from now on.
+    const world = await newQueue({ goal: 'current-branch', folder, hub })
+    const second = await world.add({ task: 'Two', goal: 'current-branch', from: 'previous' })
+    const third = await world.add({ task: 'Three', when: 'merged', merge: true })
+    await world.committed(world.first, 'one.js')
+    await world.started(second)
     const own = hub.open('feature', 'main')
     hub.change({ chosen: null })
+    return { ...world, second, third, theirs, own }
+  }
+
+  test('another pull request of the same branch never takes the place of the one that is known', async () => {
+    const { hub, first, second, third, theirs, own, look, committed } = await withTwo()
     await committed(second, 'two.js')
     assert.deepEqual([loadRun(first).pullRequests, loadRun(second).pullRequests], [{ '': theirs }, { '': theirs }])
     await look()
@@ -255,9 +262,46 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.equal(loadRun(third).status, 'queued')
   })
 
+  test('nor after that one was merged, also when the lead asks for the review again', async () => {
+    const { folder, hub, orca, second, third, theirs, own, committed, started } = await withTwo()
+    await committed(second, 'two.js')
+    hub.merge(theirs, '--merge')
+    assert.match(await review(second, { orca }), /^APPROVED/)
+    assert.deepEqual([loadRun(second).status, loadRun(second).pullRequests], ['approved', { '': theirs }])
+    git(folder, 'remote', 'add', 'upstream', anotherRemote(folder, 'up/stream'))
+    await started(third)
+    assert.deepEqual([hub.asked(), hub.pulls().map(({ url, state }) => [url, state])], [[], [[theirs, 'MERGED'], [own, 'OPEN']]])
+  })
+
+  test('the same when its branch is gone by then', async () => {
+    const { hub, orca, first, add, approved, started } = await newQueue()
+    const second = await add({ when: 'merged' })
+    await approved(first, 'a')
+    hub.set('a', { isDraft: false })
+    const { base } = loadRun(first).rounds[0].commits[0]
+    hub.change({ deletesBranches: true })
+    hub.merge('a', '--merge')
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    assert.deepEqual([loadRun(first).status, loadRun(first).rounds.length, loadRun(first).rounds[0].commits[0].base], ['approved', 1, base])
+    await started(second)
+  })
+
+  test('when it was merged before the last commits, whoever let it be merged is asked again about another one', async () => {
+    const { hub, second, third, theirs, own, change, waiting, committed } = await withTwo()
+    hub.merge(theirs, '--merge')
+    await committed(second, 'two.js')
+    assert.deepEqual([loadRun(second).pullRequests, loadRun(second).formerPullRequests], [{ '': own }, [theirs]])
+    const why = '"Two" isn\'t in the same pull request any more, and this one merges it. Edit this task to choose again.'
+    assert.equal(await waiting(third), why)
+    assert.deepEqual(hub.asked(), [])
+    await change(third, { merge: false })
+    assert.match(await waiting(third), /starts when somebody has merged its pull request/)
+  })
+
   test('the same name on another GitHub is another repository', async () => {
-    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', ...onFeature() })
+    const { folder, hub } = onFeature()
     hub.useAddress()
+    const { first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', folder, hub })
     const second = await add({ when: 'merged', merge: true })
     await committed(first, 'one.js')
     const [owner, name] = git(folder, 'config', 'remote.origin.url').replace('.git', '').split('/').slice(-2)

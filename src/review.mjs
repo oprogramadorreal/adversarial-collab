@@ -7,7 +7,7 @@ import { collect, deliver, isDone, label, noAnswer, pausedText, refuseIfStopped,
 import { changedRepos, commitToReview, remotesOf, reposIn } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { branchesOf, commitsOf, keepText, leadHasTask, loadRun, pullRequestsOf, shortId, stopsOf, updateRun } from './store.mjs'
+import { branchesOf, commitsOf, keepPullRequests, keepText, leadHasTask, loadRun, pullRequestsOf, shortId, stopsOf, updateRun } from './store.mjs'
 import { readText, shortList } from './text.mjs'
 
 /**
@@ -25,7 +25,7 @@ export async function review(id, { plan, repos, note = '', waitSeconds = WAIT_SE
   let round = await updateRun(id, async (run, save) => {
     leadHasTask(run)
     // One that isn't in this review keeps the link it had.
-    run.pullRequests = { ...pullRequestsOf(run), ...target.pullRequests }
+    keepPullRequests(run, target.pullRequests)
     let current = run.rounds.at(-1)
     // Leaving out the note on a repeated command still means the same review.
     const isSame = current && isAbout(run, current, target) && (!note || note === current.note)
@@ -88,7 +88,7 @@ async function conclude(id, round, { plan, until, orca, isRepeat }) {
     if (busy.length) return saved
     // Last, because everything before it can take a while.
     const { moved, pullRequests } = await lookAgain(id, current, plan)
-    saved.pullRequests = { ...pullRequestsOf(saved), ...pullRequests }
+    keepPullRequests(saved, pullRequests)
     // What was approved stays approved, for when it comes back. It just isn't what's here now.
     if (current.result) changed = moved
     else Object.assign(current, { moved, result: resultOf(current, moved) })

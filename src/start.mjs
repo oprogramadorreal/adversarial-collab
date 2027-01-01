@@ -9,7 +9,7 @@ import { quotedHelper, updateFiles } from './install.mjs'
 import { chosenModels, setupsFor } from './models.mjs'
 import { Problem } from './problem.mjs'
 import { dropPrompts, fill, hasOwnPrompt, keepPrompt, originalPrompt, ownPrompt, tidy } from './prompts.mjs'
-import { allRuns, createRun, isIn, isOpening, keepText, listRuns, lockWorkspace, replaceRun, startedAt, updateRun, whileOpening } from './store.mjs'
+import { allRuns, createRun, isIn, isOpening, keepText, listRuns, lockWorkspace, replacementOf, replaceRun, startedAt, updateRun, whileOpening } from './store.mjs'
 import { fitsInACommand, shortList } from './text.mjs'
 import { switchUltracode } from './ultracode.mjs'
 
@@ -91,7 +91,7 @@ export function detailsOf({ lead, reviewers, setups, leadChat, goal, project, re
   const [leadSetup, ...reviewerSetups] = setups.map(({ leftOut, ...setup }) => setup)
   return {
     goal,
-    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, changes: project?.changes ?? {}, onto: project?.onto },
+    start: repos ? { repos } : { head: project?.head ?? null, branch: project?.branch ?? null, remote: project?.remote, isNew: project?.isNew, addresses: project?.addresses, changes: project?.changes ?? {}, onto: project?.onto },
     // A plan has no commits, but the task after it can go on from the branch that it was about.
     ...(about && { about }),
     ...(before && { before }),
@@ -108,9 +108,12 @@ async function openEach(run, { texts, selector, leadChat, nameOf, setups, task, 
   const seats = ['lead', ...reviewers.map(({ letter }) => letter)]
   const notes = setups.flatMap(({ leftOut }, index) => (leftOut ? [`Ultracode is saved as on for ${nameOf[seats[index]]}, but it can't be turned on in this task. ${leftOut}`] : []))
 
-  /** The computer can have slept in the middle of this, and then somebody started the task again. Only one lead gets it. */
-  const refuseIfReplaced = () => {
-    if (allRuns().find(({ id }) => id === run.id)?.replacedBy) throw new Problem('It was started again in the meantime.')
+  /**
+   * The computer can have slept in the middle of this, and then somebody started the task again. Only one lead gets it, so
+   * this looks while nobody else can change the run, right before that one is saved as the lead.
+   */
+  const refuseIfReplaced = (saved) => {
+    if (replacementOf(saved)) throw new Problem('It was started again in the meantime.')
   }
 
   /** `memberIn` finds the agent in a saved run. */
@@ -120,8 +123,10 @@ async function openEach(run, { texts, selector, leadChat, nameOf, setups, task, 
     /** The others get their task as they open. Until Orca answers, nobody knows if the lead already has it. */
     const isUnsure = !hasSwitch && letter === 'lead'
     if (isUnsure) {
-      refuseIfReplaced()
-      await updateRun(run.id, (saved) => void (memberIn(saved).step = 'sending'))
+      await updateRun(run.id, (saved) => {
+        refuseIfReplaced(saved)
+        memberIn(saved).step = 'sending'
+      })
     }
     const sessionId = await orca.launchChat({ agent, workspace: selector, prompt: hasSwitch ? '' : text, model, effort, focus }).catch(async (error) => {
       if (isUnsure && !orca.mayHaveOpened(error)) await updateRun(run.id, (saved) => void delete memberIn(saved).step)
@@ -130,6 +135,7 @@ async function openEach(run, { texts, selector, leadChat, nameOf, setups, task, 
     /** Saved at once, so a run that dies right after knows the chat is open, and how far it got. */
     const save = (step, more) =>
       updateRun(run.id, (saved) => {
+        if (letter === 'lead' && step === 'sending') refuseIfReplaced(saved)
         Object.assign(memberIn(saved), { sessionId, step, ...more })
         // A quick lead can be further already: its first command, or even its review, can come before Orca's answer.
         if (letter === 'lead' && !step && saved.status === 'starting') saved.status = 'running'
@@ -140,7 +146,6 @@ async function openEach(run, { texts, selector, leadChat, nameOf, setups, task, 
     if (!hasSwitch) return
     const notOff = await switchUltracode(sessionId, Boolean(ultracode), nameOf[letter], orca)
     if (notOff) notes.push(`Ultracode may be on for ${nameOf[letter]}, if the Claude Code settings turn it on for every chat. This Claude Code can't turn it off for one chat. ${notOff}`)
-    if (letter === 'lead') refuseIfReplaced()
     await save('sending', { notOff })
     try {
       await orca.send(sessionId, text)
@@ -170,6 +175,7 @@ async function openEach(run, { texts, selector, leadChat, nameOf, setups, task, 
     }
     if (leadChat) {
       await updateRun(run.id, (saved) => {
+        refuseIfReplaced(saved)
         saved.status = 'running'
       })
     } else {

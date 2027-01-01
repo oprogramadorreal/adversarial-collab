@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { commit, git, newFolder, newProject, write } from './helpers.mjs'
-import { anotherRemote, isOn, newQueue, whyInTheEnd } from './queue-helpers.mjs'
+import { anotherRemote, isOn, newHub, newQueue, whyInTheEnd } from './queue-helpers.mjs'
 import { review } from '../src/review.mjs'
 import { loadRun, resume, updateRun } from '../src/store.mjs'
 
@@ -208,14 +208,18 @@ describe('what keeps a task waiting', { concurrency: 6 }, () => {
     hub.change({ trouble: 'none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`' })
     const address = git(folder, 'config', 'remote.origin.url')
     hub.useAddress()
+    // It's the same repository, and only the stand-in makes it look like another one.
+    await updateRun(first, (run) => void delete run.start.addresses)
     assert.match(await waiting(second), /known GitHub host/)
     git(folder, 'remote', 'set-url', 'origin', address)
     await started(second)
   })
 
   test('nor is it one that gh cannot see the repository with this branch', async () => {
-    const { folder, hub, first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch' })
+    const folder = newProject()
+    const hub = newHub(folder)
     hub.useAddress()
+    const { first, add, waiting, started, committed } = await newQueue({ goal: 'current-branch', folder, hub })
     const second = await add({ goal: 'plan' })
     await committed(first, 'one.js')
     git(folder, 'remote', 'add', 'gone', 'https://github.com/not/there.git')

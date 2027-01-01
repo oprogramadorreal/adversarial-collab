@@ -56,7 +56,7 @@ export function createRun(details) {
 export async function replaceRun(id, detailsFrom) {
   let run
   await updateRun(id, (old, save) => {
-    const details = detailsFrom({ ...old, replacedBy: old.replacedBy ?? allRuns().find(({ insteadOf }) => insteadOf === id)?.id })
+    const details = detailsFrom({ ...old, replacedBy: replacementOf(old) })
     save()
     run = createRun({ ...details, insteadOf: id })
     old.replacedBy = run.id
@@ -100,6 +100,20 @@ export const branchesOf = (commits) => [...new Set(commits.map(({ branch }) => b
 
 /** The link of each repository's pull request, or null when it has none. Up to version 1.1 there was only one. */
 export const pullRequestsOf = (run) => run.pullRequests ?? (run.pullRequest ? { '': run.pullRequest } : {})
+
+/**
+ * Saves the pull request of each of these repositories. The ones that the run had before are remembered too: when the
+ * user said that it can be merged, that was about them.
+ */
+export function keepPullRequests(run, links) {
+  const had = pullRequestsOf(run)
+  const former = Object.keys(links).filter((repo) => had[repo] && had[repo] !== links[repo]).map((repo) => had[repo])
+  if (former.length) run.formerPullRequests = [...(run.formerPullRequests ?? []), ...former]
+  run.pullRequests = { ...had, ...links }
+}
+
+/** The ID of the run that took this one's place, also when a command stopped before it was saved here. */
+export const replacementOf = (run) => run.replacedBy ?? allRuns().find(({ insteadOf }) => insteadOf === run.id)?.id
 
 /** A task in the queue has a run too, from the moment it's added. It gets this when its chats start to open. */
 export const startedAt = (run) => run.startedAt ?? run.createdAt
@@ -204,7 +218,7 @@ export const resume = (id, marks) =>
 
 /** Only a lead that has its task runs a command, whatever Orca said about sending it. */
 export function leadHasTask(run) {
-  if (run.replacedBy) throw new Problem("This task was started again in another chat, so it's over in this one. Change nothing more, and tell the user.")
+  if (replacementOf(run)) throw new Problem("This task was started again in another chat, so it's over in this one. Change nothing more, and tell the user.")
   if (run.lead.step !== 'sending') return
   delete run.lead.step
   delete run.problem

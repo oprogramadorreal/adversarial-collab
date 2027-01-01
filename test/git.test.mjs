@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { commit, fakeGitHub, fakeSsh, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
-import { changedRepos, commitToReview, EMPTY_TREE, isAt, lookAt, lookInside, reposIn } from '../src/git.mjs'
+import { changedRepos, commitToReview, EMPTY_TREE, isAt, isSamePlace, knownMainBranch, lookAt, lookInside, reposIn, withoutSecrets } from '../src/git.mjs'
 
 fakeGitHub()
 
@@ -36,6 +36,30 @@ test('a name from the SSH settings is the host that SSH says, and never any host
   assert.equal(await isAt('C:/git/owner/project', link), process.platform === 'win32')
   fakeSsh(null)
   for (const address of ['lost:owner/project', 'git@lost:owner/project', 'ssh://lost/owner/project']) await assert.rejects(isAt(address, link), /Couldn't find out which server "lost" is, so it isn't clear which repository that means\. Look at what this says: ssh -G lost/, address)
+})
+
+test('the same repository can have several addresses, and the same name can be several repositories', async () => {
+  const folder = newFolder()
+  const isSame = (one, other) => isSamePlace(folder, [one], ['https://example.com/a/b', other])
+  assert.equal(await isSame('https://github.com/owner/project.git', 'git@github.com:Owner/Project'), true)
+  assert.equal(await isSame('https://git.example.com/group/one/project', 'https://me:secret@git.example.com/group/one/project.git'), true)
+  assert.equal(await isSame('https://git.example.com/group/one/project', 'https://git.example.com/other/one/project'), false)
+  assert.equal(await isSame('https://git.example.com/one/project', 'https://github.com/one/project'), false)
+  assert.equal(await isSame('/srv/one/project', '/srv/one/project'), true)
+  assert.equal(await isSame('/srv/one/project', '/home/one/project'), false)
+  assert.equal(withoutSecrets('https://me:secret@github.com/owner/project'), 'https://github.com/owner/project')
+  assert.equal(withoutSecrets('git@github.com:owner/project'), 'git@github.com:owner/project')
+})
+
+test('the default branch only has a name when every remote agrees about it', async () => {
+  const folder = newProject()
+  assert.equal(await knownMainBranch(folder), 'main')
+  git(folder, 'remote', 'add', 'upstream', 'https://github.com/up/stream')
+  assert.equal(await knownMainBranch(folder), null)
+  for (const name of ['main', 'trunk']) {
+    git(folder, 'symbolic-ref', 'refs/remotes/upstream/HEAD', `refs/remotes/upstream/${name}`)
+    assert.equal(await knownMainBranch(folder), name === 'main' ? 'main' : null)
+  }
 })
 
 describe('a folder with several repositories', { concurrency: 4 }, () => {
