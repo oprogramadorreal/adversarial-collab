@@ -110,7 +110,9 @@ async function endIn(run, { repo, id: commit, branch, base, isPushed }) {
     const found = await findPullRequests(folder, { addresses, branch, commit })
     const main = await mainBranchOf(folder, end.remote)
     const isComplete = ({ headRefOid }) => headRefOid === commit
-    const url = reviewed ?? (found.find((one) => isComplete(one) && one.baseRefName === main) ?? found.find(isComplete) ?? found[0])?.url
+    const intoMain = found.filter((one) => isComplete(one) && one.baseRefName === main)
+    // Once one is merged, no other one takes its place.
+    const url = reviewed ?? (intoMain.find(({ state }) => state === 'MERGED') ?? intoMain[0] ?? found.find(isComplete) ?? found[0])?.url
     const its = url ? await lookAtPullRequest(folder, url) : null
     end.isClosed = its?.state === 'CLOSED'
     if (!end.isClosed) end.pullRequest = its

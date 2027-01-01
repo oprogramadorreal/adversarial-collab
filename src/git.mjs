@@ -166,9 +166,10 @@ function splitName(place, remotes) {
 }
 
 /**
- * Where work on the user's branch goes: always to the branch with the same name on this `remote`, which can be at
- * another of these `addresses` later. `isNew` says that none has it yet, so another one is fine too. Nothing without remotes. When it could belong to
- * a branch with another name, only the user knows if that's the same one, or the one this was made from.
+ * Where work on the user's branch goes: always to the branch with the same name on this `remote`. `addresses` say where
+ * that leads now, because it can be changed later. `isNew` says that none has it yet, so another one is fine too.
+ * Nothing without remotes. When it could belong to a branch with another name, only the user knows if that's the same
+ * one, or the one this was made from.
  */
 export async function remoteFor(folder, { branch, upstream }) {
   const found = await findRemote(folder, { branch, upstream })

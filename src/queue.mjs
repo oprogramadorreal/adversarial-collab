@@ -12,7 +12,7 @@ import { updateFiles } from './install.mjs'
 import { branchAsItIs, deleteBranch, latestMain, mainNow, wayTo, whereCommitsGo, whereItIs } from './place.mjs'
 import { Problem } from './problem.mjs'
 import { detailsOf, openChats, placeOf, settingsNow, teamFor, textOf, titleOf } from './start.mjs'
-import { allRuns, commitsOf, createRun, isIn, isOpening, keepText, leadHasTask, listRuns, loadRun, lockWorkspace, pullRequestsOf, replacementOf, replaceRun, updateRun } from './store.mjs'
+import { allRuns, commitsOf, createRun, isIn, isOpening, keepPullRequests, keepText, leadHasTask, listRuns, loadRun, lockWorkspace, pullRequestsOf, replacementOf, replaceRun, updateRun } from './store.mjs'
 import { shortList } from './text.mjs'
 import { approvedRound, isStuck, mayStillWork, queuedViewOf, shownBefore } from './view.mjs'
 
@@ -363,7 +363,8 @@ async function claim(id, context) {
   // Only once: every change to a file makes the worker look again.
   if (!previous.isMerged && ends.length && ends.every(({ isMerged }) => isMerged)) await updateRun(previous.id, (saved) => void (saved.isMerged = true))
   if (queue.merge && ends.some(({ isMerged }) => !isMerged)) {
-    await askToMerge(run, ends[0])
+    await refuseIfItGoesOn(run, previous, context)
+    await askToMerge(run, previous, ends[0])
     return 'look again'
   }
   const places = await placesFor(run, previous, ends)
@@ -412,7 +413,7 @@ async function claim(id, context) {
 const inShort = ({ previous, ends }, places) => JSON.stringify([previous.id, approvedRound(previous)?.number, ends.map(({ repo, commit, isMerged }) => [repo, commit, isMerged]), places])
 const hasChanged = ({ title }) => new Problem(`Something about "${title}" has just changed.`)
 
-/** The very last look, so that two never work at once. It only asks Orca, because that's quick. */
+/** The very last look, so that two never work at once, and nothing is merged while somebody is at it. It only asks Orca, because that's quick. */
 async function refuseIfItGoesOn(run, previous, { orca, quietMs }) {
   const chats = await orca.agents()
   const round = await lastRoundOf(loadRun(previous.id), { chats, orca, quietMs })
@@ -420,9 +421,18 @@ async function refuseIfItGoesOn(run, previous, { orca, quietMs }) {
   await refuseIfBusy(run, previous, { chats, orca })
 }
 
-/** Saved before GitHub is asked, so a worker that stops right then doesn't ask again at once. */
-async function askToMerge({ id, workspace }, { repo, commit, pullRequest: { url } }) {
+/**
+ * Only when the task before is still just as it was when this one looked at it, because a review can have ended since
+ * then. From now on this is its pull request, also when somebody only opened it after the review: the user lets one be
+ * merged, and not another one after it. It's saved before GitHub is asked, so a worker that stops right then doesn't
+ * ask again at once.
+ */
+async function askToMerge({ id, workspace }, previous, { repo, commit, pullRequest: { url } }) {
   const keep = (problem) => updateRun(id, (saved) => void (saved.queue.asked = { commit, at: Date.now(), problem }))
+  await updateRun(previous.id, (saved) => {
+    if (JSON.stringify(saved) !== JSON.stringify(previous)) throw hasChanged(previous)
+    keepPullRequests(saved, { [repo]: url })
+  })
   await keep()
   try {
     await merge(join(workspace, repo), url, commit)
