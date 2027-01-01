@@ -7,7 +7,7 @@ import { collect, deliver, isDone, label, noAnswer, pausedText, refuseIfStopped,
 import { changedRepos, commitToReview, remotesOf, reposIn } from './git.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
-import { branchesOf, commitsOf, keepText, leadHasTask, loadRun, pullRequestsOf, shortId, stopsOf, updateRun } from './store.mjs'
+import { branchesOf, commitsOf, keepPullRequests, keepText, leadHasTask, loadRun, pullRequestsOf, shortId, stopsOf, updateRun } from './store.mjs'
 import { readText, shortList } from './text.mjs'
 
 /**
@@ -25,7 +25,7 @@ export async function review(id, { plan, repos, note = '', waitSeconds = WAIT_SE
   let round = await updateRun(id, async (run, save) => {
     leadHasTask(run)
     // One that isn't in this review keeps the link it had.
-    run.pullRequests = { ...pullRequestsOf(run), ...target.pullRequests }
+    keepPullRequests(run, target.pullRequests)
     let current = run.rounds.at(-1)
     // Leaving out the note on a repeated command still means the same review.
     const isSame = current && isAbout(run, current, target) && (!note || note === current.note)
@@ -88,11 +88,14 @@ async function conclude(id, round, { plan, until, orca, isRepeat }) {
     if (busy.length) return saved
     // Last, because everything before it can take a while.
     const { moved, pullRequests } = await lookAgain(id, current, plan)
-    saved.pullRequests = { ...pullRequestsOf(saved), ...pullRequests }
+    keepPullRequests(saved, pullRequests)
     // What was approved stays approved, for when it comes back. It just isn't what's here now.
     if (current.result) changed = moved
     else Object.assign(current, { moved, result: resultOf(current, moved) })
-    if (current.result === 'approved') saved.status = changed ? 'running' : 'approved'
+    if (current.result === 'approved') {
+      saved.status = changed ? 'running' : 'approved'
+      current.approvedAt ??= Date.now()
+    }
     return saved
   })
   if (busy.length) {
@@ -213,6 +216,8 @@ function requestText(run, round, { mark }, target, leftOut) {
       const folder = join(run.workspace, repo).replaceAll('\\', '/')
       if (repo) lines.push(`Repository: ${folder}`)
       lines.push(`Commit: ${id}`, `Branch: ${branch}`, `Everything it changes${run.goal === 'current-branch' ? ' since the task started' : ''}: git ${repo ? `-C "${folder}" ` : ''}diff ${base} ${id}`)
+      const { onto } = startOf(run, repo)
+      if (onto) lines.push(`On top of: ${onto.name}${onto.pullRequest ? `, from ${onto.pullRequest}` : ''}`)
       if (repo) lines.push('')
     }
     if (target.changes.length) lines.push(`Not part of it, the user's own uncommitted files from before: ${shortList(target.changes)}`)

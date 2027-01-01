@@ -1,9 +1,10 @@
 // A stand-in for Orca, and real Git repositories in a temporary folder.
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { after } from 'node:test'
+import { mayHaveOpened } from '../src/orca.mjs'
 import { startRun } from '../src/start.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'collab-test-'))
@@ -31,6 +32,20 @@ export async function withoutPrograms(action) {
   } finally {
     process.env.PATH = PATH
   }
+}
+
+/**
+ * From now on, SSH knows these names and where they lead. Without any, its settings can't be read. Git for Windows can
+ * insist on its own SSH, which finds them in the tests' home folder. Anywhere else a script takes its place.
+ */
+export function fakeSsh(hosts) {
+  const [folder, settings] = [newFolder('ssh'), join(process.env.HOME, '.ssh')]
+  const known = Object.entries(hosts ?? {})
+  mkdirSync(settings, { recursive: true })
+  write(settings, 'config', hosts ? known.map(([name, host]) => `Host ${name}\n  HostName ${host}\n`).join('') : 'Nonsense yes\n')
+  const answers = known.map(([name, host]) => `[ "$*" = "-G ${name}" ] && echo "hostname ${host}" && exit 0`)
+  chmodSync(write(folder, 'ssh', ['#!/bin/sh', ...answers, 'exit 255', ''].join('\n')), 0o755)
+  process.env.PATH = `${folder}${delimiter}${process.env.PATH}`
 }
 
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -117,7 +132,8 @@ export function fakeGitHub() {
     `const { argv } = process
 const { existsSync, readFileSync, writeSync } = require('fs')
 const isList = argv.includes('--head')
-if (isList || argv.includes('--hostname')) {
+const isView = argv.includes('view')
+if (isList || isView || argv.includes('--hostname')) {
   const fail = (text) => {
     writeSync(2, text)
     process.exit(1)
@@ -126,7 +142,10 @@ if (isList || argv.includes('--hostname')) {
   if (!existsSync('.git/github')) fail('none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use "gh auth login"')
   const { pullRequests, compared } = JSON.parse(readFileSync('.git/github', 'utf8'))
   const branch = argv[argv.indexOf('--head') + 1]
-  const said = isList ? JSON.stringify(pullRequests.filter(({ headRefName }) => headRefName === branch)) : compared[argv.find((arg) => arg.startsWith('repos/'))]
+  // One with isElsewhere is in a repository where gh doesn't look on its own.
+  const listed = () => pullRequests.filter(({ headRefName, isElsewhere }) => headRefName === branch && !isElsewhere)
+  const shown = () => ({ state: 'OPEN', ...(pullRequests.find(({ url }) => argv.includes(url)) ?? { state: 'CLOSED' }) })
+  const said = isList || isView ? JSON.stringify(isList ? listed() : shown()) : compared[argv.find((arg) => arg.startsWith('repos/'))]
   if (!said) fail('gh: Bad credentials (HTTP 401)\\nTry authenticating with:  gh auth login')
   writeSync(1, said)
   process.exit(0)
@@ -144,12 +163,13 @@ export function projectOnGitHub() {
   git(folder, 'switch', '-qc', 'feature')
   const id = work(folder)
   const link = 'https://github.com/a/b/pull/1'
-  const compared = { [`repos/a/b/compare/release%2F1.0...${id}`]: release, [`repos/a/b/compare/main...${id}`]: main }
+  const [login, name] = git(folder, 'remote', 'get-url', 'origin').split('/').slice(-2)
+  const compared = { [`repos/a/b/compare/release%2F1.0...${id}`]: release, [`repos/a/b/compare/main...${id}`]: main, [`repos/${login}/${name}`]: `${login}/${name}` }
   const has = (...some) => {
-    const pullRequests = some.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', ...more }))
+    const pullRequests = some.map((more) => ({ url: link, headRefName: 'feature', headRefOid: id, baseRefName: 'release/1.0', headRepository: { name }, headRepositoryOwner: { login }, ...more }))
     write(folder, '.git/github', JSON.stringify({ pullRequests, compared }))
   }
-  return { folder, main, release, link, has }
+  return { folder, main, release, link, compared, has }
 }
 
 export const user = (text) => ({ kind: 'message', role: 'user', text })
@@ -180,7 +200,11 @@ export function fakeOrca(answer = () => 'Fine.') {
     /** 'before' or 'after' the next message arrives. */
     crash: '',
     isTemporary: (error) => error.code === 'runtime_unavailable',
+    mayHaveOpened,
     isGone: (error) => error.code === 'agent_unknown',
+    isNoChat: (error) => error.code === 'agent_invalid_id',
+    /** The open tabs. A test closes one with `isClosed`. */
+    agents: async () => [...chats.values()].filter(({ isClosed }) => !isClosed).map(({ id, agent, state, worktreeId, title }) => ({ orcaSessionId: id, agent, state, worktreeId, title })),
     installedAgents: async () => orca.installed,
     models: async (agent) => MODELS[agent],
     async launchChat({ agent, workspace, prompt, model, effort, focus }) {
@@ -236,6 +260,7 @@ export function fakeOrca(answer = () => 'Fine.') {
       return request.ended
     },
     async read(id) {
+      if (!chats.has(id)) throw Object.assign(new Error('This is not an Orca session ID.'), { code: 'agent_invalid_id' })
       const { entries, state, limited, isGone } = chats.get(id)
       if (isGone) throw gone()
       return { entries: entries.slice(-100), state, limited: limited || entries.length > 100 }

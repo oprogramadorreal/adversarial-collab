@@ -41,7 +41,7 @@ async function runStatus([id]) {
   const run = id ? loadRun(id) : listRuns()[0]
   if (!run) return 'There are no runs yet.'
   const rounds = run.rounds.map((round) => `  round ${round.number}: ${round.result ?? 'waiting'}, ${round.target.slice(0, 12)}`)
-  return [`${run.id}: ${run.title}`, `  ${stopsOf(run).length ? 'paused until the user lets a stopped reviewer go on' : run.status}${run.problem ? `, ${run.problem}` : ''}`, ...rounds].join('\n')
+  return [`${run.id}: ${run.title}`, `  ${stopsOf(run).length ? 'paused until the user lets a stopped reviewer go on' : run.status}${run.problem ? `, ${run.problem}` : ''}`, ...(run.status === 'queued' && run.queue.waiting ? [`  ${run.queue.waiting}`] : []), ...rounds].join('\n')
 }
 
 /** The chat that runs this becomes the lead, so only the reviewers open. */

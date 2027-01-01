@@ -1,20 +1,20 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { Agent, ChosenModels, ModelChoice, Pause, Prompt, Refined, Review, Role, View } from '../src/protocol'
+import type { Agent, Before, ChosenModels, ModelChoice, Pause, Prompt, QueuedForm, Refined, Review, Role, TaskLine, View } from '../src/protocol'
 import { MODELS } from './helpers.mjs'
 
 const TEXT = { label: 'What do you want done?' }
 const here = { id: 'identity:my-app', name: 'my-app', branch: 'main', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', branch: 'dev', isOnThisComputer: true }
 const running: View = {
-  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, isOver: false, isApproved: false, mayStillWork: false, notices: [], stops: [],
+  id: 'csv-1a2b', title: 'Add a CSV export', startedAt: Date.now() - 12 * 60_000, state: { text: 'Working', tone: 'accent' }, isOver: false, isApproved: false, mayStillWork: false, notices: [], stops: [],
   chats: ['lead-id', 'reviewer-id'],
   agents: [
     { name: 'Claude Code', role: 'Lead', setup: 'Opus 5.6, High', doing: 'Working', tone: 'accent' },
     { name: 'Codex', role: 'Reviewer', setup: null, doing: 'Writing its own take', tone: 'accent' }
   ],
-  finished: '', rounds: [], pullRequests: [], plan: null, retry: null
+  finished: '', rounds: [], pullRequests: [], builtOn: [], queued: null, isFromQueue: false, plan: null, retry: null
 }
 const roundOf = (number: number, more = {}): View['rounds'][number] =>
   ({ number, title: `Round ${number}: blocked`, summary: '', detail: 'Commit 4f1c2ab.', startedAt: Date.now() - 4 * 60_000, isOpen: false, ...more })
@@ -26,16 +26,18 @@ afterEach(() => panel?.unmount())
 
 /** `world.run` is what the worker answers for the newest run, unless there's a `trouble`. Tests change them. Antigravity is only there with `hasAntigravity`. */
 async function open(world: { run?: View | null; trouble?: string; hasCommand?: boolean; start?: (input: unknown) => View | Promise<View>; command?: (add: boolean) => boolean; persisted?: object
-  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; texts?: Partial<Record<Role, string>>; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; paused?: Pause[]; branch?: string | null; hasAntigravity?: boolean } = {}) {
+  chosen?: ChosenModels; noCodex?: string; claude?: { models: typeof MODELS.claude; problem: string }; texts?: Partial<Record<Role, string>>; refuse?: string; before?: (name: string, input: any) => unknown; refined?: Refined; reviews?: Review[]; paused?: Pause[]; branch?: string | null; hasAntigravity?: boolean
+  tasks?: TaskLine[]; last?: Before; runs?: Record<string, View>; queue?: (input: any) => { id: string } | Promise<{ id: string }>; form?: QueuedForm; cancel?: (runId: string) => void; again?: (input: any) => { id: string }; checked?: string | null } = {}) {
   const promptFor = (role: Prompt['role'], results: Prompt['results']): Prompt =>
     ({ role, text: world.texts?.[role] ?? `${role} {{task}}`, original: `${role} {{task}}`, isOwn: world.texts?.[role] !== undefined, results, problem: '' })
   const host = mockHost({
     requests: {
-      'collab.look': async ({ workspaceId }) => {
+      'collab.look': async ({ workspaceId, runId }) => {
         await world.before?.('look', workspaceId)
         if (world.trouble) throw new Error(world.trouble)
         const isElsewhere = workspaceId === elsewhere.id
-        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.run ?? null), paused: isElsewhere ? [] : (world.paused ?? []), hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {}, edited: Object.keys(world.texts ?? {}) as Role[] }
+        return { workspace: isElsewhere ? elsewhere : { ...here, branch: world.branch === undefined ? here.branch : world.branch }, run: isElsewhere ? null : (world.runs?.[runId ?? ''] ?? world.run ?? null), paused: isElsewhere ? [] : (world.paused ?? []),
+          tasks: isElsewhere ? [] : (world.tasks ?? []), last: isElsewhere ? null : (world.last ?? null), main: 'main', hasCommand: world.hasCommand ?? false, chosen: world.chosen ?? {}, edited: Object.keys(world.texts ?? {}) as Role[] }
       },
       'collab.models': async ({ workspaceId }) => {
         await world.before?.('models', workspaceId)
@@ -81,6 +83,27 @@ async function open(world: { run?: View | null; trouble?: string; hasCommand?: b
       'collab.reviews': async (input) => {
         await world.before?.('reviews', input)
         return world.reviews ?? []
+      },
+      'collab.queue': async (input) => {
+        if (world.refuse) throw new Error(world.refuse)
+        return (await world.queue?.(input)) ?? { id: 'queued-1' }
+      },
+      'collab.queued': () => {
+        if (!world.form) throw new Error('It has started already.')
+        return world.form
+      },
+      'collab.cancel': ({ runId }) => {
+        world.cancel?.(runId)
+        return null
+      },
+      'collab.again': (input) => {
+        if (world.refuse) throw new Error(world.refuse)
+        return world.again?.(input) ?? { id: 'again-1' }
+      },
+      'collab.checkPrompt': async ({ text }) => {
+        await world.before?.('checkPrompt', text)
+        if (world.refuse) throw new Error(world.refuse)
+        return world.checked === undefined ? text : world.checked
       },
       'collab.start': async (input) => (world.run = world.start ? await world.start(input) : running),
       'collab.prompts': async ({ lead, reviewers }) => {
@@ -1570,4 +1593,494 @@ test('the first tab in a plain folder does not lose the refiner', async () => {
   await opened
   await panel.settled()
   assert.equal(panel.valueOf(TEXT), REFINED)
+})
+
+// ---- The queue -----------------------------------------------------------------------------------
+
+const QUEUE = 'Queue a new task'
+const START = { label: 'Start it' }
+const FROM = { label: 'Start from' }
+const FINISH = { label: 'Finish with' }
+const before = (more = {}): Before => ({ id: running.id, version: '1', title: running.title, goal: 'pr', branch: 'a', ...more })
+const line = (id: string, title: string, more = {}): TaskLine => ({ id, title, text: 'Working', tone: 'accent', isQueued: false, note: null, chats: [], ...more })
+const inQueue = (id: string, title: string, more = {}): View => ({
+  ...running, id, title, state: { text: 'Next', tone: 'accent' }, chats: [], agents: [], isFromQueue: true,
+  queued: { before: before(), waiting: '"Add a CSV export" is still going.', choices: [{ label: 'It can start', value: 'When "Add a CSV export" is finished' }, { label: 'Lead', value: 'Claude Code' }] }, ...more
+})
+/** What each choice means, and those that can't be chosen now. */
+const meaningsOf = (query: { label: string }) => (panel.find(query)?.props.options as { label: string; description?: string; disabled?: boolean }[]).map(({ label, description, disabled }) => `${label}: ${description ?? ''}${disabled ? ' (off)' : ''}`)
+const lastAsked = (name: string) => asked(name).at(-1)?.input as any
+
+test('without the queue nothing about it shows up, except the button', async () => {
+  await open({ run: running, tasks: [line(running.id, running.title)], last: before() })
+  assert.ok(sees(QUEUE) && sees('New task') && !sees('Tasks'))
+  await press('New task')
+  assert.ok(panel.find(TEXT) && !panel.find(START) && !panel.find(FROM) && !sees(QUEUE))
+  assert.ok(panel.find({ label: 'Start from a chat instead' }))
+  await panel.type(TEXT, 'Fix it', { submit: true })
+  assert.deepEqual(asked('collab.start')[0].input, { task: 'Fix it', lead: 'claude', reviewers: ['codex'], goal: 'pr', workspaceId: here.id, ultracode: [] })
+  assert.equal(asked('collab.queue').length, 0)
+  isClean()
+})
+
+test('a task for the queue has the whole form, says what it waits for, and sends every choice', async () => {
+  await open({ run: running, last: before(), hasAntigravity: true })
+  await press(QUEUE)
+  assert.ok(sees('Nothing starts now. It waits for "Add a CSV export", and then it starts on its own.'))
+  assert.ok(!sees('Two at once would change the same files.') && !panel.find({ label: 'Start from a chat instead' }))
+  await panel.type(TEXT, 'Add an XLSX export')
+  await panel.select(LEADS, 'codex')
+  await panel.select(COUNT, '2')
+  await panel.select(B, 'antigravity')
+  await panel.select(model('the lead'), 'luna')
+  await panel.toggle({ label: 'Ultracode' })
+  await panel.select(FROM, 'previous')
+  assert.ok(sees(/When its turn comes, it opens three chat tabs here, behind the one you're in\. The tabs of the other tasks stay open\./))
+  await press('Add to the queue')
+  assert.deepEqual(asked('collab.queue').map(({ input }) => input), [{
+    task: 'Add an XLSX export', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'pr', workspaceId: here.id, ultracode: ['A'],
+    when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: running.id, version: '1', texts: {},
+    chosen: { reviewers: { A: 'claude', B: 'antigravity' }, lead: { codex: { model: 'luna', effort: '' } }, A: { claude: { model: '', effort: '', ultracode: true } } }
+  }])
+  assert.ok(sees('Writing its own take') && !panel.find(TEXT), 'back to the task that runs')
+  // Nothing of that was for the next new task, or for anybody else.
+  assert.deepEqual([asked('collab.choose'), asked('collab.chooseReviewers'), panel.persisted.plugin.lead], [[], [], undefined])
+  await press('New task')
+  assert.deepEqual([panel.valueOf(TEXT), team()], ['', ['claude', 'codex']])
+  isClean()
+})
+
+test('what it can wait for and start from depends on the task before', async () => {
+  const world = { run: running, last: before(), tasks: [] }
+  await open(world)
+  await press(QUEUE)
+  assert.deepEqual(meaningsOf(START), [
+    'When the task before is finished: Approved, with its pull request ready and the checks passed.',
+    'When its pull request is merged too: Into main. Anybody can do that, also outside Orca.'
+  ])
+  assert.deepEqual(meaningsOf(FROM), [
+    'The latest main: Without that work. Its branch and pull request stay as they are.',
+    "The branch of the task before: Now that's a. On top of that work, without merging it."
+  ])
+  assert.deepEqual(meaningsOf(FINISH), [
+    "A pull request: Or a local branch, if there's no remote.",
+    "Commits on this branch: Pushed to main itself before the review is over, if there's a remote.",
+    'A plan only: Nothing in your project changes.'
+  ])
+  await panel.select(FROM, 'previous')
+  assert.deepEqual(meaningsOf(FINISH).slice(0, 2), [
+    'A pull request: From a new branch on top of a, into a.',
+    "Commits on this branch: Pushed to a before the review is over, if there's a remote. An open pull request is updated too."
+  ])
+
+  // After a merge there's only one place to start from, and what was chosen before comes back without it.
+  await panel.select(START, 'merged')
+  assert.deepEqual([panel.valueOf(FROM), meaningsOf(FROM)[1]], ['default', 'The branch of the task before: After the merge, that work is in main. (off)'])
+  await panel.select(START, 'finished')
+  assert.equal(panel.valueOf(FROM), 'previous')
+
+  Object.assign(world, { last: before({ id: 'plan-1', title: 'A plan', goal: 'plan', branch: null }) })
+  await panel.post('collab.changed', null)
+  assert.ok(sees(/It waits for "A plan"/))
+  assert.equal(meaningsOf(START)[1], 'When its pull request is merged too: A plan has no pull request. (off)')
+  assert.deepEqual(meaningsOf(FROM)[1], 'The branch that the plan is about: ')
+  Object.assign(world, { last: before({ goal: 'branch' }) })
+  await panel.post('collab.changed', null)
+  assert.match(meaningsOf(START)[1], /because there's no remote\. \(off\)$/)
+  isClean()
+})
+
+test('merging and deleting are two choices of their own, and both start as off', async () => {
+  await open({ run: running, last: before() })
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  const [MERGE, DELETE] = [{ label: 'Merge it for me' }, { label: 'Delete its branch after that' }]
+  assert.ok(!panel.find(MERGE) && !panel.find(DELETE))
+  await panel.select(START, 'merged')
+  assert.deepEqual([panel.find(MERGE)?.props.checked, panel.find(DELETE)?.props.checked], [false, false])
+  assert.ok(sees('Nothing is merged from here.') && sees("It isn't deleted from here. GitHub does it if the repository is set that way."))
+  await panel.toggle(MERGE)
+  await panel.toggle(DELETE)
+  // A plan switches nothing, so the branch would still be checked out.
+  await panel.select(FINISH, 'plan')
+  assert.ok(panel.find(MERGE) && !panel.find(DELETE))
+  await panel.select(START, 'finished')
+  await press('Add to the queue')
+  const { when, merge, deleteBranch } = lastAsked('collab.queue')
+  assert.deepEqual({ when, merge, deleteBranch }, { when: 'finished', merge: false, deleteBranch: false }, 'nothing is left of what no longer applies')
+
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  await panel.select(START, 'merged')
+  await panel.toggle(DELETE)
+  await press('Add to the queue')
+  assert.deepEqual([lastAsked('collab.queue').merge, lastAsked('collab.queue').deleteBranch], [false, true])
+  isClean()
+})
+
+test('what was chosen about one task is never about another one', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before({ id: 'two', title: 'Two' }) }
+  await open(world)
+  await press(QUEUE)
+  await panel.type(TEXT, 'Three')
+  await panel.select(START, 'merged')
+  await panel.toggle({ label: 'Merge it for me' })
+  await panel.toggle({ label: 'Delete its branch after that' })
+  await press('Back')
+  // Somebody removes the one in between.
+  world.last = before()
+  await panel.post('collab.changed', null)
+  await press(QUEUE)
+  assert.ok(sees('What it waits for has changed, so choose again when it starts and from where.') && sees(/It waits for "Add a CSV export"/))
+  assert.deepEqual([panel.valueOf(TEXT), panel.valueOf(START), panel.find({ label: 'Merge it for me' })], ['Three', 'finished', null])
+  await panel.select(START, 'merged')
+  assert.deepEqual([panel.find({ label: 'Merge it for me' })?.props.checked, panel.find({ label: 'Delete its branch after that' })?.props.checked], [false, false])
+  assert.ok(!sees(/What it waits for has changed/))
+  await press('Add to the queue')
+  const { after, when, merge, deleteBranch } = lastAsked('collab.queue')
+  assert.deepEqual([after, when, merge, deleteBranch], [running.id, 'merged', false, false])
+  isClean()
+})
+
+test('nor about what somebody changed it to', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before() }
+  await open(world)
+  const change = async () => {
+    await press('Back')
+    world.last = before({ version: `${world.last?.version}+` })
+    await panel.post('collab.changed', null)
+    await press(QUEUE)
+  }
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  await panel.select(FROM, 'previous')
+  await change()
+  assert.ok(!sees(/What it waits for has changed/), 'going on from its branch is fine all the same')
+  assert.equal(panel.valueOf(FROM), 'previous')
+  await panel.select(START, 'merged')
+  await panel.toggle({ label: 'Merge it for me' })
+  await change()
+  assert.ok(sees(/What it waits for has changed/))
+  assert.deepEqual([panel.valueOf(START), panel.find({ label: 'Merge it for me' })], ['finished', null])
+  await press('Add to the queue')
+  const { when, merge, version } = lastAsked('collab.queue')
+  assert.deepEqual([when, merge, version], ['finished', false, '1++'])
+  isClean()
+})
+
+test('the same goes for a task that is in the queue already', async () => {
+  const form: QueuedForm = { after: 'gone', version: '1', task: 'Three', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'merged', from: 'default', merge: true, deleteBranch: true, chosen: {}, texts: {} }
+  await open({ run: inQueue('three', 'Three'), form, persisted: { workspace: { shown: 'three' } } })
+  await press('Edit')
+  assert.ok(sees(/What it waits for has changed/))
+  await press('Save changes')
+  const { after, when, merge, deleteBranch } = lastAsked('collab.queue')
+  assert.deepEqual([after, when, merge, deleteBranch], [running.id, 'finished', false, false])
+})
+
+test('a text that is not saved yet does not get lost with the form', async () => {
+  let isOffMeanwhile: unknown
+  const world: Parameters<typeof open>[0] = { run: running, last: before(), before: (name) => { if (name === 'checkPrompt') isOffMeanwhile = panel.find({ role: 'button', text: 'Add to the queue' })?.props.disabled } }
+  await open(world)
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  assert.ok(!isOff('Add to the queue'), 'nothing is written yet')
+  await panel.type(LEAD_TEXT, 'Only here: {{task}}', { replace: true })
+  assert.ok(isOff('Add to the queue') && sees("Save or cancel the text you're editing below first."))
+  await panel.type(TEXT, '', { submit: true })
+  assert.equal(asked('collab.queue').length, 0)
+  await press('Save')
+  assert.equal(isOffMeanwhile, true, 'also while it is checked')
+  await press('Add to the queue')
+  assert.deepEqual(lastAsked('collab.queue').texts, { lead: 'Only here: {{task}}' })
+  isClean()
+})
+
+test('texts that are edited for a task in the queue are only for that one', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before(), texts: { reviewer: 'Mine: {{task}}' } }
+  await open(world)
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  await panel.toggle(PROMPTS)
+  assert.deepEqual(lastAsked('collab.prompts').queue, { when: 'finished', from: 'default', merge: false, deleteBranch: false, after: running.id, version: '1', chosen: {}, texts: {} })
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  assert.ok(sees(/^Only this task will use this text\./))
+  await panel.type(LEAD_TEXT, 'Only here: {{task}}', { replace: true })
+  await press('Save')
+  assert.equal(asked('collab.changePrompt').length, 0)
+  assert.deepEqual(lastAsked('collab.prompts').queue.texts, { lead: 'Only here: {{task}}' })
+
+  // Another lead asks first here too, and a yes takes back only what's in this form.
+  await panel.select(LEADS, 'codex')
+  assert.ok(isAsking() && sees(/your edits would be gone for this task\. If you keep/))
+  await press('Use originals')
+  assert.equal(asked('collab.resetPrompts').length, 0)
+  await press('Add to the queue')
+  assert.deepEqual(lastAsked('collab.queue').texts, { lead: null, reviewer: null })
+  assert.deepEqual(world.texts, { reviewer: 'Mine: {{task}}' })
+  isClean()
+})
+
+test('a text that would not work is refused in the queue as well', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before() }
+  await open(world)
+  await press(QUEUE)
+  await panel.toggle(PROMPTS)
+  await panel.toggle({ label: 'Lead' })
+  await press('Edit')
+  world.refuse = 'The text needs {{ask}} in every case.'
+  await panel.type(LEAD_TEXT, 'Half', { replace: true })
+  await press('Save')
+  assert.ok(sees(world.refuse))
+  assert.equal(panel.valueOf(LEAD_TEXT), 'Half')
+})
+
+test('a task for the queue can be refined, for the model that will lead it', async () => {
+  await open({ run: running, last: before(), refined: { state: 'done', text: 'A better task' } })
+  await press(QUEUE)
+  await panel.type(TEXT, 'A task')
+  await panel.select(model('the lead'), 'haiku')
+  await press('Refine prompt')
+  assert.deepEqual(lastAsked('collab.refine').chosen, { lead: { claude: { model: 'haiku', effort: '' } } })
+  assert.equal(panel.valueOf(TEXT), 'A better task')
+  await press('Undo')
+  assert.equal(panel.valueOf(TEXT), 'A task')
+  assert.equal((panel.persisted.workspace.form as { task: string } | undefined)?.task ?? '', '', 'the form for a new task has nothing of it')
+  isClean()
+})
+
+test('a refined text goes to its own form, whichever is open', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before() }
+  await open(world)
+  await press(QUEUE)
+  await panel.type(TEXT, 'For the queue')
+  await press('Refine prompt')
+  await press('Back')
+  await press('New task')
+  await panel.type(TEXT, 'For now')
+  assert.equal(panel.find({ role: 'button', text: 'Refine prompt' })?.props.disabled, true, 'one at a time')
+  assert.equal(panel.find({ role: 'button', text: 'Start' })?.props.disabled, false)
+  world.refined = { state: 'done', text: 'Refined for the queue' }
+  await panel.post('collab.changed', null)
+  assert.equal(panel.valueOf(TEXT), 'For now')
+  await press('Show it')
+  await press(QUEUE)
+  assert.equal(panel.valueOf(TEXT), 'Refined for the queue')
+  isClean()
+})
+
+test('what is written for the queue is kept, and so is everything when it is refused', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, last: before(), refuse: 'The queue has changed.' }
+  await open(world)
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next', { submit: true })
+  assert.ok(sees('The queue has changed.'))
+  await press('OK')
+  await press('Back')
+  assert.ok(sees('Writing its own take'))
+  await press(QUEUE)
+  assert.equal(panel.valueOf(TEXT), 'Next')
+  await panel.unmount()
+  await open({ ...world, refuse: '', persisted: { workspace: panel.persisted.workspace } })
+  assert.equal(panel.valueOf(TEXT), 'Next', 'also after the sidebar was closed')
+  await press('Add to the queue')
+  await press(QUEUE)
+  assert.equal(panel.valueOf(TEXT), '')
+  isClean()
+})
+
+test('the tasks are in a list, and each one is a press away', async () => {
+  const waiting = inQueue('two', 'Two')
+  const world: Parameters<typeof open>[0] = {
+    run: running, last: before({ id: 'three', title: 'Three' }), runs: { two: waiting, three: inQueue('three', 'Three', { state: { text: 'Queued', tone: 'neutral' } }), one: approval },
+    tasks: [line('one', 'One', { text: 'Approved', tone: 'success' }), line(running.id, running.title), line('two', 'Two', { text: 'Next', isQueued: true, note: 'It waits for that one.' }), line('three', 'Three', { text: 'Queued', isQueued: true, note: 'It waits too.' })]
+  }
+  await open(world)
+  const list = () => panel.findAll({ type: 'ListItem' }).filter(({ props }) => props.onPress).map((item) => [item.text, item.props.current])
+  assert.deepEqual(list().map(([, current]) => current), [false, true, false, false])
+  assert.match(String(list()[2][0]), /^3\. Two\s*Next\s*It waits for that one\.$/)
+  await panel.press({ type: 'ListItem', text: /^3\. Two/ })
+  assert.equal(lastAsked('collab.look').runId, 'two')
+  assert.ok(draws('Next in the queue') && sees('"Add a CSV export" is still going.') && draws('It can start'))
+  await panel.press({ type: 'ListItem', text: /^1\. One/ })
+  assert.ok(sees('By the reviewer.'))
+  await panel.post('collab.changed', null)
+  assert.ok(sees('By the reviewer.'), 'news about the others does not take it away')
+
+  // The newest one that has started is what shows without a choice, so the next one comes as it starts.
+  await panel.press({ type: 'ListItem', text: /^2\. / })
+  assert.equal(lastAsked('collab.look').runId, undefined)
+  world.run = { ...running, id: 'two', title: 'Two', isFromQueue: true }
+  await panel.post('collab.changed', null)
+  assert.ok(panel.find({ type: 'Heading', text: 'Two' }))
+  isClean()
+})
+
+test('an agent of a task that is only in the list is heard too', async () => {
+  await open({ run: running, tasks: [line('one', 'One', { chats: ['other-lead'] }), line(running.id, running.title)] })
+  const looks = asked('collab.look').length
+  await panel.emit('agent.status.changed', { workspaceId: null, paneKey: 'x:other-lead', terminalId: 't', state: 'blocked', receivedAt: 0 })
+  assert.equal(asked('collab.look').length, looks + 1)
+})
+
+test('a task in the queue can be changed, with everything as it was chosen for it', async () => {
+  const form: QueuedForm = {
+    after: running.id, version: '1', task: 'Two, in full', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'current-branch', when: 'finished', from: 'previous', merge: false, deleteBranch: false,
+    chosen: { lead: { codex: { model: 'luna', effort: 'high' } } }, texts: { lead: 'Mine: {{task}}', reviewer: null }
+  }
+  await open({ run: inQueue('two', 'Two'), hasAntigravity: true, form, persisted: { workspace: { shown: 'two' } }, chosen: { lead: { codex: { model: 'astra', effort: 'low' } } } })
+  await press('Edit')
+  assert.ok(sees('Change a task in the queue') && sees(/It waits for "Add a CSV export"/))
+  assert.deepEqual([panel.valueOf(TEXT), team(), panel.valueOf(FINISH), panel.valueOf(FROM), panel.valueOf(model('the lead'))], ['Two, in full', ['codex', 'claude', 'antigravity'], 'current-branch', 'previous', 'luna'])
+  await panel.type(TEXT, 'Two, but better', { replace: true })
+  await press('Save changes')
+  assert.deepEqual(lastAsked('collab.queue'), {
+    runId: 'two', task: 'Two, but better', lead: 'codex', reviewers: ['claude', 'antigravity'], goal: 'current-branch', workspaceId: here.id, ultracode: [],
+    when: 'finished', from: 'previous', merge: false, deleteBranch: false, after: running.id, version: '1', texts: form.texts, chosen: { ...form.chosen, reviewers: { A: 'claude', B: 'antigravity' } }
+  })
+  assert.ok(draws('Next in the queue'))
+
+  await press('Edit')
+  await panel.type(TEXT, 'Never mind', { replace: true })
+  await press('Back without saving')
+  await press('Edit')
+  assert.equal(panel.valueOf(TEXT), 'Two, in full')
+  isClean()
+})
+
+test('a task that starts while somebody changes it says so, and the text stays', async () => {
+  const form: QueuedForm = { after: running.id, version: '1', task: 'Two', lead: 'claude', reviewers: ['codex'], goal: 'pr', when: 'finished', from: 'default', merge: false, deleteBranch: false, chosen: {}, texts: {} }
+  const world: Parameters<typeof open>[0] = { run: inQueue('two', 'Two'), form, persisted: { workspace: { shown: 'two' } } }
+  await open(world)
+  await press('Edit')
+  await panel.type(TEXT, ' and a half')
+  world.run = { ...running, id: 'two', title: 'Two', isFromQueue: true }
+  await panel.post('collab.changed', null)
+  assert.ok(panel.findAll({ type: 'Callout' }).some(({ props }) => props.title === "This can't be changed any more"))
+  assert.match(String(panel.valueOf(TEXT)), /and a half/)
+  assert.equal(panel.find({ role: 'button', text: 'Save changes' })?.props.disabled, true)
+  await press('Back without saving')
+  assert.ok(sees('Writing its own take'))
+
+  world.run = inQueue('two', 'Two')
+  await panel.post('collab.changed', null)
+  delete world.form
+  await press('Edit')
+  assert.ok(sees('It has started already.') && !panel.find(TEXT))
+})
+
+test('a task is only taken out of the queue after a yes', async () => {
+  const cancelled: string[] = []
+  const world: Parameters<typeof open>[0] = { run: running, runs: { two: inQueue('two', 'Two') }, cancel: (id) => void cancelled.push(id), persisted: { workspace: { shown: 'two' } } }
+  await open(world)
+  await press('Remove from the queue')
+  await press('Keep it')
+  assert.deepEqual(cancelled, [])
+  await press('Remove from the queue')
+  world.runs = {}
+  await press('Remove it')
+  assert.deepEqual(cancelled, ['two'])
+  assert.ok(sees('Writing its own take'))
+  assert.equal(panel.persisted.workspace.shown, '')
+  isClean()
+})
+
+test('a task from the queue that could not start goes back there, or out', async () => {
+  const retry = { task: 'Two', lead: 'claude' as const, reviewers: ['codex'] as Agent[], goal: 'pr' }
+  const failed: View = { ...over, id: 'two', title: 'Two', isFromQueue: true, notices: [{ tone: 'danger', title: "It couldn't start", text: 'No.' }], retry }
+  const again: unknown[] = []
+  const world: Parameters<typeof open>[0] = { run: failed, again: (input) => (again.push(input), { id: 'two-again' }), runs: { 'two-again': inQueue('two-again', 'Two') } }
+  await open(world)
+  assert.ok(sees('Remove from the queue') && !sees('New task'))
+  await press('Try again')
+  assert.deepEqual(again, [{ runId: 'two', isSure: false }])
+  assert.ok(draws('Next in the queue'))
+  await panel.unmount()
+
+  // When nobody knows if its lead works, that takes more than one word.
+  await open({ ...world, run: { ...failed, mayStillWork: true } })
+  assert.ok(!sees('Try again'))
+  await press("Its lead isn't working. Start it again")
+  assert.deepEqual(again.at(-1), { runId: 'two', isSure: true })
+  isClean()
+})
+
+test('another try takes the place of the one that could not start', async () => {
+  const failed: View = { ...over, id: 'one', retry: { task: 'One', lead: 'claude', reviewers: ['codex'], goal: 'pr' } }
+  const world: Parameters<typeof open>[0] = { run: failed }
+  await open(world)
+  await press('Try again')
+  await press('Start')
+  assert.equal(lastAsked('collab.start').insteadOf, 'one')
+  await press('New task')
+  await panel.type(TEXT, 'Something else', { submit: true })
+  assert.equal(lastAsked('collab.start').insteadOf, undefined)
+})
+
+test('another try stays one when nothing is known here any more, unless the user says that it is a new task', async () => {
+  const world: Parameters<typeof open>[0] = { run: { ...over, id: 'one', retry: { task: 'One', lead: 'claude', reviewers: ['codex'], goal: 'pr' } } }
+  await open(world)
+  await press('Try again')
+  world.run = null
+  await lookAgain()
+  assert.ok(!sees('Start it as a new task'))
+  world.start = () => { throw new Error('Nobody can tell if this task has started already.') }
+  await press('Start')
+  assert.equal(lastAsked('collab.start').insteadOf, 'one')
+  await press('Start it as a new task')
+  assert.equal(lastAsked('collab.start').insteadOf, undefined)
+  assert.equal(lastAsked('collab.start').task, 'One')
+})
+
+test('a task that starts from the queue does not take the form away from somebody who writes', async () => {
+  const world: Parameters<typeof open>[0] = { run: approval }
+  await open(world)
+  await press('New task')
+  await panel.type(TEXT, 'Half a sent')
+  world.run = { ...running, id: 'two', title: 'Two', isFromQueue: true }
+  await panel.post('collab.changed', null)
+  assert.equal(panel.valueOf(TEXT), 'Half a sent')
+  assert.ok(sees('Two at once would change the same files.'))
+  await press('Show it')
+  assert.ok(panel.find({ type: 'Heading', text: 'Two' }))
+})
+
+test('from an older task, New task still knows what is going on now', async () => {
+  const world: Parameters<typeof open>[0] = { run: running, runs: { one: approval }, tasks: [line('one', 'One'), line(running.id, running.title)], persisted: { workspace: { shown: 'one' } } }
+  await open(world)
+  assert.ok(sees('By the reviewer.'))
+  await press('New task')
+  assert.ok(panel.find(TEXT) && sees('Two at once would change the same files.'))
+  await press('Show it')
+  assert.ok(sees('Writing its own take'))
+})
+
+test('a pull request on top of another one says so, with a way to that one', async () => {
+  const url = 'https://github.com/a/b/pull/1'
+  await open({ run: { ...running, builtOn: [{ text: 'Built on a, the branch of "One", so it depends on that pull request.', url }] } })
+  assert.ok(sees('Built on a, the branch of "One", so it depends on that pull request.'))
+  await press('Open that one')
+  assert.deepEqual(panel.host.callsOf('shell.openExternal').length, 1)
+})
+
+test('leaving while a task is added does not touch the other workspace', async () => {
+  let left: Promise<void> | undefined
+  await open({
+    run: running, last: before(),
+    queue: async () => {
+      left = goTo(elsewhere)
+      await soon()
+      return { id: 'x' }
+    }
+  })
+  await press(QUEUE)
+  await panel.type(TEXT, 'Next')
+  await Promise.all([panel.submit(TEXT), panel.submit(TEXT)])
+  await left
+  assert.equal(asked('collab.queue').length, 1)
+  assert.equal(panel.valueOf(TEXT), 'Next', 'the form of the workspace on screen must stay as it is')
 })

@@ -2,21 +2,24 @@
 import { AGENTS } from './agents.mjs'
 import { isDone } from './delivery.mjs'
 import { withoutVerdict } from './review.mjs'
-import { branchesOf, commitsOf, pullRequestsOf, stopsOf } from './store.mjs'
+import { branchesOf, commitsOf, pullRequestsOf, startedAt, stopsOf } from './store.mjs'
 import { LONGEST_TEXT } from './fields.mjs'
 
 /** Opening the chats takes seconds. After this long, whoever was opening them is gone. */
 const STILL_OPENING_MS = 5 * 60_000
+export const isStuck = (run, now = Date.now()) => run.status === 'starting' && now - startedAt(run) > STILL_OPENING_MS
+
+/** Nobody knows if the lead got its task: Orca's answer to that got lost, or whoever was starting it is gone. */
+export const mayStillWork = (run, now) => (run.status === 'failed' || isStuck(run, now)) && run.lead.step === 'sending'
 
 /** `chats` is Orca's list of open agents, and `tips` the newest commit of each approved branch. */
 export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
-  const isStuck = run.status === 'starting' && now - run.createdAt > STILL_OPENING_MS
+  const isLost = isStuck(run, now)
   const stops = stopsOf(run)
   // Nothing counts as approved while the lead has to wait for the person.
-  const status = isStuck ? 'failed' : stops.length && run.status === 'approved' ? 'running' : run.status
+  const status = isLost ? 'failed' : stops.length && run.status === 'approved' ? 'running' : run.status
   const isOver = !['starting', 'running'].includes(status)
-  /** Nobody knows if the lead got its task: Orca's answer to that got lost, or whoever was starting it is gone. */
-  const mayStillWork = status === 'failed' && run.lead.step === 'sending'
+  const isUnclear = mayStillWork(run, now)
   const stateOf = ({ sessionId, step }) => {
     if (!sessionId) return 'unopened'
     const state = chats.find((chat) => chat.orcaSessionId === sessionId)?.state ?? 'closed'
@@ -28,7 +31,7 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     const state = stateOf(member)
     const [doing, tone] = {
       unopened: [status === 'starting' ? 'Opening' : "Didn't open", 'neutral'],
-      working: [isOver && !mayStillWork ? 'Finishing up' : whenWorking, 'accent'],
+      working: [isOver && !isUnclear ? 'Finishing up' : whenWorking, 'accent'],
       blocked: ['Needs you in its tab', 'danger'],
       waiting: ['Needs you in its tab', 'danger'],
       done: isOver ? ['Finished', 'neutral'] : whenDone,
@@ -43,16 +46,17 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     )
   ]
   const isIdle = ({ state }) => isOver && ['done', 'closed'].includes(state)
-  const ending = mayStillWork ? UNCLEAR : endingOf(run, status, isStuck, tips)
+  const ending = isUnclear ? UNCLEAR : endingOf(run, status, isLost, tips)
 
   return {
     id: run.id,
     title: run.title,
-    startedAt: run.createdAt,
+    startedAt: startedAt(run),
+    state: inShort({ status, isUnclear, isPaused: stops.length > 0, agents, ending }),
     isOver,
     isApproved: ending?.tone === 'success',
-    mayStillWork,
-    notices: [...waitingForYou(agents, status, stops.length > 0), stoppedByYou(run, stops), ending, isOver && !mayStillWork ? null : maybeUltracode(run)].filter(Boolean),
+    mayStillWork: isUnclear,
+    notices: [...waitingForYou(agents, status, stops.length > 0), stoppedByYou(run, stops), ending, isOver && !isUnclear ? null : maybeUltracode(run)].filter(Boolean),
     stops: stops.map(({ mark }) => mark),
     chats: [run.lead, ...run.reviewers].map(({ sessionId }) => sessionId).filter(Boolean),
     // After the end, only those that still do something or need something get a row of their own.
@@ -61,11 +65,95 @@ export function viewOf(run, { chats = [], tips = [], now = Date.now() } = {}) {
     // While they work, what each agent is doing says enough.
     rounds: isOver ? run.rounds.filter(({ result }) => result).map((round) => roundLine(run, round, status)).reverse() : [],
     pullRequests: linksOf(run),
+    builtOn: parentsOf(run),
+    queued: null,
+    isFromQueue: Boolean(run.queue),
     plan: approvedRound({ ...run, status })?.plan ?? null,
     // What to put back in the form when it has to be started again.
     retry: status === 'failed' ? { task: run.task, lead: run.lead.agent, reviewers: run.reviewers.map(({ agent }) => agent), goal: run.goal === 'branch' ? 'pr' : run.goal } : null
   }
 }
+
+/** Whoever looks at a pull request that goes into another task's branch has to know that. */
+function parentsOf({ start, before }) {
+  const parents = start?.repos ? Object.entries(start.repos).map(([repo, at]) => ({ repo, onto: at?.onto })) : [{ repo: '', onto: start?.onto }]
+  return parents.filter(({ onto }) => onto).map(({ repo, onto: { name, pullRequest } }) => ({
+    text: `${repo && `In ${repo}: `}Built on ${name}, the branch of "${before.title}"${pullRequest ? ', so it depends on that pull request' : ''}.`,
+    url: pullRequest ?? null
+  }))
+}
+
+/** One or two words for a list of tasks. */
+function inShort({ status, isUnclear, isPaused, agents, ending }) {
+  const [lead] = agents
+  const isIn = (...states) => agents.some(({ state }) => states.includes(state))
+  const [text, tone] = isIn('blocked', 'waiting') ? ['Needs you', 'danger']
+    : isPaused ? ['Paused', 'warning']
+    : isUnclear ? ['Unclear', 'warning']
+    : status === 'failed' ? ["Didn't start", 'danger']
+    : status === 'starting' ? ['Opening', 'accent']
+    : status === 'needs-human' ? ['No agreement', 'warning']
+    : status === 'approved' ? (ending.tone !== 'success' ? ['New commits', 'warning'] : isIn('working') ? ['Finishing up', 'accent'] : ['Approved', 'success'])
+    : lead.state === 'closed' ? ['Tab closed', 'danger']
+    : lead.state === 'done' && !isIn('working') ? ['Stopped', 'warning']
+    : ['Working', 'accent']
+  return { text, tone }
+}
+
+/**
+ * A task that waits in the queue. `before` is the one before it, as `shownBefore` has it, `again` why the user has to
+ * choose its start again, `isNext` says that it's the first one, and `main` is the name of the default branch, if
+ * that's known.
+ */
+export function queuedViewOf(run, { before: previous, again, isNext, main }) {
+  const { queue } = run
+  const agentLine = ({ agent, setup }) => (setup ? `${AGENTS[agent]}, ${setup}` : AGENTS[agent])
+  const before = previous ? `"${previous.title}"` : 'the task before'
+  return {
+    ...NOTHING_YET,
+    id: run.id,
+    title: run.title,
+    startedAt: run.createdAt,
+    state: isNext ? { text: 'Next', tone: 'accent' } : { text: 'Queued', tone: 'neutral' },
+    queued: {
+      before: previous ?? null,
+      waiting: again || (isNext ? (queue.waiting ?? `Waits for ${before}.`) : `Waits for ${before}, which waits too.`),
+      choices: [
+        { label: 'It can start', value: whenInWords(queue, before) },
+        { label: 'It starts from', value: fromInWords(queue, before, previous, main) },
+        { label: 'It finishes with', value: endInWords(queue, run.goal, main) },
+        { label: 'Lead', value: agentLine(run.lead) },
+        ...run.reviewers.map((reviewer) => ({ label: reviewer.name, value: agentLine(reviewer) }))
+      ]
+    }
+  }
+}
+
+/** The task before another one, for the form. `branch` is only there when it's known already. */
+export function shownBefore(run) {
+  if (!run) return null
+  const round = approvedRound(run)
+  const branch = (round && commitsOf(run, round)[0]?.branch) ?? run.about?.branch ?? (run.goal === 'current-branch' ? run.start?.branch : null)
+  return { id: run.id, title: run.title, goal: run.goal, branch: branch ?? null }
+}
+
+const NOTHING_YET = {
+  isOver: false, isApproved: false, mayStillWork: false, notices: [], stops: [], chats: [], agents: [], finished: '', rounds: [],
+  pullRequests: [], builtOn: [], isFromQueue: true, plan: null, retry: null
+}
+
+const whenInWords = ({ when, merge, deleteBranch }, before) =>
+  when === 'finished' ? `When ${before} is finished`
+    : !merge ? `When somebody has merged the pull request of ${before}${deleteBranch ? ', and its branch is deleted' : ''}`
+    : `When ${before} is finished and its pull request is merged for you${deleteBranch ? ', and its branch deleted' : ''}`
+
+const fromInWords = ({ from }, before, previous, main) =>
+  from === 'default' ? `The latest ${main ?? 'default branch'}` : previous?.goal === 'plan' ? `The branch that ${before} is about` : `The branch of ${before}`
+
+const endInWords = ({ from }, goal, main) =>
+  goal === 'plan' ? 'A plan only'
+    : goal === 'current-branch' ? (from === 'default' ? `Commits on ${main ?? 'the default branch'} itself` : 'Commits on that branch')
+    : from === 'default' ? 'A pull request' : 'A pull request into that branch'
 
 /** What the panel needs to let a task go on while it shows something else. Null when nothing is stopped. */
 export function pauseOf(run) {
@@ -187,9 +275,9 @@ export function reviewsOf(run, number) {
 }
 
 /** How the run ended, or null while it goes on. */
-function endingOf(run, status, isStuck, tips) {
+function endingOf(run, status, isLost, tips) {
   if (status === 'failed') {
-    const text = isStuck ? 'Orca closed while the chats were opening. Close any tab that did open, then try again.' : run.problem
+    const text = isLost ? 'Orca closed while the chats were opening. Close any tab that did open, then try again.' : run.problem
     return { tone: 'danger', title: "It couldn't start", text }
   }
   // Up to version 1.8, a run stopped after a few rounds without an approval.
@@ -207,7 +295,7 @@ function endingOf(run, status, isStuck, tips) {
       text: `${where && `They're in ${where}. `}The approval was for ${shortTarget(run, round)}. Ask the lead to run the review again.`
     }
   }
-  const ending = { plan: '', 'current-branch': ` The work is on ${branchesOf(commitsOf(run, round))}.` }[run.goal] ?? ' Nothing was merged.'
+  const ending = run.isMerged ? ' It was merged after that.' : ({ plan: '', 'current-branch': ` The work is on ${branchesOf(commitsOf(run, round))}.` }[run.goal] ?? ' Nothing was merged.')
   const by = run.reviewers.length === 2 ? 'both reviewers' : 'the reviewer'
   return { tone: 'success', title: 'Approved', text: `By ${by}, on ${shortTarget(run, round)}.${ending}` }
 }

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
-import { commit, fakeGitHub, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
-import { changedRepos, commitToReview, EMPTY_TREE, lookAt, lookInside, reposIn } from '../src/git.mjs'
+import { commit, fakeGitHub, fakeSsh, folderWith, git, newFolder, newProject, projectOnGitHub, work, write } from './helpers.mjs'
+import { changedRepos, commitToReview, EMPTY_TREE, isAt, isSamePlace, knownMainBranch, lookAt, lookInside, reposIn, withoutSecrets } from '../src/git.mjs'
 
 fakeGitHub()
 
@@ -12,6 +12,55 @@ async function begin(workspace, goal = 'pr') {
   const project = await lookAt(workspace)
   return { workspace, goal, start: { head: project?.head ?? null, changes: project?.changes ?? {} } }
 }
+
+test('an address is a repository on one host, however it is written', async () => {
+  const link = 'https://github.com/Owner/project/pull/7'
+  for (const address of ['https://github.com/owner/Project', 'https://me:secret@github.com/owner/project.git/', 'http://www.github.com/owner/project', 'git@github.com:owner/project.git', 'github.com:owner/project', 'ssh://git@github.com:22/owner/project.git', 'ssh://git@ssh.github.com:443/owner/project', 'git://github.com/owner/project.git']) {
+    assert.equal(await isAt(address, link), true, address)
+    assert.equal(await isAt(address, link.replace('github.com', 'example.ghe.com')), false, address)
+    assert.equal(await isAt(address, link.replace('project', 'other')), false, address)
+  }
+  assert.equal(await isAt('git@example.ghe.com:owner/project.git', 'https://example.ghe.com/owner/project/pull/7'), true)
+  assert.equal(await isAt('https://git.example.com/owner/project.git', 'https://git.example.com/owner/project/pull/7'), true)
+  for (const address of ['https://gitlab.com/owner/project', 'https://notgithub.com/owner/project', 'https://github.com.example.com/owner/project']) assert.equal(await isAt(address, link), false, address)
+  // A folder has no host.
+  for (const address of ['/srv/owner/project.git', '../owner/project', 'file:///srv/owner/project']) assert.equal(await isAt(address, link), true, address)
+})
+
+test('a name from the SSH settings is the host that SSH says, and never any host', async () => {
+  const link = 'https://github.com/owner/project/pull/7'
+  fakeSsh({ work: 'github.com', Work: 'gitlab.com', w: 'github.com', C: 'gitlab.com' })
+  for (const address of ['work:owner/project.git', 'git@work:owner/project', 'ssh://git@work/owner/project', 'ssh://git@work:22/owner/project.git', 'git@w:owner/project']) assert.equal(await isAt(address, link), true, address)
+  for (const address of ['Work:owner/project.git', 'git@Work:owner/project', 'work:owner/other']) assert.equal(await isAt(address, link), false, address)
+  // Git takes a single letter for a drive, but only on Windows.
+  assert.equal(await isAt('C:/git/owner/project', link), process.platform === 'win32')
+  fakeSsh(null)
+  for (const address of ['lost:owner/project', 'git@lost:owner/project', 'ssh://lost/owner/project']) await assert.rejects(isAt(address, link), /Couldn't find out which server "lost" is, so it isn't clear which repository that means\. Look at what this says: ssh -G lost/, address)
+})
+
+test('the same repository can have several addresses, and the same name can be several repositories', async () => {
+  const folder = newFolder()
+  const isSame = (one, other) => isSamePlace(folder, [one], ['https://example.com/a/b', other])
+  assert.equal(await isSame('https://github.com/owner/project.git', 'git@github.com:Owner/Project'), true)
+  assert.equal(await isSame('https://git.example.com/group/one/project', 'https://me:secret@git.example.com/group/one/project.git'), true)
+  assert.equal(await isSame('https://git.example.com/group/one/project', 'https://git.example.com/other/one/project'), false)
+  assert.equal(await isSame('https://git.example.com/one/project', 'https://github.com/one/project'), false)
+  assert.equal(await isSame('/srv/one/project', '/srv/one/project'), true)
+  assert.equal(await isSame('/srv/one/project', '/home/one/project'), false)
+  assert.equal(withoutSecrets('https://me:secret@github.com/owner/project'), 'https://github.com/owner/project')
+  assert.equal(withoutSecrets('git@github.com:owner/project'), 'git@github.com:owner/project')
+})
+
+test('the default branch only has a name when every remote agrees about it', async () => {
+  const folder = newProject()
+  assert.equal(await knownMainBranch(folder), 'main')
+  git(folder, 'remote', 'add', 'upstream', 'https://github.com/up/stream')
+  assert.equal(await knownMainBranch(folder), null)
+  for (const name of ['main', 'trunk']) {
+    git(folder, 'symbolic-ref', 'refs/remotes/upstream/HEAD', `refs/remotes/upstream/${name}`)
+    assert.equal(await knownMainBranch(folder), name === 'main' ? 'main' : null)
+  }
+})
 
 describe('a folder with several repositories', { concurrency: 4 }, () => {
   test('they are found a few levels deep, but not inside each other or in hidden folders', async () => {
@@ -169,7 +218,7 @@ describe('the commit to review', { concurrency: 4 }, () => {
   }
 
   test('is compared with the base of its open pull request', async () => {
-    const { folder, main, release, link, run, has, found } = await onGitHub()
+    const { folder, main, release, link, compared, run, has, found } = await onGitHub()
     assert.deepEqual(await found({}), [release, link])
     assert.deepEqual(await found(), [main, null])
     // Somebody else's branch can have the same name. This commit is what counts.
@@ -177,11 +226,25 @@ describe('the commit to review', { concurrency: 4 }, () => {
     assert.deepEqual(await found(other), [main, null])
     assert.deepEqual(await found(other, {}), [release, link])
 
+    // A fork can even have the same commit. Then it's about where the branch was pushed.
+    const fork = { url: `${link}3`, baseRefName: 'main', headRepositoryOwner: { login: 'somebody' } }
+    assert.deepEqual(await found(fork, {}), [release, link])
+    assert.deepEqual(await found(fork), [main, null], 'also when nobody opened one for this branch')
+    // And the other way around, when this one is in a fork.
+    const mine = join(newFolder(), 'mine.git').replaceAll('\\', '/')
+    const login = basename(dirname(mine))
+    compared[`repos/${login}/mine`] = `${login}/mine`
+    git(folder, 'clone', '-q', '--bare', '.', mine)
+    git(folder, 'remote', 'add', 'mine', mine)
+    git(folder, 'push', '-qu', 'mine', 'feature')
+    const ofMine = { ...fork, baseRefName: 'release/1.0', headRepository: { name: 'mine' }, headRepositoryOwner: { login } }
+    assert.deepEqual(await found({}), [main, null])
+    assert.deepEqual(await found({}, ofMine), [release, ofMine.url])
+    git(folder, 'branch', '-q', '--set-upstream-to', 'origin/feature')
+
     // Right after a push, GitHub can still show the commit before.
     has({ headRefOid: main })
     await assert.rejects(commitToReview({ ...run, pullRequest: link }), { message: /pull\/1 doesn't have your latest commit, [0-9a-f]{12}, yet.*Try again/, isTemporary: true })
-    has({ headRefOid: main }, { url: `${link}2` })
-    assert.equal((await commitToReview({ ...run, pullRequest: link })).pullRequest, `${link}2`)
 
     // The branch can have another name there.
     git(folder, 'push', '-qu', 'origin', 'feature:me/feature')
@@ -193,6 +256,15 @@ describe('the commit to review', { concurrency: 4 }, () => {
     // Only GitHub knows where it left main when this folder doesn't have it.
     git(folder, 'update-ref', '-d', 'refs/remotes/origin/main')
     assert.deepEqual(await found({ headRefName: 'me/feature', baseRefName: 'main' }), [main, link])
+  })
+
+  test('a pull request that is known stays the one while it is open', async () => {
+    const { main, release, link, run, found } = await onGitHub()
+    run.pullRequest = link
+    const other = { url: `${link}2`, baseRefName: 'main' }
+    assert.deepEqual(await found({ isElsewhere: true }, other), [release, link])
+    await assert.rejects(found({ headRefOid: main }, other), /pull\/1 doesn't have your latest commit/)
+    assert.deepEqual(await found({ state: 'CLOSED', isElsewhere: true }, other), [main, other.url])
   })
 
   test("doesn't take silence from GitHub for an answer", async () => {

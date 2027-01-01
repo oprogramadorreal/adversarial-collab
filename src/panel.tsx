@@ -1,17 +1,28 @@
 // The panel in Orca's right sidebar: a form, and then how the run is going. Orca draws it with its
 // own controls. The work happens in worker.mjs and the words about a run come from view.mjs.
 import {
-  atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, IconButton, List, ListItem, Markdown, on, plugin,
+  atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Heading, IconButton, KeyValue, List, ListItem, Markdown, on, plugin,
   RadioGroup, read, RelativeTime, Row, Select, set, shell, Skeleton, Spinner, Stack, Switch, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
 import { AGENTS, canReview, reviewersFor } from './agents.mjs'
 import { fieldsOf, fitsInTheForm, LONGEST_TEXT } from './fields.mjs'
-import type { Agent, ChosenModels, Model, ModelChoice, ModelLists as Lists, Pause, Prompt, Refined, Refiner, Review, Role, Seat, View, Workspace } from './protocol'
+import { canBeDeleted, canBeMerged, fitting, stillGoFor } from './follow.mjs'
+import type {
+  Agent, Before, ChosenModels, Model, ModelChoice, ModelLists as Lists, OwnSettings, Pause, Prompt, QueueChoices, Refined, Refiner, Review, Role, Seat, TaskLine, View, Workspace
+} from './protocol'
 
 /** The choice in a list that takes the choice back. */
 const DEFAULT = 'default'
 const EMPTY_FORM = { task: '', reviewers: '1', goal: 'pr' }
 const optionsFor = (agents: Agent[]) => agents.map((agent) => ({ value: agent, label: AGENTS[agent] }))
+type Drafts = Partial<Record<Role, string>>
+type OtherTask = { text: string; isRefined: boolean; model: string }
+/**
+ * A task for the queue, while its form is open. What's chosen in there is only for this one, and changes nothing for
+ * the others. `after` and `version` are the task that the start was chosen for.
+ */
+type Queued = typeof EMPTY_FORM & QueueChoices & OwnSettings & { after: string; version: string; lead: Agent; drafts: Drafts; otherTask: OtherTask | null }
+const START: QueueChoices = { when: 'finished', from: 'default', merge: false, deleteBranch: false }
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
 const form = atom('form', EMPTY_FORM, { persist: 'workspace' })
@@ -21,18 +32,33 @@ const lead = atom<Agent>('lead', 'claude', { persist: 'plugin' })
 const refiner = atom<Agent>('refiner', 'claude', { persist: 'plugin' })
 /** The agents that can be chosen. Orca says so together with their models. */
 const available = atom<Agent[]>('available', ['claude', 'codex'], { persist: 'plugin' })
-/** The chat that's refining a task now, and the task as it got it. */
-const refining = atom<(Refiner & { agent: Agent; task: string; state: Refined['state'] }) | null>('refining', null, { persist: 'workspace' })
+/** The chat that's refining a task now, the task as it got it, and in which form that is, as in `queueing`. */
+const refining = atom<(Refiner & { agent: Agent; task: string; state: Refined['state']; of?: string }) | null>('refining', null, { persist: 'workspace' })
 /** The version of the task that isn't in the form: the one from before it was refined, or the refined one. */
-const otherTask = atom<{ text: string; isRefined: boolean; model: string } | null>('otherTask', null, { persist: 'workspace' })
+const otherTask = atom<OtherTask | null>('otherTask', null, { persist: 'workspace' })
 /** The run the person is done with, so the form shows instead. */
 const dismissed = atom('dismissed', '', { persist: 'workspace' })
+/** A task that couldn't start, while the form has it for another try. What waits for that one in the queue then waits for the new one. */
+const insteadOf = atom('insteadOf', '', { persist: 'workspace' })
+/** The task that somebody picked. Empty for the newest one that has started, so the next one shows up as it starts. */
+const shown = atom('shown', '', { persist: 'workspace' })
+/** Which task for the queue has its form open: a new one, or one with an ID that's there already. Empty while there's none. */
+const queueing = atom('queueing', '', { persist: 'workspace' })
+const NEW = 'new'
+/** What's in those forms. */
+const queued = atom<Record<string, Queued>>('queued', {}, { persist: 'workspace' })
 
 /** Undefined until the first look. */
 const workspace = atom<Workspace | null | undefined>(undefined)
 const run = atom<View | null>(null)
 /** Every paused task here, also those that the panel doesn't show any more. */
 const paused = atom<Pause[]>([])
+/** The ones to choose from, in their order. */
+const tasks = atom<TaskLine[]>([])
+/** What a new task in the queue would wait for. */
+const last = atom<Before | null>(null)
+/** The default branch, if that's known. */
+const main = atom<string | null>(null)
 /** Rounds that somebody opened or closed, by `keyOf`. The others are as the run says. */
 const toggled = atom<Record<string, boolean>>({})
 /** What the reviewers wrote in the rounds that were opened, or why that can't be shown. */
@@ -40,7 +66,7 @@ const reviews = atom<Record<string, Review[] | string>>({})
 /** Null while nobody is looking at them. */
 const prompts = atom<Prompt[] | null>(null)
 /** Texts that somebody is editing. They're still here after the sidebar was closed. */
-const drafts = atom<Partial<Record<Role, string>>>('drafts', {}, { persist: 'plugin' })
+const drafts = atom<Drafts>('drafts', {}, { persist: 'plugin' })
 const refused = atom<Partial<Record<Role, string>>>({})
 /** Whose text the person has changed and saved. */
 const edited = atom<Role[]>([])
@@ -58,12 +84,14 @@ const chosen = atom<ChosenModels>({})
 const hasCommand = atom(false)
 const isStarting = atom(false)
 const isResuming = atom(false)
+/** The task in the queue that somebody wants to remove, until they say it again. */
+const removing = atom('')
 const isOpeningRefiner = atom(false)
 const isChoosingRefiner = atom(false)
 const problem = atom('')
 
 /** Not while a run is there instead, or before anybody knows which workspace it is. */
-const isFormShown = () => Boolean(read(workspace)?.isOnThisComputer) && (!read(run) || read(run)?.id === read(dismissed))
+const isFormShown = () => Boolean(read(workspace)?.isOnThisComputer) && (own() !== undefined || !read(run) || read(run)?.id === read(dismissed))
 
 /** To call after everything that can take the form away. Its fields are new when it comes back, and need their texts again. */
 function forgetHiddenFields() {
@@ -71,6 +99,38 @@ function forgetHiddenFields() {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+// ---- What the open form is about -----------------------------------------------------------------
+// It's the same form for a new task and for one in the queue. Without an ID, these are about the one that's open.
+
+/** The task for the queue, or undefined when it's a new task that starts now. */
+const own = (id = read(queueing)): Queued | undefined => (id ? read(queued)[id] : undefined)
+const changeOwn = (id: string, change: Partial<Queued>) => update(queued, (now) => ({ ...now, [id]: { ...now[id], ...change } }))
+
+const formNow = (id?: string) => own(id) ?? read(form)
+function changeForm(change: Partial<typeof EMPTY_FORM>, id = read(queueing)) {
+  if (own(id)) changeOwn(id, change)
+  else update(form, (now) => ({ ...now, ...change }))
+}
+function setOtherTask(other: OtherTask | null, id = read(queueing)) {
+  if (own(id)) changeOwn(id, { otherTask: other })
+  else set(otherTask, other)
+}
+const otherNow = () => (own() ? own()!.otherTask : read(otherTask))
+const leadNow = () => own()?.lead ?? read(lead)
+/** The agent that refines is nobody's in the task, so it's always the same one. */
+const chosenNow = (): ChosenModels => {
+  const task = own()
+  return task ? { ...task.chosen, refiner: read(chosen).refiner } : read(chosen)
+}
+const draftsNow = () => own()?.drafts ?? read(drafts)
+const editedNow = (): Role[] => {
+  const { texts = {} } = own() ?? {}
+  return (['lead', 'reviewer'] as Role[]).filter((role) => (texts[role] === undefined ? read(edited).includes(role) : texts[role] !== null))
+}
+
+/** What the task in the form waits for. Null when that's gone, or when this one isn't in the queue any more. */
+const beforeNow = () => (read(queueing) === NEW ? read(last) : read(run)?.id === read(queueing) ? (read(run)?.queued?.before ?? null) : null)
 
 // ---- Keeping up with Orca and the runs -----------------------------------------------------------
 
@@ -88,7 +148,7 @@ let promptsAsked = 0
 let modelsAsked = 0
 let refinerAsked = 0
 
-const isOurs = (paneKey: string) => read(run)?.chats.some((id) => paneKey.includes(id)) ?? false
+const isOurs = (paneKey: string) => [read(run), ...read(tasks)].some((task) => task?.chats.some((id) => paneKey.includes(id)))
 
 /** Asks the worker how things are. Calls that come in the meantime become one more look at the end. */
 function look() {
@@ -103,12 +163,18 @@ async function lookUntilDone() {
     const mine = visit
     try {
       // Orca refuses a request with something undefined in it. Without an ID, the worker finds it itself.
-      const seen = await plugin.request('collab.look', front ? { workspaceId: front } : {})
+      const picked = read(shown)
+      const seen = await plugin.request('collab.look', { ...(front ? { workspaceId: front } : {}), ...(picked ? { runId: picked } : {}) })
       if (lookAgain || mine !== visit) continue
-      const before = JSON.stringify(team())
+      const before = JSON.stringify([team(), beforeNow()])
+      // One that starts from the queue doesn't take the form away from somebody who's writing.
+      if (seen.run?.isFromQueue && !own() && isFormShown() && read(run)) set(dismissed, seen.run.id)
       set(workspace, seen.workspace)
       set(run, seen.run)
       set(paused, seen.paused)
+      set(tasks, seen.tasks)
+      set(last, seen.last)
+      set(main, seen.main)
       forgetHiddenFields()
       lookAgain = changedMeanwhile.some(isOurs)
       if (seen.run) fetchOpenRounds(seen.run)
@@ -116,13 +182,13 @@ async function lookUntilDone() {
       set(chosen, seen.chosen)
       set(edited, seen.edited)
       // A choice that couldn't be saved is back to what it was, or another window made one.
-      if (JSON.stringify(team()) !== before) refreshPrompts()
+      if (JSON.stringify([team(), beforeNow()]) !== before) refreshPrompts()
       set(problem, '')
       if (!seen.workspace?.isOnThisComputer) continue
       void listModels(seen.workspace.id)
       void followRefiner()
       // Back to where somebody stopped editing.
-      if (isNewPlace && Object.keys(read(drafts)).length) void showPrompts(true)
+      if (isNewPlace && Object.keys(draftsNow()).length) void showPrompts(true)
       isNewPlace = false
     } catch (error) {
       if (mine === visit) set(problem, message(error))
@@ -224,9 +290,10 @@ async function followRefiner() {
   } else if (seen?.state === 'done') {
     set(refining, null)
     // What was written in the meantime stays, and the refined one is a press away.
-    const isUntouched = read(form).task === chat.task
-    set(otherTask, { text: isUntouched ? chat.task : seen.text, isRefined: !isUntouched, model })
-    if (isUntouched) replaceTask(seen.text)
+    const { of = '' } = chat
+    const isUntouched = formNow(of).task === chat.task
+    setOtherTask({ text: isUntouched ? chat.task : seen.text, isRefined: !isUntouched, model }, of)
+    if (isUntouched) replaceTask(seen.text, of)
   } else {
     if (seen) set(refining, { ...chat, state: seen.state })
     nextFollow = setTimeout(followRefiner, 3000)
@@ -255,6 +322,10 @@ export function setup({ subscriptions }: PanelContext) {
         states.clear()
         set(workspace, context ? undefined : null)
         set(run, null)
+        set(tasks, [])
+        set(last, null)
+        set(main, null)
+        set(removing, '')
         forgetHiddenFields()
         set(prompts, null)
         set(asking, null)
@@ -287,9 +358,9 @@ const ifAvailable = (agent: Agent) => (read(available).includes(agent) ? agent :
 
 /** Who does what, with the choices in the form. It's always a team that can start. */
 function team(): Team {
-  const leader = ifAvailable(read(lead))
-  const [A, B] = reviewersFor(leader, read(chosen).reviewers, read(available)) as Agent[]
-  return { lead: leader, reviewers: read(form).reviewers, A, B }
+  const leader = ifAvailable(leadNow())
+  const [A, B] = reviewersFor(leader, chosenNow().reviewers, read(available)) as Agent[]
+  return { lead: leader, reviewers: formNow().reviewers, A, B }
 }
 
 /** Who sits where. */
@@ -301,7 +372,7 @@ function seatsInForm(): { seat: Seat; agent: Agent }[] {
 
 const choices = () => {
   const [{ agent }, ...reviewers] = seatsInForm()
-  return { lead: agent, reviewers: reviewers.map(({ agent }) => agent), goal: read(form).goal, workspaceId: read(workspace)?.id ?? '' }
+  return { lead: agent, reviewers: reviewers.map(({ agent }) => agent), goal: formNow().goal, workspaceId: read(workspace)?.id ?? '' }
 }
 
 /**
@@ -311,16 +382,16 @@ const choices = () => {
 function editsFor(change: Change) {
   const roles: Role[] = change.lead || change.reviewers ? ['lead', 'reviewer'] : ['lead']
   return roles.filter((role) => {
-    const draft = read(drafts)[role]
+    const draft = draftsNow()[role]
     // Whoever pressed Edit and wrote nothing has nothing to lose.
-    return read(edited).includes(role) || (draft !== undefined && draft !== read(originals)[role])
+    return editedNow().includes(role) || (draft !== undefined && draft !== read(originals)[role])
   })
 }
 
 /** The change that waits for an answer, as long as there's still something to lose and somebody can see it. */
 function question() {
   const change = read(asking)
-  const isShown = change && !(change.B && read(form).reviewers !== '2')
+  const isShown = change && !(change.B && formNow().reviewers !== '2')
   return isShown && editsFor(change).length ? change : null
 }
 
@@ -335,7 +406,7 @@ function changeTeam(change: Change) {
 function applyChange(change: Change) {
   const now = team()
   set(asking, null)
-  update(form, (form) => ({ ...form, reviewers: change.reviewers ?? form.reviewers }))
+  changeForm({ reviewers: change.reviewers ?? now.reviewers })
   // Whoever leads from now on can't review any more, so those two trade places.
   const agentFor = (seat: 'A' | 'B') => change[seat] ?? (now[seat] === change.lead ? now.lead : now[seat])
   seat(change.lead ?? now.lead, { A: agentFor('A'), B: agentFor('B') })
@@ -343,6 +414,8 @@ function applyChange(change: Change) {
 }
 
 function seat(leader: Agent, reviewers: { A: Agent; B: Agent }) {
+  const task = own()
+  if (task) return changeOwn(read(queueing), { lead: leader, chosen: { ...task.chosen, reviewers } })
   set(lead, leader)
   if (JSON.stringify(read(chosen).reviewers) !== JSON.stringify(reviewers)) {
     void keepChoice({ ...read(chosen), reviewers }, () => plugin.request('collab.chooseReviewers', reviewers))
@@ -353,6 +426,12 @@ function seat(leader: Agent, reviewers: { A: Agent; B: Agent }) {
 async function replaceEdits(change: Change) {
   const mine = visit
   const roles = editsFor(change)
+  const task = own()
+  if (task) {
+    const original = Object.fromEntries(roles.map((role) => [role, null]))
+    changeOwn(read(queueing), { texts: { ...task.texts, ...original }, drafts: without(task.drafts, roles) })
+    return applyChange(change)
+  }
   const before = read(drafts)
   set(isReplacing, true)
   const failed = await plugin.request('collab.resetPrompts', { roles }).then(() => '', message)
@@ -369,21 +448,28 @@ async function replaceEdits(change: Change) {
 /** Nothing starts before it's clear which texts and which agents it starts with. */
 const isUndecided = () => read(isReplacing) || question() !== null
 
+const without = <T extends object>(object: T, keys: string[]) => Object.fromEntries(Object.entries(object).filter(([key]) => !keys.includes(key))) as T
+
+/** The chat that refines the task in this form. */
+const refiningHere = () => ((read(refining)?.of ?? '') === read(queueing) ? read(refining) : null)
+
 /** Nothing starts while the task is being refined: whoever asked for that wants to start the refined one. */
-const isBusy = () => read(isStarting) || read(isOpeningRefiner) || read(refining) !== null
+const isBusy = () => read(isStarting) || read(isOpeningRefiner) || refiningHere() !== null
 
 async function refine() {
-  const { task } = read(form)
-  if (!task.trim() || isBusy() || isTooLong(task)) return
+  const { task } = formNow()
+  if (!task.trim() || isBusy() || read(refining) || isTooLong(task)) return
   const agent = ifAvailable(read(refiner))
   const workspaceId = read(workspace)?.id ?? ''
+  const of = read(queueing)
+  const ownModels = own() ? { chosen: own()!.chosen } : {}
   set(isOpeningRefiner, true)
   try {
-    const chat = await plugin.request('collab.refine', { workspaceId, task, lead: team().lead, agent }, { timeoutMs: 120_000 })
+    const chat = await plugin.request('collab.refine', { workspaceId, task, lead: team().lead, agent, ...ownModels }, { timeoutMs: 120_000 })
     // The first tab in a plain folder makes it look like another place, until the next look.
     await look()
-    if (read(workspace)?.id === workspaceId) {
-      set(refining, { ...chat, agent, task, state: 'working' })
+    if (read(workspace)?.id === workspaceId && (!of || own(of))) {
+      set(refining, { ...chat, agent, task, state: 'working', of })
       void followRefiner()
     }
   } catch (error) {
@@ -394,11 +480,11 @@ async function refine() {
 
 /** Neither of the two is lost, also when it was changed since. */
 function swapTasks() {
-  const other = read(otherTask)
+  const { task } = formNow()
+  const other = otherNow()
   if (!other) return
-  const { task } = read(form)
   replaceTask(other.text)
-  set(otherTask, task.trim() ? { ...other, text: task, isRefined: !other.isRefined } : null)
+  setOtherTask(task.trim() ? { ...other, text: task, isRefined: !other.isRefined } : null)
 }
 
 /**
@@ -407,14 +493,14 @@ function swapTasks() {
  * then could double the text.
  */
 function taskFields() {
-  const { task } = read(form)
+  const { task } = formNow()
   const fields = read(openFields)
   return fields.length && fields.join('') === task ? fields : fieldsOf(task)
 }
 
-function replaceTask(task: string) {
-  set(openFields, [])
-  update(form, (now) => ({ ...now, task }))
+function replaceTask(task: string, id = read(queueing)) {
+  if (id === read(queueing)) set(openFields, [])
+  changeForm({ task }, id)
 }
 
 function isTooLong(task: string) {
@@ -428,15 +514,15 @@ function write(index: number, text: string) {
   const task = fields.join('')
   set(openFields, fields)
   // From an empty field on, it's another task.
-  if (!read(form).task.trim()) set(otherTask, null)
-  update(form, (now) => ({ ...now, task }))
+  if (!formNow().task.trim()) setOtherTask(null)
+  changeForm({ task })
 }
 
 const offeredBy = (agent: Agent) => read(models)[agent] ?? []
 
 /** The model that this agent would start with, if Orca says which one that is. */
 function modelOf(seat: Seat, agent: Agent) {
-  const model = read(chosen)[seat]?.[agent]?.model
+  const model = chosenNow()[seat]?.[agent]?.model
   return offeredBy(agent).find(({ id, isDefault }) => (model ? id === model : isDefault))
 }
 
@@ -446,14 +532,19 @@ function ultracodeOf(seat: Seat, agent: Agent) {
   const obstacle = read(noModels)[agent] ? 'Off until Orca can list the models.'
     : !model ? (read(isListing) ? 'Orca is still listing the models.' : 'Choose a model that has it.')
     : model.ultracode ? '' : `Not available with ${model.label}.`
-  return { isOn: !obstacle && Boolean(read(chosen)[seat]?.[agent]?.ultracode), obstacle }
+  return { isOn: !obstacle && Boolean(chosenNow()[seat]?.[agent]?.ultracode), obstacle }
 }
+
+const withUltracode = () => seatsInForm().filter(({ seat, agent }) => agent === 'claude' && ultracodeOf(seat, agent).isOn).map(({ seat }) => seat)
+
+/** The same key and the same button for both. */
+const submit = () => (own() ? queue() : start())
 
 async function start() {
   const { task } = read(form)
   if (!task.trim() || isBusy() || isUndecided() || isTooLong(task)) return
-  const ultracode = seatsInForm().filter(({ seat, agent }) => agent === 'claude' && ultracodeOf(seat, agent).isOn).map(({ seat }) => seat)
-  const request = { ...choices(), task, ultracode }
+  const failed = read(insteadOf)
+  const request = { ...choices(), task, ultracode: withUltracode(), ...(failed ? { insteadOf: failed } : {}) }
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
   try {
@@ -462,6 +553,8 @@ async function start() {
     // The form on screen may belong to another workspace by now.
     if (isStillHere()) {
       set(run, started)
+      set(shown, '')
+      set(insteadOf, '')
       forgetHiddenFields()
       // What was written since then is for the next task.
       if (read(form).task === task) set(form, EMPTY_FORM)
@@ -482,6 +575,51 @@ async function start() {
   set(isStarting, false)
 }
 
+/**
+ * What was chosen about its start, as long as that still goes for the task before. Whoever lets one task be merged
+ * hasn't said that about another one, or about what somebody changed it to, so then that's all open again.
+ */
+const chosenFor = (task: Queued, before: Before) => (isStillFor(task, before) ? task : START)
+const isStillFor = (task: Queued, before: Before) => stillGoFor(task, { id: task.after, version: task.version }, before)
+/** When it starts and from where. These always go together, whatever was chosen first. */
+const startOf = (task: Queued, before: Before) => fitting(chosenFor(task, before), before.goal, task.goal) as QueueChoices
+
+/** Prompts that somebody is still editing for this task, or that are just being checked. They would be gone with the form. */
+const hasUnsaved = () => Object.entries(own()?.drafts ?? {}).some(([role, text]) => text !== read(prompts)?.find((prompt) => prompt.role === role)?.text)
+
+/** What makes a task in the queue different from a new one. */
+const queueSettings = (task: Queued, before: Before) => ({ ...startOf(task, before), after: before.id, version: before.version, chosen: task.chosen, texts: task.texts })
+
+/** Adds the task in the form to the queue, or saves what was changed about it. */
+async function queue() {
+  const id = read(queueing)
+  const task = own()
+  const before = beforeNow()
+  if (!task?.task.trim() || !before || isBusy() || isUndecided() || hasUnsaved()) return
+  const request = { ...choices(), ...queueSettings(task, before), task: task.task, ultracode: withUltracode(), ...(id === NEW ? {} : { runId: id }) }
+  if (isTooLong(JSON.stringify(request))) return
+  const isStillHere = () => read(workspace)?.id === request.workspaceId
+  set(isStarting, true)
+  try {
+    await plugin.request('collab.queue', request, { timeoutMs: 120_000 })
+    if (isStillHere()) {
+      // What was written since then is for the next task.
+      if (id !== NEW || own(NEW)?.task === task.task) forgetForm(id)
+      if (read(queueing) === id) openForm('')
+      await look()
+    }
+  } catch (error) {
+    if (isStillHere()) {
+      // What it waits for can be another task by now.
+      await look()
+      set(problem, message(error))
+      listedFor = ''
+      void listModels(request.workspaceId)
+    }
+  }
+  set(isStarting, false)
+}
+
 /** After everything that changes what the agents would get. */
 function refreshPrompts() {
   if (read(prompts)) void showPrompts(true)
@@ -493,12 +631,14 @@ async function showPrompts(isOpen: boolean) {
   set(prompts, isOpen ? (read(prompts) ?? []) : null)
   if (!isOpen) return
   try {
-    const found = await plugin.request('collab.prompts', choices())
+    const task = own()
+    const before = beforeNow()
+    const found = await plugin.request('collab.prompts', { ...choices(), ...(task && before ? { queue: queueSettings(task, before) } : {}) })
     // Closed in the meantime, or asked again with other choices.
     if (mine !== promptsAsked) return
     set(prompts, found)
     set(originals, Object.fromEntries(found.map(({ role, original }) => [role, original])))
-    set(edited, found.filter(({ isOwn }) => isOwn).map(({ role }) => role))
+    if (!task) set(edited, found.filter(({ isOwn }) => isOwn).map(({ role }) => role))
   } catch (error) {
     if (mine !== promptsAsked) return
     set(prompts, null)
@@ -519,29 +659,45 @@ function edit(role: Role, text: string | undefined) {
 }
 
 function setDraft(role: Role, text: string | undefined) {
-  update(drafts, ({ [role]: _, ...others }) => (text === undefined ? others : { ...others, [role]: text }))
+  const change = (now: Drafts) => ({ ...without(now, [role]), ...(text === undefined ? {} : { [role]: text }) })
+  const task = own()
+  if (task) changeOwn(read(queueing), { drafts: change(task.drafts) })
+  else update(drafts, change)
   update(refused, (now) => ({ ...now, [role]: '' }))
 }
 
 async function savePrompt(role: Role) {
-  const text = read(drafts)[role] ?? ''
+  const text = draftsNow()[role] ?? ''
+  const id = read(queueing)
+  const mine = visit
+  const isStillOpen = () => mine === visit && id === read(queueing)
   try {
-    await plugin.request('collab.changePrompt', { role, text })
+    if (id) {
+      const kept = await plugin.request('collab.checkPrompt', { role, text })
+      const task = own(id)
+      if (mine !== visit || !task) return
+      changeOwn(id, { texts: { ...task.texts, [role]: kept } })
+    } else await plugin.request('collab.changePrompt', { role, text })
   } catch (error) {
-    return update(refused, (now) => ({ ...now, [role]: message(error) }))
+    return isStillOpen() ? update(refused, (now) => ({ ...now, [role]: message(error) })) : undefined
   }
-  // A look that's on its way doesn't know that yet. If it's the original again, the prompts say so.
-  lookAgain = true
-  update(edited, (now) => [...now.filter((other) => other !== role), role])
+  if (!id) {
+    // A look that's on its way doesn't know that yet. If it's the original again, the prompts say so.
+    lookAgain = true
+    update(edited, (now) => [...now.filter((other) => other !== role), role])
+  }
+  if (!isStillOpen()) return
   await showPrompts(true)
   // Somebody may have gone on typing.
-  if (read(drafts)[role] === text) setDraft(role, undefined)
+  if (isStillOpen() && draftsNow()[role] === text) setDraft(role, undefined)
 }
 
 /** What isn't in `change` stays as it is. */
 async function chooseModel(seat: Seat, agent: Agent, change: Partial<ModelChoice>) {
-  const { model, effort, ultracode } = { model: '', effort: '', ...read(chosen)[seat]?.[agent], ...change }
+  const { model, effort, ultracode } = { model: '', effort: '', ...chosenNow()[seat]?.[agent], ...change }
   const choice: ModelChoice = { model, effort, ...(ultracode ? { ultracode } : {}) }
+  const task = own()
+  if (task && seat !== 'refiner') return changeOwn(read(queueing), { chosen: { ...task.chosen, [seat]: { ...task.chosen[seat], [agent]: choice } } })
   const now = read(chosen)
   await keepChoice({ ...now, [seat]: { ...now[seat], [agent]: choice } }, () => plugin.request('collab.choose', { seat, agent, ...choice }))
 }
@@ -586,7 +742,16 @@ async function letGoOn(runId: string, stops: string[]) {
   if (failed) set(problem, failed)
 }
 
-function newTask({ id, retry }: View) {
+/** For another try when the panel knows no task here any more, so there's none with a New task button. */
+function startAsNew() {
+  set(insteadOf, '')
+  void start()
+}
+
+async function newTask({ id, retry: request, isFromQueue }: View) {
+  // One from the queue goes back there instead.
+  const retry = isFromQueue ? null : request
+  set(insteadOf, retry ? id : '')
   // The form is empty after a start. If it isn't, the person has already changed the task.
   if (retry && !read(form).task.trim()) {
     const { task, goal, lead, reviewers: [A, B = team().B] } = retry
@@ -596,7 +761,12 @@ function newTask({ id, retry }: View) {
     set(asking, null)
     refreshPrompts()
   }
-  set(dismissed, id)
+  // The form says what's still going here, so it has to know about the newest one.
+  if (read(shown)) {
+    set(shown, '')
+    await look()
+  }
+  set(dismissed, read(run)?.id ?? id)
 }
 
 function showRun() {
@@ -604,10 +774,74 @@ function showRun() {
   forgetHiddenFields()
 }
 
+function showTask(id: string) {
+  const newest = read(tasks).filter(({ isQueued }) => !isQueued).at(-1)
+  set(shown, id === newest?.id ? '' : id)
+  set(removing, '')
+  void look()
+}
+
+/** Everything that's only about the form from before goes away. */
+function openForm(id: string) {
+  set(queueing, id)
+  set(openFields, [])
+  set(asking, null)
+  set(refused, {})
+  void showPrompts(Object.keys(draftsNow()).length > 0 && id !== '')
+}
+
+function forgetForm(id: string) {
+  update(queued, (now) => without(now, [id]))
+  if (read(refining)?.of === id) set(refining, null)
+}
+
+/** The form for one more task. It starts with what every new task has now, unless somebody was writing one already. */
+function queueNewTask() {
+  if (!own(NEW)?.task.trim()) {
+    changeOwn(NEW, { ...EMPTY_FORM, ...START, after: read(last)?.id ?? '', version: read(last)?.version ?? '', lead: read(lead), chosen: without(read(chosen), ['refiner']), texts: {}, drafts: {}, otherTask: null })
+  }
+  openForm(NEW)
+}
+
+async function changeQueued({ id }: View) {
+  const mine = visit
+  const found = await plugin.request('collab.queued', { runId: id }).catch(message)
+  if (mine !== visit) return
+  if (typeof found === 'string') return set(problem, found)
+  const { reviewers, chosen, ...others } = found
+  const [A, B = chosen.reviewers?.B ?? A] = reviewers
+  changeOwn(id, { ...others, reviewers: String(reviewers.length), chosen: { ...chosen, reviewers: { A, B } }, drafts: {}, otherTask: null })
+  openForm(id)
+}
+
+/** What's written for a new one is still there the next time. Changes to one in the queue are gone. */
+function leaveForm() {
+  const id = read(queueing)
+  if (id !== NEW) forgetForm(id)
+  openForm('')
+}
+
+/** Asks the worker to do something with a task in the queue, and shows the one that it answers with. */
+async function changeQueue(request: () => Promise<{ id: string } | null>) {
+  if (read(isResuming)) return
+  const mine = visit
+  set(isResuming, true)
+  let failed = ''
+  const answer = await request().catch((error) => void (failed = message(error)))
+  if (mine === visit) {
+    if (!failed) set(shown, answer?.id ?? '')
+    set(removing, '')
+    await look()
+    // After the look, which takes older problems away.
+    if (failed) set(problem, failed)
+  }
+  set(isResuming, false)
+}
+
 // ---- What it looks like --------------------------------------------------------------------------
 
 function ModelLists({ seat, agent, who }: { seat: Seat; agent: Agent; who: string }) {
-  const { model = '', effort = '' } = read(chosen)[seat]?.[agent] ?? {}
+  const { model = '', effort = '' } = chosenNow()[seat]?.[agent] ?? {}
   // Reviewer B is right below A, so with the same agent once is enough.
   const trouble = seat === 'B' && team().A === agent ? '' : read(noModels)[agent]
   const offered = offeredBy(agent)
@@ -671,7 +905,7 @@ function Question({ about }: { about: keyof Team }) {
   const change = question()
   if (!change || !(about in change)) return null
   const roles = editsFor(change)
-  const isPair = (change.reviewers ?? read(form).reviewers) === '2'
+  const isPair = (change.reviewers ?? formNow().reviewers) === '2'
   const whose = roles.map((role) => `the ${role === 'lead' ? 'lead' : isPair ? 'reviewers' : 'reviewer'}`).join(' and ')
   const [text, it, original] = roles.length > 1 ? ['texts', 'them', 'originals'] : ['text', 'it', 'original']
   const what = change.lead ? `${AGENTS[change.lead]} as the lead`
@@ -679,7 +913,7 @@ function Question({ about }: { about: keyof Team }) {
     : `${AGENTS[(change.A ?? change.B) as Agent]} as ${isPair ? `reviewer ${about}` : 'the reviewer'}`
   return (
     <Callout tone="warning" title={`Replace the ${text} you edited?`}>
-      <Text>{`You edited the ${text} for ${whose}. With ${what}, the ${original} would replace ${it}, and your edits would be gone for every new task. If you keep ${it}, check that ${it === 'it' ? 'it still fits' : 'they still fit'}.`}</Text>
+      <Text>{`You edited the ${text} for ${whose}. With ${what}, the ${original} would replace ${it}, and your edits would be gone for ${own() ? 'this' : 'every new'} task. If you keep ${it}, check that ${it === 'it' ? 'it still fits' : 'they still fit'}.`}</Text>
       <Row gap="sm" wrap>
         <Button disabled={read(isReplacing)} onPress={() => replaceEdits(change)}>{`Use ${original}`}</Button>
         <Button disabled={read(isReplacing)} onPress={() => applyChange(change)}>Keep mine</Button>
@@ -711,9 +945,9 @@ const rowsFor = (task: string) =>
 
 /** Below the task, and only one row until somebody wants more. */
 function RefineRow() {
-  const chat = read(refining)
+  const chat = refiningHere()
   const agent = ifAvailable(read(refiner))
-  const other = read(otherTask)
+  const other = otherNow()
   if (chat || read(isOpeningRefiner)) {
     const name = AGENTS[chat?.agent ?? agent]
     return (
@@ -732,7 +966,8 @@ function RefineRow() {
           size="sm"
           icon="lightbulb"
           tooltip={`${AGENTS[agent]} rewrites it for the model that leads. You can undo it.`}
-          disabled={!read(form).task.trim() || read(isStarting)}
+          // One at a time, also when the other one is for another form.
+          disabled={!formNow().task.trim() || read(isStarting) || read(refining) !== null}
           onPress={refine}
         >
           Refine prompt
@@ -752,12 +987,12 @@ function RefineRow() {
 }
 
 function PromptEditor({ role, original }: { role: Role; original: string }) {
-  const draft = read(drafts)[role] ?? ''
+  const draft = draftsNow()[role] ?? ''
   const refusal = read(refused)[role]
   return (
     <Stack gap="sm">
       <Text muted size="xs">
-        {"Every new task will use this text. Each {{word}} is filled in when a task starts. What's between {{#if …}} and {{/if}} is only there when it applies."}
+        {`${own() ? 'Only this task' : 'Every new task'} will use this text. Each {{word}} is filled in when a task starts. What's between {{#if …}} and {{/if}} is only there when it applies.`}
       </Text>
       <Textarea
         label={`Text for the ${role}`}
@@ -780,8 +1015,8 @@ function PromptEditor({ role, original }: { role: Role; original: string }) {
 
 function PromptSection({ prompt }: { prompt: Prompt }) {
   const { role, text, original, isOwn, results, problem } = prompt
-  const isEditing = read(drafts)[role] !== undefined
-  const name = role === 'lead' ? 'Lead' : read(form).reviewers === '2' ? 'Reviewers' : 'Reviewer'
+  const isEditing = draftsNow()[role] !== undefined
+  const name = role === 'lead' ? 'Lead' : formNow().reviewers === '2' ? 'Reviewers' : 'Reviewer'
   const view = (result: Prompt['results'][number]) => (
     <CodeView label={`${result.name} prompt`} code={result.text} language="markdown" lineNumbers={false} wrap maxHeight="lg" />
   )
@@ -802,19 +1037,125 @@ function PromptSection({ prompt }: { prompt: Prompt }) {
   )
 }
 
+/** Orca never breaks a word in what a choice means, so a long name isn't in there. */
+const isShort = (branch: string) => branch.length <= 25
+const nameOr = (branch: string | null | undefined, other: string) => (branch && isShort(branch) ? branch : other)
+
+/** When it can start, and what it starts from. What doesn't go together can't be chosen, and says why. */
+function StartOfQueued({ of: task, before }: { of: Queued; before: Before }) {
+  const { when, from, merge, deleteBranch } = startOf(task, before)
+  const defaultBranch = nameOr(read(main), 'the default branch')
+  const change = (choices: Partial<QueueChoices>) => {
+    changeOwn(read(queueing), { ...(isStillFor(task, before) ? {} : START), ...choices, after: before.id, version: before.version })
+    refreshPrompts()
+  }
+  const isPlan = before.goal === 'plan'
+  const isMerged = when === 'merged'
+  const finished = isPlan ? 'Its plan is approved.' : before.goal === 'pr' ? 'Approved, with its pull request ready and the checks passed.' : 'Approved, and the checks passed.'
+  const merged = isPlan ? "A plan has no pull request." : !canBeMerged(before.goal) ? "It has no pull request, because there's no remote."
+    : `Into ${defaultBranch}${before.goal === 'pr' ? '' : ', if its branch has one'}. Anybody can do that, also outside Orca.`
+  return (
+    <>
+      <Stack gap="xs">
+        <RadioGroup
+          label="Start it"
+          value={when}
+          options={[
+            { value: 'finished', label: 'When the task before is finished', description: finished },
+            { value: 'merged', label: 'When its pull request is merged too', description: merged, disabled: !canBeMerged(before.goal) }
+          ]}
+          onChange={(value) => change({ when: value as QueueChoices['when'] })}
+        />
+        {isMerged ? (
+          <>
+            <Switch label="Merge it for me" checked={merge} onChange={(merge) => change({ merge })} />
+            <Text muted size="xs">{merge ? `As soon as it is finished and GitHub allows it, the way this repository usually merges.${before.goal === 'pr' ? '' : ' Only if it was there when the task was approved.'}` : 'Nothing is merged from here.'}</Text>
+            {canBeDeleted(before.goal, task.goal) ? (
+              <>
+                <Switch label="Delete its branch after that" checked={deleteBranch} onChange={(deleteBranch) => change({ deleteBranch })} />
+                <Text muted size="xs">{deleteBranch ? 'On GitHub and here, unless it has newer commits or was there before that task.' : "It isn't deleted from here. GitHub does it if the repository is set that way."}</Text>
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </Stack>
+      <RadioGroup
+        label="Start from"
+        value={from}
+        options={[
+          {
+            value: 'default',
+            label: `The latest ${nameOr(read(main), 'default branch')}`,
+            description: isMerged ? 'With the merged work in it.' : isPlan ? 'The agents get the plan either way.' : 'Without that work. Its branch and pull request stay as they are.'
+          },
+          {
+            value: 'previous',
+            label: isPlan ? 'The branch that the plan is about' : 'The branch of the task before',
+            description: isMerged ? `After the merge, that work is in ${defaultBranch}.` : [before.branch && isShort(before.branch) ? `Now that's ${before.branch}.` : '', isPlan ? '' : 'On top of that work, without merging it.'].filter(Boolean).join(' ') || undefined,
+            disabled: isMerged
+          }
+        ]}
+        onChange={(value) => change({ from: value as QueueChoices['from'] })}
+      />
+    </>
+  )
+}
+
+/** What each ending means. In the queue, that depends on where the task starts. */
+function endingsFor(before: Before | null) {
+  // A folder without a branch can have several repositories inside. A long name is only at the top of the panel.
+  const branch = read(workspace)?.branch
+  let pullRequest = "Or a local branch, if there's no remote."
+  let place = branch ? nameOr(branch, 'this branch') : "each repository's current branch"
+  let update = ' An open pull request is updated too.'
+  const task = own()
+  if (task && before) {
+    const isOnTop = startOf(task, before).from === 'previous'
+    const previous = nameOr(before.branch, 'that branch')
+    if (isOnTop) pullRequest = `From a new branch on top of ${previous}, into ${previous}.`
+    place = isOnTop ? previous : `${nameOr(read(main), 'the default branch')} itself`
+    if (!isOnTop) update = ''
+  }
+  return [
+    { value: 'pr', label: 'A pull request', description: pullRequest },
+    { value: 'current-branch', label: 'Commits on this branch', description: `Pushed to ${place} before the review is over, if there's a remote.${update}` },
+    { value: 'plan', label: 'A plan only', description: 'Nothing in your project changes.' }
+  ]
+}
+
+/** What it is about, and that it's for later. */
+function HeadOfQueued({ of: task, before }: { of: Queued; before: Before | null }) {
+  const isNew = read(queueing) === NEW
+  return (
+    <>
+      <Stack gap="xs">
+        <Heading level={2}>{isNew ? 'Queue a new task' : 'Change a task in the queue'}</Heading>
+        {before ? <Text muted size="xs">{`Nothing starts now. It waits for "${before.title}", and then it starts on its own.`}</Text> : null}
+      </Stack>
+      {before && !isStillFor(task, before) ? <Text size="sm">What it waits for has changed, so choose again when it starts and from where.</Text> : null}
+      {before ? null : (
+        <Callout tone="warning" title={isNew ? "There's nothing to wait for" : "This can't be changed any more"}>
+          <Text>{isNew ? 'No task has started here yet. Go back, and start this one as a new task.' : 'It has started, or it was removed, or what it waited for is gone. What you wrote is still here, so you can copy it.'}</Text>
+        </Callout>
+      )}
+    </>
+  )
+}
+
 function Form({ last }: { last: View | null }) {
-  const { task, reviewers, goal } = read(form)
+  const { task, reviewers, goal } = formNow()
+  const queuedTask = own()
+  const isForQueue = queuedTask !== undefined
+  const isNew = read(queueing) === NEW
+  const before = isForQueue ? beforeNow() : null
   const fields = taskFields()
   const { lead: leader, A, B } = team()
   const others = canReview(leader, read(available)) as Agent[]
   const isPair = reviewers === '2'
-  // A folder without a branch can have several repositories inside. A long name is only at the top of the
-  // panel, because Orca never breaks a word in what a choice means.
-  const branch = read(workspace)?.branch
-  const place = !branch ? "each repository's current branch" : branch.length > 25 ? 'this branch' : branch
+  const start = isForQueue ? (isNew ? ['Add to the queue', 'Adding…'] : ['Save changes', 'Saving…']) : ['Start', 'Starting…']
   return (
     <Stack gap="md">
-      {last && (!last.isOver || last.mayStillWork) ? (
+      {isForQueue ? <HeadOfQueued of={queuedTask} before={before} /> : last && (!last.isOver || last.mayStillWork) ? (
         <Callout tone="warning" title={last.mayStillWork ? 'Another task may still be going here' : 'Another task is still going here'}>
           <Text>Two at once would change the same files.</Text>
           <Row><Button onPress={showRun}>Show it</Button></Row>
@@ -831,26 +1172,19 @@ function Form({ last }: { last: View | null }) {
             // same field, so everything around it has a key: a message above it must not make it a new one.
             value={field.length > LONGEST_TEXT ? undefined : field}
             onChange={(text) => write(index, text)}
-            onSubmit={start}
+            onSubmit={submit}
           />
         ))}
         {fields.length > 1 ? <Text muted size="xs">{`This is long, so it's in ${fields.length} fields. The agents get it as one text.`}</Text> : null}
         <RefineRow />
       </Stack>
+      {queuedTask && before ? <StartOfQueued of={queuedTask} before={before} /> : null}
       <RadioGroup
         label="Finish with"
         value={goal}
-        options={[
-          { value: 'pr', label: 'A pull request', description: "Or a local branch, if there's no remote." },
-          {
-            value: 'current-branch',
-            label: 'Commits on this branch',
-            description: `Pushed to ${place} before the review is over, if there's a remote. An open pull request is updated too.`
-          },
-          { value: 'plan', label: 'A plan only', description: 'Nothing in your project changes.' }
-        ]}
+        options={endingsFor(before)}
         onChange={(value) => {
-          update(form, (now) => ({ ...now, goal: value }))
+          changeForm({ goal: value })
           refreshPrompts()
         }}
       />
@@ -871,11 +1205,19 @@ function Form({ last }: { last: View | null }) {
       />
       {isPair ? <SeatRow seat="B" agent={B} agents={others} name="Reviewer B" who="reviewer B" label="Who is reviewer B" note="with a different focus than A" /> : null}
       <Row gap="sm">
-        <Button variant="solid" tone="accent" icon="play" disabled={!task.trim() || isBusy() || isUndecided()} onPress={start}>{read(isStarting) ? 'Starting…' : 'Start'}</Button>
+        <Button
+          variant="solid" tone="accent" icon={isForQueue ? (isNew ? 'add' : 'check') : 'play'}
+          disabled={!task.trim() || isBusy() || isUndecided() || hasUnsaved() || (isForQueue && !before)}
+          onPress={submit}
+        >
+          {start[read(isStarting) ? 1 : 0]}
+        </Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
+      {hasUnsaved() ? <Text size="sm">Save or cancel the text you're editing below first.</Text> : null}
       <Text muted size="xs">
-        {`Opens ${isPair ? 'three' : 'two'} chat tabs here: the lead in front, and the ${isPair ? 'reviewers' : 'reviewer'} behind it.`}
+        {isForQueue ? `When its turn comes, it opens ${isPair ? 'three' : 'two'} chat tabs here, behind the one you're in. The tabs of the other tasks stay open.`
+          : `Opens ${isPair ? 'three' : 'two'} chat tabs here: the lead in front, and the ${isPair ? 'reviewers' : 'reviewer'} behind it.`}
       </Text>
       <Collapsible title="See and edit the prompts" open={read(prompts) !== null} onChange={showPrompts}>
         <Stack gap="sm">
@@ -883,15 +1225,20 @@ function Form({ last }: { last: View | null }) {
           {read(prompts)?.map((prompt) => <PromptSection key={prompt.role} prompt={prompt} />)}
         </Stack>
       </Collapsible>
-      <Collapsible title="Start from a chat instead">
-        <Stack gap="sm">
-          <Switch label="Slash command" checked={read(hasCommand)} onChange={switchCommand} />
-          <Text muted size="xs">
-            {`In a new chat, type /adversarial-collab (Claude Code${read(available).includes('antigravity') ? ' and Antigravity' : ''}) or $adversarial-collab (Codex) and what you want done. That chat leads, and it can use the images you paste.`}
-          </Text>
-        </Stack>
-      </Collapsible>
-      {last?.isOver && !last.mayStillWork ? <Button onPress={showRun}>Back to the last task</Button> : null}
+      {isForQueue ? <Button onPress={leaveForm}>{isNew ? 'Back' : 'Back without saving'}</Button> : (
+        <>
+          <Collapsible title="Start from a chat instead">
+            <Stack gap="sm">
+              <Switch label="Slash command" checked={read(hasCommand)} onChange={switchCommand} />
+              <Text muted size="xs">
+                {`In a new chat, type /adversarial-collab (Claude Code${read(available).includes('antigravity') ? ' and Antigravity' : ''}) or $adversarial-collab (Codex) and what you want done. That chat leads, and it can use the images you paste.`}
+              </Text>
+            </Stack>
+          </Collapsible>
+          {last?.isOver && !last.mayStillWork ? <Button onPress={showRun}>Back to the last task</Button> : null}
+          {!last && read(insteadOf) && read(problem) ? <Button onPress={startAsNew}>Start it as a new task</Button> : null}
+        </>
+      )}
     </Stack>
   )
 }
@@ -938,15 +1285,94 @@ function RoundReviews({ of: view, round }: { of: View; round: Round }) {
   )
 }
 
+/** Only when there's more than one to choose from. */
+function Tasks({ id }: { id: string }) {
+  const all = read(tasks)
+  if (all.length < 2) return null
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>Tasks</Heading>
+      <List label="Tasks">
+        {all.map((task, index) => (
+          <ListItem key={task.id} current={task.id === id} onPress={() => showTask(task.id)}>
+            <Row justify="between" wrap>
+              <Text>{`${index + 1}. ${task.title}`}</Text>
+              <Badge tone={task.tone}>{task.text}</Badge>
+            </Row>
+            {task.note ? <Text muted size="xs">{task.note}</Text> : null}
+          </ListItem>
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
+/** A task that waits: for what, and what was chosen for it. */
+function InQueue({ of: view }: { of: View }) {
+  if (!view.queued) return null
+  const { waiting, choices } = view.queued
+  return (
+    <>
+      <Callout title={view.state.text === 'Next' ? 'Next in the queue' : 'In the queue'}><Text>{waiting}</Text></Callout>
+      <KeyValue label="What was chosen for it" items={choices} />
+      <RemoveRow of={view}><Button icon="edit" disabled={read(isResuming)} onPress={() => changeQueued(view)}>Edit</Button></RemoveRow>
+    </>
+  )
+}
+
+/** It asks first, because what somebody wrote is gone then. */
+function RemoveRow({ of: { id }, children }: { of: View; children: unknown }) {
+  const isAsking = read(removing) === id
+  return (
+    <Stack gap="xs">
+      {isAsking ? <Text size="sm">Remove it? What you wrote for it is gone then.</Text> : null}
+      <Row gap="sm" wrap>
+        {isAsking ? (
+          <>
+            <Button tone="danger" disabled={read(isResuming)} onPress={() => changeQueue(() => plugin.request('collab.cancel', { runId: id }))}>Remove it</Button>
+            <Button onPress={() => set(removing, '')}>Keep it</Button>
+          </>
+        ) : (
+          <>
+            {children}
+            <Button icon="delete" disabled={read(isResuming)} onPress={() => set(removing, id)}>Remove from the queue</Button>
+          </>
+        )}
+      </Row>
+    </Stack>
+  )
+}
+
+/** What somebody can do next. A task that couldn't start comes first, because the others wait for it. */
+function Next({ of: view }: { of: View }) {
+  const { id, retry, mayStillWork, isFromQueue } = view
+  const again = (isSure: boolean) => changeQueue(() => plugin.request('collab.again', { runId: id, isSure }, { timeoutMs: 120_000 }))
+  if (retry && !mayStillWork) {
+    if (!isFromQueue) return <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
+    return <RemoveRow of={view}><Button variant="solid" tone="accent" disabled={read(isResuming)} onPress={() => again(false)}>Try again</Button></RemoveRow>
+  }
+  return (
+    <>
+      {retry && isFromQueue ? <Button disabled={read(isResuming)} onPress={() => again(true)}>Its lead isn't working. Start it again</Button> : null}
+      <Row gap="sm" wrap>
+        <Button onPress={() => newTask(view)}>New task</Button>
+        <Button onPress={queueNewTask}>Queue a new task</Button>
+      </Row>
+    </>
+  )
+}
+
 /** First how things are and what to do, then the details. The reviews are only there after the end, and then they say more than the agents. */
 function Progress({ of: view }: { of: View }) {
-  const { id, title, startedAt, isApproved, notices, stops, rounds, pullRequests, plan, retry, mayStillWork } = view
+  const { id, title, startedAt, isApproved, notices, stops, rounds, pullRequests, builtOn, queued, plan } = view
   return (
     <Stack gap="md">
+      <Tasks id={id} />
       <Stack gap="xs">
         <Heading level={2}>{title}</Heading>
-        <Text muted size="xs">Started <RelativeTime muted at={startedAt} /></Text>
+        <Text muted size="xs">{queued ? 'Added' : 'Started'} <RelativeTime muted at={startedAt} /></Text>
       </Stack>
+      <InQueue of={view} />
       {notices.map(({ tone, title, text }) => (
         // Orca's own icon for a success is a light bulb.
         <Callout key={title} tone={tone} title={title} icon={tone === 'success' ? 'check' : undefined}><Text>{text}</Text></Callout>
@@ -956,6 +1382,12 @@ function Progress({ of: view }: { of: View }) {
         // Until it's approved, it's something to look at and not the next step.
         <Button key={url} variant={isApproved ? 'solid' : 'outline'} tone={isApproved ? 'accent' : 'neutral'} icon="open-external" onPress={() => shell.openExternal(url)}>{label}</Button>
       ))}
+      {builtOn.map(({ text, url }) => (
+        <Stack key={text} gap="xs">
+          <Text size="sm">{text}</Text>
+          {url ? <Row><Button size="sm" icon="open-external" onPress={() => shell.openExternal(url)}>Open that one</Button></Row> : null}
+        </Stack>
+      ))}
       {plan ? <Collapsible title="The approved plan"><Markdown content={plan} /></Collapsible> : null}
       {rounds.length ? (
         <Stack gap="xs">
@@ -964,9 +1396,7 @@ function Progress({ of: view }: { of: View }) {
         </Stack>
       ) : null}
       <Agents of={view} />
-      {retry && !mayStillWork
-        ? <Button variant="solid" tone="accent" onPress={() => newTask(view)}>Try again</Button>
-        : <Button onPress={() => newTask(view)}>New task</Button>}
+      <Next of={view} />
     </Stack>
   )
 }
@@ -1007,7 +1437,7 @@ export default function Panel() {
           <Row><Button onPress={checkAgain}>{here ? 'OK' : 'Check again'}</Button></Row>
         </Callout>
       ) : null}
-      {isFormShown() ? <Form key="form" last={view} /> : here && view ? <Progress of={view} /> : read(problem) ? null : <Skeleton lines={6} />}
+      {isFormShown() ? <Form key={`form ${read(queueing)}`} last={view} /> : here && view ? <Progress of={view} /> : read(problem) ? null : <Skeleton lines={6} />}
       {here ? <OtherPauses shown={isFormShown() ? undefined : view?.id} /> : null}
     </Stack>
   )
