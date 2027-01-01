@@ -876,6 +876,42 @@ describe('the review of work that builds on another task', { concurrency: 6 }, (
     })
   }
 
+  test('nor does history that this folder only got later', async () => {
+    const from = newProject()
+    const remote = git(from, 'remote', 'get-url', 'origin')
+    git(from, 'switch', '-qc', 'release')
+    commit(from, 'release.js', 'export {}\n')
+    git(from, 'push', '-q', 'origin', 'release')
+    git(from, 'switch', '-q', 'main')
+    git(from, 'merge', '-q', 'release')
+    commit(from, 'main.js', 'export {}\n')
+    git(from, 'push', '-q', 'origin', 'main')
+    // Only the newest commit of each branch, as some do with a big project.
+    const folder = join(newFolder(), 'shallow')
+    git(from, 'clone', '-q', '--depth', '1', '--no-single-branch', `file:///${remote.replace(/^\//, '')}`, folder)
+    git(folder, 'remote', 'set-url', 'origin', remote)
+    git(folder, 'switch', '-q', 'release')
+    const { orca, hub, first, add, waiting, started, planned } = await newQueue({ folder, goal: 'plan' })
+    const second = await add({ task: 'Two', from: 'previous' })
+    const third = await add({ task: 'Three', when: 'merged', merge: true })
+    await planned(first)
+    await started(second)
+    git(folder, 'switch', '-qc', 'b')
+    commit(folder, 'b.js', 'export {}\n')
+    git(folder, 'push', '-qu', 'origin', 'b')
+    hub.open('b', 'main', { isDraft: false })
+    const check = () => review(second, { orca })
+    const refused = /Your pull request goes into main, but the user wants it to go into release\./
+    await assert.rejects(check(), refused)
+    git(folder, 'fetch', '-q', '--unshallow', 'origin')
+    await assert.rejects(check(), refused, 'now it has all of it')
+    hub.set('b', { base: 'release' })
+    assert.match(await check(), /^APPROVED/)
+    hub.set('b', { base: 'main' })
+    assert.equal(await waiting(third), 'The pull request of "Two" goes into main now, and what it builds on is in release. It has to go there.')
+    assert.deepEqual(hub.asked(), [])
+  })
+
   test('a branch below that is gone says so, unless it was merged', async () => {
     const { folder, hub, a, check, push } = await onTop()
     git(folder, 'switch', '-qc', 'b')

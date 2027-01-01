@@ -467,21 +467,12 @@ const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>
 
 /**
  * What a task keeps about the branch that it builds on. Without a pull request, only the address says later which
- * repository that is, also when the remote leads somewhere else by then. `mainWithout` is the default branch when that
- * didn't have everything in it from the start. Only then it says something that it has it later.
+ * repository that is, also when the remote leads somewhere else by then.
  */
 export async function parentToKeep(folder, onto) {
   if (onto.pullRequest) return onto
-  const { remote } = onto
-  const { main, hasIt } = await lookAtMain(folder, remote, onto.commit)
-  const its = remote && (await remotesOf(folder)).find(({ name }) => name === remote)
-  return { ...onto, mainWithout: hasIt ? null : main, address: its ? withoutSecrets(await addressOf(folder, its)) : undefined }
-}
-
-/** The default branch right now, and whether it has this commit. */
-async function lookAtMain(folder, remote, commit) {
-  const main = await mainOn(folder, remote)
-  return { main, hasIt: Boolean(main) && (await contains(folder, await latestOf(folder, remote, main), commit)) }
+  const its = onto.remote && (await remotesOf(folder)).find(({ name }) => name === onto.remote)
+  return { ...onto, address: its ? withoutSecrets(await addressOf(folder, its)) : undefined }
 }
 
 /** The remote that leads to where that branch is, whatever it's called now, or null when none does. */
@@ -494,7 +485,8 @@ async function remoteWith(folder, { pullRequest, address }) {
 /**
  * Whether this commit still builds on the branch it was made from, which is another task's. `tip` is that
  * branch's newest commit when it does. Once that branch was merged, the one that it went into takes its place, so a
- * pull request can go there. Otherwise `trouble` says what's wrong, and `target` where the pull request should go.
+ * pull request can go there. Only a pull request says that for sure. Without one, it counts when that branch is gone and
+ * the default one has its work. Otherwise `trouble` says what's wrong, and `target` where the pull request should go.
  * `into` is where it goes now, and `url` its link, if there is one. All of it is about the repository where that
  * branch is. Another one, like the one that a fork came from, can have branches with the same names.
  */
@@ -508,9 +500,7 @@ export async function lookAtParent(folder, { onto, commit, into, url }) {
   const goesTo = (branches) => !into || (!isForeign && branches.includes(into))
   const isRight = goesTo([onto.name])
   if (isOnTop && isRight) return { tip }
-  // As long as that branch is there, another default branch than the one from the start doesn't say that it was merged.
-  const isSure = (branch) => !tip || Boolean(onto.pullRequest) || branch === onto.mainWithout
-  const took = (await whoTookIt(folder, onto, remote)).map(({ branch }) => branch).filter(isSure)
+  const took = tip && !onto.pullRequest ? [] : (await whoTookIt(folder, onto, remote)).map(({ branch }) => branch)
   if (!took.length && !isOnTop) return { trouble: tip ? 'behind' : 'gone', target: onto.name }
   if (took.length && (isRight || goesTo(took))) return { tip: null }
   return { trouble: isForeign ? 'foreign' : 'elsewhere', target: took.at(-1) ?? onto.name }
@@ -522,8 +512,8 @@ const mergedAs = ({ mergeCommit, headRefOid }) => mergeCommit?.oid ?? headRefOid
 /** The branches that this one was merged into, one after the other, each with the commit that brought it in. In a stack that isn't the main one at once. */
 export async function whoTookIt(folder, { pullRequest, commit }, remote) {
   if (!pullRequest) {
-    const { main, hasIt } = await lookAtMain(folder, remote, commit)
-    return hasIt ? [{ branch: main, commit }] : []
+    const main = await mainOn(folder, remote)
+    return main && (await contains(folder, await latestOf(folder, remote, main), commit)) ? [{ branch: main, commit }] : []
   }
   const branches = []
   const fields = 'url,state,baseRefName,headRefOid,mergeCommit,isCrossRepository'
