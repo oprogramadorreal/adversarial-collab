@@ -426,6 +426,60 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual(hub.asked(), [])
   })
 
+  /** Commits on a branch that were approved without a pull request, in a fork. `theirs()` opens one into the original project. */
+  async function inAFork() {
+    const { folder, hub } = onFeature()
+    hub.useAddress()
+    const world = await newQueue({ goal: 'current-branch', folder, hub })
+    const second = await world.add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
+    await world.committed(world.first, 'one.js')
+    git(folder, 'config', `url.${anotherRemote(folder, 'up/stream')}.insteadOf`, 'https://github.com/up/stream.git')
+    git(folder, 'remote', 'add', 'upstream', 'https://github.com/up/stream.git')
+    return { ...world, second, theirs: () => hub.open('feature', 'main', { into: 'up/stream', url: 'https://github.com/up/stream/pull/7' }) }
+  }
+
+  test('the one that was found first stays the one to merge, whatever gh finds later', async () => {
+    const { hub, first, second, theirs, waiting, started } = await inAFork()
+    const own = hub.open('feature', 'main')
+    hub.set(own, { mergeStateStatus: 'BLOCKED' })
+    assert.match(await waiting(second), /GitHub doesn't allow it yet/)
+    assert.deepEqual(loadRun(first).pullRequests, { '': own })
+    const other = theirs()
+    hub.change({ chosen: 'up/stream' })
+    assert.match(await waiting(second), /GitHub doesn't allow it yet/)
+    assert.deepEqual(hub.asked(), [])
+    hub.set(own, { mergeStateStatus: 'CLEAN' })
+    await started(second)
+    assert.deepEqual([hub.asked().length, hub.pulls().map(({ url, state }) => [url, state])], [1, [[own, 'MERGED'], [other, 'OPEN']]])
+  })
+
+  test('but not one that could never be merged from here', async () => {
+    const { hub, first, second, waiting, started } = await inAFork()
+    hub.git('branch', 'release', 'main')
+    const other = hub.open('feature', 'release')
+    assert.match(await waiting(second), /goes into release, and not into main, so it isn't merged from here/)
+    assert.deepEqual(loadRun(first).pullRequests, { '': null })
+    const own = hub.open('feature', 'main')
+    await started(second)
+    assert.deepEqual([hub.asked().length, hub.pulls().map(({ url, state }) => [url, state])], [1, [[other, 'OPEN'], [own, 'MERGED']]])
+  })
+
+  test('with one in each of two projects, nobody guesses which one to merge', async () => {
+    const { hub, first, second, theirs, waiting, started } = await inAFork()
+    const own = hub.open('feature', 'main')
+    const other = theirs()
+    for (const chosen of [null, 'up/stream']) {
+      hub.change({ chosen })
+      const why = await waiting(second)
+      assert.match(why, /^"The first thing" has a pull request in more than one project: \S+ and \S+\. Nobody said which one to merge, so merge the right one yourself, or edit this task\.$/)
+      assert.ok(why.includes(own) && why.includes(other))
+    }
+    assert.deepEqual([hub.asked(), loadRun(first).pullRequests], [[], { '': null }])
+    hub.merge(own, '--merge')
+    await started(second)
+    assert.deepEqual([hub.asked(), hub.pulls().map(({ state }) => state)], [[], ['MERGED', 'OPEN']])
+  })
+
   test('but commits can go on in the open one', async () => {
     const { hub, first, add, started, committed, textFor } = await newQueue({ goal: 'current-branch', ...onFeature() })
     const second = await add({ task: 'Two', goal: 'current-branch', from: 'previous' })

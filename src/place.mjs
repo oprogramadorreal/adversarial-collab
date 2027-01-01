@@ -1,7 +1,7 @@
 // Where a task in the queue starts. It looks at everything first, and only then switches branches. It never forces,
 // stashes or discards anything: when Git refuses, or something could get lost or mixed up, the task waits.
-import { addressesOf, changeGit, contains, git, isPushedTo, isSamePlace, lookAt, mainBranchOf, remoteFor, remoteOf, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
-import { deleteOnGitHub, lookAtPullRequest, lookAtRepository, openPullRequestsWith, tipOnGitHub } from './github.mjs'
+import { addressesOf, changeGit, contains, git, isPushedTo, isSamePlace, lookAt, madeHere, mainBranchOf, remoteFor, remoteOf, repositoryOf, tipOf, tipOnRemote, trackingSpec } from './git.mjs'
+import { deleteOnGitHub, madeOnGitHub, lookAtPullRequest, lookAtRepository, openPullRequestsWith, tipOnGitHub } from './github.mjs'
 import { Problem } from './problem.mjs'
 import { shortList } from './text.mjs'
 
@@ -107,14 +107,21 @@ export async function wayTo(folder, { branch, commit, remote, main, isBehindFine
   }
 }
 
+/** Git and GitHub only know the second when something happened. */
+const ABOUT_MS = 2000
+
 /**
  * Deletes the branch of a merged pull request, there and here, as long as it still ends in the commit that was
  * approved. GitHub and Git check that again as they do it, so nothing gets lost that came a moment ago. If it's
- * gone already, that's fine: GitHub can do it on its own after a merge.
+ * gone already, that's fine: GitHub can do it on its own after a merge. `since` is when the task started: what was there
+ * before is somebody's own branch, also when the task used it.
  */
-export async function deleteBranch(folder, { branch, name, commit, remote, isFork, pullRequest }, main) {
+export async function deleteBranch(folder, { branch, name, commit, remote, isFork, pullRequest }, { main, since }) {
   const refuse = (why) => {
     throw new Problem(`${name} was merged, but it can't be deleted. ${why} Delete it yourself, or edit this task to leave it.`)
+  }
+  const refuseUnlessNew = (made) => {
+    if (!made || made < since - ABOUT_MS) refuse('It was there before that task, or nobody knows when it was made.')
   }
   if ([branch, name].includes(main)) refuse("It's the default branch.")
   if (isFork) refuse("It's in a fork.")
@@ -124,11 +131,12 @@ export async function deleteBranch(folder, { branch, name, commit, remote, isFor
     if ((await git(folder, 'worktree', 'list', '--porcelain'))?.split('\n').includes(`branch refs/heads/${branch}`)) refuse("It's checked out in some folder.")
     return tip
   }
-  await lookHere()
+  if (await lookHere()) refuseUnlessNew(await madeHere(folder, branch))
   const { url } = pullRequest
   const tip = await tipOnGitHub(folder, url, name)
   if (tip) {
     if (tip !== commit) refuse('It has other commits on GitHub now.')
+    refuseUnlessNew(await madeOnGitHub(folder, url, name))
     const others = await openPullRequestsWith(folder, url, name)
     if (others.length) refuse(`Another open pull request needs it: ${shortList(others)}.`)
     await deleteOnGitHub(folder, url, name, commit).catch((error) => refuse(error.message))

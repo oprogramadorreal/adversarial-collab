@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { git, newFolder } from './helpers.mjs'
-import { isOn, waitingForMerge } from './queue-helpers.mjs'
+import { commit, git, newFolder, newProject } from './helpers.mjs'
+import { isOn, newHub, newQueue, waitingForMerge } from './queue-helpers.mjs'
+import { review } from '../src/review.mjs'
 
 describe('deleting its branch', { concurrency: 6 }, () => {
   test('its branch is deleted there and here, when that was chosen too', async () => {
@@ -43,6 +44,70 @@ describe('deleting its branch', { concurrency: 6 }, () => {
     await started(second)
     assert.equal(hub.asked().length, 1)
     assert.notEqual(hub.tip('a'), null)
+  })
+
+  /** A branch that was there an hour before the task, with a task after it that merges and deletes. */
+  async function withOldBranch() {
+    const folder = newProject()
+    const hub = newHub(folder)
+    process.env.GIT_COMMITTER_DATE = new Date(Date.now() - 3_600_000).toISOString()
+    try {
+      git(folder, 'switch', '-qc', 'release')
+      commit(folder, 'release.js', 'export {}\n')
+      git(folder, 'push', '-qu', 'origin', 'release')
+    } finally {
+      delete process.env.GIT_COMMITTER_DATE
+    }
+    const world = await newQueue({ folder, hub })
+    const second = await world.add({ when: 'merged', merge: true, deleteBranch: true })
+    hub.open('release', 'main', { isDraft: false })
+    const isLeft = async (branch) => {
+      assert.equal(await world.waiting(second), `release was merged, but it can't be deleted. It was there before that task, or nobody knows when it was made. Delete it yourself, or edit this task to leave it.`)
+      assert.ok(git(folder, 'rev-parse', branch))
+      await world.change(second, { deleteBranch: false })
+      await world.started(second)
+      assert.ok(git(folder, 'rev-parse', branch))
+    }
+    return { ...world, second, isLeft }
+  }
+
+  test('a branch that was there before the task is not its own', async () => {
+    const { hub, orca, first, isLeft } = await withOldBranch()
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    await isLeft('release')
+    assert.ok(hub.tip('release'))
+  })
+
+  test('nor is it when GitHub deleted it after the merge, and only the one here is left', async () => {
+    const { hub, orca, first, isLeft } = await withOldBranch()
+    hub.change({ deletesBranches: true })
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    await isLeft('release')
+    assert.equal(hub.tip('release'), null)
+  })
+
+  test('nor is the one on GitHub when only the one here is new', async () => {
+    const { folder, hub, orca, first, isLeft } = await withOldBranch()
+    git(folder, 'switch', '-qc', 'work', '--track', 'origin/release')
+    commit(folder, 'more.js', 'export {}\n')
+    git(folder, 'push', '-q', 'origin', 'HEAD:release')
+    assert.match(await review(first, { orca }), /^APPROVED/)
+    await isLeft('work')
+    assert.ok(hub.tip('release'))
+  })
+
+  test('without a word from GitHub about when it was made, it stays', async () => {
+    const { hub, second, a, waiting } = await waitingForMerge({ merge: true, deleteBranch: true })
+    hub.change({ isForgetful: true })
+    assert.match(await waiting(second), /a was merged, but it can't be deleted\. It was there before that task, or nobody knows when it was made\./)
+    assert.equal(hub.tip('a'), a)
+  })
+
+  test('the clocks of GitHub and of this computer can be different', async () => {
+    const world = await waitingForMerge({ merge: true, deleteBranch: true })
+    world.hub.change({ clock: -7_200_000 })
+    await world.started(world.second)
+    assert.equal(world.hub.tip('a'), null)
   })
 
   test('commits that come in the last moment are never lost', async () => {

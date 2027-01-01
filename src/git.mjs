@@ -629,5 +629,11 @@ function refuseLooseChanges(now, before) {
   throw new Problem(parts.join('\n\n'))
 }
 
+/** When a branch was made here, or null when Git doesn't know. Its log ends with that, unless it's too old or turned off. */
+export async function madeHere(folder, branch) {
+  const log = await git(folder, 'log', '--walk-reflogs', '--date=unix', '--format=%gd %gs', `refs/heads/${branch}`)
+  return 1000 * /@\{(\d+)\} branch: Created from .*$/.exec(log ?? '')?.[1] || null
+}
+
 /** The newest commit of a branch, or null when the branch is gone. */
 export const tipOf = (folder, branch) => git(folder, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)

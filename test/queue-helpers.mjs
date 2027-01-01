@@ -26,6 +26,8 @@ export function newHub(folder) {
   const bare = git(folder, 'remote', 'get-url', 'origin')
   const file = `${bare}/hub.json`
   write(folder, '.git/hub', bare)
+  // GitHub knows when each branch was made.
+  git(bare, 'config', 'core.logAllRefUpdates', 'always')
   const load = () => JSON.parse(readFileSync(file, 'utf8'))
   const save = (now) => writeFileSync(file, JSON.stringify(now))
   save({ pulls: [], asked: [], method: 'MERGE', refuses: '', isQueue: false, deletesBranches: false, trouble: '' })

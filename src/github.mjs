@@ -39,12 +39,13 @@ export async function findPullRequests(folder, { addresses, branch, commit }) {
 /**
  * What another pull request with the same commit changes about this one, in the words of `endOf`. When that one was merged
  * into the same branch, the work is there already. `elsewhere` is the link of one that was merged in another project.
+ * As long as nobody knows which one it's about (`isAny`), that's fine as well.
  */
-export async function mergedBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }) {
+export async function mergedBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }, isAny) {
   const addresses = [`${new URL(url).origin}/${headRepositoryOwner?.login}/${headRepository?.name}`]
   const merged = (await findPullRequests(folder, { addresses, branch, commit })).filter((one) => one.state === 'MERGED' && one.url !== url)
   const isHere = (one) => repositoryOf(one.url) === repositoryOf(url)
-  const there = merged.find((one) => isHere(one) && one.baseRefName === baseRefName)
+  const there = merged.find((one) => (isAny || isHere(one)) && one.baseRefName === baseRefName)
   if (there) return { pullRequest: await lookAtPullRequest(folder, there.url), isMerged: true }
   return { elsewhere: merged.find((one) => !isHere(one))?.url }
 }
@@ -97,6 +98,24 @@ export async function tipOnGitHub(folder, url, branch) {
   const path = `repos${pathname}/git/matching-refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`
   const found = JSON.parse(await gitHub(folder, false, 'api', '--hostname', hostname, path))
   return found.find(({ ref }) => ref === `refs/heads/${branch}`)?.object.sha ?? null
+}
+
+/**
+ * When a branch was made there, by this computer's clock, or null when GitHub doesn't know. It keeps a list of what
+ * happened to every branch, with the newest first.
+ */
+export async function madeOnGitHub(folder, url, branch) {
+  const { hostname, pathname } = new URL(repositoryOf(url))
+  const asked = Date.now()
+  const said = await gitHub(folder, false, 'api', '--include', '--hostname', hostname, `repos${pathname}/activity?activity_type=branch_creation&ref=${encodeURIComponent(`refs/heads/${branch}`)}`).catch((error) => {
+    // An older server of a company doesn't have that list.
+    if (/HTTP 404/.test(error.message)) return ''
+    throw error
+  })
+  if (!said) return null
+  const now = Date.parse(/^date: (.+)$/im.exec(said)?.[1] ?? '')
+  const made = Date.parse(JSON.parse(said.slice(said.search(/^\[/m)))[0]?.timestamp ?? '')
+  return made + asked - now || null
 }
 
 const DELETE = 'mutation($id: ID!, $name: GitRefname!, $from: GitObjectID!, $to: GitObjectID!) { updateRefs(input: { repositoryId: $id, refUpdates: [{ name: $name, beforeOid: $from, afterOid: $to }] }) { clientMutationId } }'
