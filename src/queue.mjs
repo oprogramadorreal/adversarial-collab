@@ -310,7 +310,7 @@ async function lookBefore(run, { orca, isStarting, quietMs }) {
     for (const end of ends) {
       const folder = join(workspace, end.repo)
       end.isKnown = Boolean(pullRequestsOf(previous)[end.repo])
-      const besides = end.pullRequest && !(end.isKnown && end.isMerged) ? await lookBesides(folder, end.pullRequest, end.isKnown) : {}
+      const besides = end.pullRequest && !(end.isKnown && end.isMerged) ? await lookBesides(folder, end.pullRequest, end) : {}
       if (besides.isMerged) await refuseUnlessReady(folder, besides.pullRequest, { commit: end.commit, its: `Another pull request of "${previous.title}", ${besides.pullRequest.url},` })
       end.method = await refuseUnlessMerged(run, previous, Object.assign(end, besides))
     }

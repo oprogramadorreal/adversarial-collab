@@ -1,31 +1,34 @@
 // What GitHub says about a pull request that a task in the queue waits for, and the one thing it's asked to do:
 // merge exactly the commit that was approved, and delete its branch after that. Orca has no command for either, so
 // it's GitHub's own command line. Both are always about the repository in the pull request's own address.
-import { ghProgram, git, gitHub, pullRequestsFrom, remotesOf, repositoryAt, repositoryOf, run } from './git.mjs'
+import { addressesOf, ghProgram, git, gitHub, pullRequestsFrom, repositoryAt, repositoryOf, run } from './git.mjs'
 import { Problem } from './problem.mjs'
 
 const FIELDS = 'url,state,isDraft,headRefOid,headRefName,headRepository,headRepositoryOwner,baseRefName,isCrossRepository,mergeStateStatus'
 
 export const lookAtPullRequest = async (folder, url) => JSON.parse(await gitHub(folder, false, 'pr', 'view', url, '--json', FIELDS))
 
-/** Those of these addresses that are on GitHub, each repository once, like github.com/owner/name. */
-const onGitHub = async (addresses) => new Set((await Promise.all(addresses.map(repositoryAt))).filter(({ isOnGitHub }) => isOnGitHub).map(({ host, name }) => `${host}/${name}`.toLowerCase()))
+/** Those of these addresses that are on GitHub, each repository once, like github.com/owner/name. A company can have a `server` of its own. */
+const onGitHub = async (addresses, server) => new Set((await Promise.all(addresses.map(repositoryAt))).filter(({ isOnGitHub, host }) => isOnGitHub || (host && host === server)).map(({ host, name }) => `${host}/${name}`.toLowerCase()))
 
-/** The addresses of all remotes, as they're configured and as Git rewrites them. */
+/** The addresses of all remotes, for reading and for pushing, as they're configured and as Git rewrites them. */
 async function addressesIn(folder) {
-  const listed = ((await git(folder, 'remote', '-v')) ?? '').split('\n').map((line) => line.split(/\t| \(/)[1] ?? '')
-  return [...(await remotesOf(folder)).map(({ url }) => url), ...listed]
+  const [configured, used] = await Promise.all([git(folder, 'config', '--get-regexp', '^remote\\..*\\.(push)?url$'), git(folder, 'remote', '-v')])
+  const found = [...(configured ?? '').matchAll(/^\S+ (.+)$/gm), ...(used ?? '').matchAll(/^\S+\t(.+) \((?:fetch|push)\)/gm)]
+  return [...new Set(found.map(([, address]) => address))]
 }
 
 /**
  * The pull requests that come from this branch at one of these addresses, as far as they matter: those that are open,
  * and those that were merged with this commit. They can go into any repository that the folder knows, and gh only
  * chooses one. No answer only means none when the project is somewhere else, because otherwise nobody knows if
- * there are checks to wait for.
+ * there are checks to wait for. With `isFromAny`, they can come from this branch at any remote too.
  */
-export async function findPullRequests(folder, { addresses, branch, commit }) {
-  const [own, known] = await Promise.all([onGitHub(addresses), addressesIn(folder).then(onGitHub)])
-  const ask = (into) => pullRequestsFrom({ workspace: folder, addresses, branch, state: 'all', into }).catch((error) => {
+export async function findPullRequests(folder, { addresses, branch, commit, isFromAny, server }) {
+  const remotes = await addressesIn(folder)
+  const [own, known] = await Promise.all([addresses, remotes].map((some) => onGitHub(some, server)))
+  const from = isFromAny ? [...addresses, ...remotes] : addresses
+  const ask = (into) => pullRequestsFrom({ workspace: folder, addresses: from, branch, state: 'all', into }).catch((error) => {
     // A remote can be there long after its repository is gone. But the one with this branch is there, also when gh can't see it.
     const isGone = into && !own.has(into) && /Could not resolve to a Repository/i.test(error.message)
     if (isGone || (!own.size && /isn't installed|known GitHub host/.test(error.message))) return []
@@ -40,11 +43,13 @@ export async function findPullRequests(folder, { addresses, branch, commit }) {
  * What the other pull requests with the same commit change about this one, in the words of `endOf`. When one of them was
  * merged into the same branch, the work is there already. When this one isn't from the review (`isKnown`), nobody said
  * which one it's about, so the default branch of any of their projects is as good. `elsewhere` is the link of one
- * in another project, which `isMergedThere` or is still open.
+ * in another project, which `isMergedThere` or is still open. A push to this `remote` can go to several places, and each
+ * can have one, so gh has to see all of them.
  */
-export async function lookBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }, isKnown) {
-  const addresses = [`${new URL(url).origin}/${headRepositoryOwner?.login}/${headRepository?.name}`]
-  const all = (await findPullRequests(folder, { addresses, branch, commit })).filter(({ headRefOid }) => headRefOid === commit)
+export async function lookBesides(folder, { url, headRefOid: commit, headRefName: branch, baseRefName, headRepository, headRepositoryOwner }, { isKnown, remote }) {
+  const { origin, hostname: server } = new URL(url)
+  const addresses = [`${origin}/${headRepositoryOwner?.login}/${headRepository?.name}`, ...(remote ? await addressesOf(folder, remote) : [])]
+  const all = (await findPullRequests(folder, { addresses, branch, commit, isFromAny: true, server })).filter(({ headRefOid }) => headRefOid === commit)
   const isHere = (one) => repositoryOf(one.url) === repositoryOf(url)
   const merged = all.filter(({ state }) => state === 'MERGED')
   for (const one of merged) {

@@ -420,18 +420,20 @@ export const isPushedTo = async (folder, remote, pullRequest) => (await comingFr
 async function comingFrom(workspace, addresses, all) {
   if (!all.length) return []
   const { hostname } = new URL(all[0].url)
-  const from = (repos) => {
-    const names = repos.map((repo) => repo?.toLowerCase())
-    return all.filter(({ headRepository, headRepositoryOwner }) => names.includes(`${headRepositoryOwner?.login}/${headRepository?.name}`.toLowerCase()))
-  }
-  const repos = (await Promise.all(addresses.map(repositoryAt))).filter(({ host }) => !host || host === hostname).map(({ name }) => name)
-  const own = from(repos)
-  if (own.length) return own
+  const sourceOf = ({ headRepository, headRepositoryOwner }) => `${headRepositoryOwner?.login}/${headRepository?.name}`.toLowerCase()
+  // A folder can have a name that nothing on GitHub has.
+  const places = (await Promise.all(addresses.map(repositoryAt))).filter(({ host, name }) => (!host || host === hostname) && /^[\w.-]+\/[\w.-]+$/.test(name))
+  const names = [...new Set(places.map(({ name }) => name))]
+  const from = (repos) => all.filter((one) => repos.some((repo) => repo?.toLowerCase() === sourceOf(one)))
+  const own = from(names)
+  const rest = names.filter((name) => !own.some((one) => sourceOf(one) === name.toLowerCase()))
+  if (own.length === all.length || !rest.length) return own
   // An address can have an old name, which GitHub still knows. If it doesn't, that's an answer too.
-  return from(await Promise.all(repos.map((repo) => gitHub(workspace, false, 'api', '--hostname', hostname, `repos/${repo}`, '--jq', '.full_name').catch((error) => {
+  const renamed = await Promise.all(rest.map((repo) => gitHub(workspace, false, 'api', '--hostname', hostname, `repos/${repo}`, '--jq', '.full_name').catch((error) => {
     if (/HTTP 404/.test(error.message)) return null
     throw error
-  }))))
+  })))
+  return from([...names, ...renamed])
 }
 
 const stackTrouble = ({ trouble, target }, { name, remote }, pullRequest) =>

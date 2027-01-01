@@ -500,6 +500,70 @@ describe('merging it from here', { concurrency: 6 }, () => {
     assert.deepEqual(hub.asked(), [])
   })
 
+  /**
+   * A branch whose commits go to two projects, each with its own pull request. `goal` is what the first task finishes
+   * with, and `twin` the address of the second project. It can be one more place that `origin` pushes to, or a remote of its own.
+   */
+  async function inTwoPlaces({ goal, server = 'github.com', twin = 'twin/place', isRemote = false }) {
+    const isPullRequest = goal === 'pr'
+    const { folder, hub } = isPullRequest ? { folder: newProject(), hub: null } : onFeature()
+    const world = { folder, hub: hub ?? newHub(folder) }
+    const [owner, name] = world.hub.git('rev-parse', '--absolute-git-dir').split('/').slice(-2)
+    const address = `https://${server}/${owner}/${name}.git`
+    world.hub.useAddress(address)
+    const other = anotherRemote(folder, 'twin/place')
+    git(folder, 'config', `url.${other}.insteadOf`, `https://${server}/${twin}.git`)
+    if (isRemote) git(folder, 'remote', 'add', 'twin', `https://${server}/${twin}.git`)
+    else for (const place of [address, `https://${server}/${twin}.git`]) git(folder, 'config', '--add', 'remote.origin.pushurl', place)
+    world.hub.change({ renamed: { 'old/place': 'twin/place' } })
+    const queue = await newQueue({ goal, ...world })
+    const second = await queue.add({ task: 'Two', goal: 'plan', when: 'merged', merge: true })
+    const branch = isPullRequest ? 'a' : 'feature'
+    if (isPullRequest) git(folder, 'switch', '-qc', branch)
+    const head = commit(folder, 'one.js', 'export {}\n')
+    git(folder, 'push', '-q', 'origin', branch)
+    if (isRemote) git(folder, 'push', '-q', 'twin', branch)
+    assert.equal(git(other, 'rev-parse', branch), head)
+    const own = world.hub.open(branch, 'main', { isDraft: false, url: `https://${server}/${owner}/${name}/pull/1` })
+    const theirs = world.hub.open(branch, 'main', { isDraft: false, into: 'twin/place', url: `https://${server}/twin/place/pull/2`, isCrossRepository: false, headRepository: { name: 'place' }, headRepositoryOwner: { login: 'twin' } })
+    assert.match(await review(queue.first, { orca: queue.orca }), /^APPROVED/)
+    assert.deepEqual(loadRun(queue.first).pullRequests, { '': own })
+    return { ...queue, second, head, own, theirs }
+  }
+
+  for (const [what, how] of Object.entries({
+    'one remote': { goal: 'current-branch' },
+    'one remote, for a pull request': { goal: 'pr' },
+    'one remote, with an old name': { goal: 'current-branch', twin: 'old/place' },
+    "one remote, on a company's own server": { goal: 'current-branch', server: 'github.example.com' },
+    'two remotes': { goal: 'current-branch', isRemote: true }
+  })) {
+    test(`when a push goes to two projects, nobody guesses which pull request to merge: ${what}`, async () => {
+      const { hub, second, head, own, theirs, waiting, started } = await inTwoPlaces(how)
+      assert.equal(await waiting(second), `"The first thing" has an open pull request in another project too, ${theirs}. Nobody said which one to merge. Merge the right one yourself, or close the other one.`)
+      hub.set(theirs, { state: 'MERGED', headRefOid: head, mergeCommit: { oid: head } })
+      assert.equal(await waiting(second), `"The first thing" was merged with ${theirs} already. ${own} goes into another project, so it isn't merged from here. Merge it yourself, or edit this task.`)
+      assert.deepEqual(hub.asked(), [])
+      hub.set(theirs, { state: 'CLOSED' })
+      await started(second)
+      assert.deepEqual([hub.asked().length, hub.pulls().map(({ state }) => state)], [1, ['MERGED', 'CLOSED']])
+    })
+  }
+
+  test('nor when gh cannot see one of the two projects', async () => {
+    const { hub, second, waiting } = await inTwoPlaces({ goal: 'pr' })
+    hub.change({ hides: 'twin/place' })
+    assert.match(await waiting(second), /^Couldn't ask GitHub about the pull request\. .*'twin\/place'/)
+    assert.deepEqual(hub.asked(), [])
+  })
+
+  test('a fork of somebody else does not count, also when it has the same commit in another project', async () => {
+    const { hub, second, theirs, started } = await inTwoPlaces({ goal: 'current-branch' })
+    hub.set(theirs, { isCrossRepository: true, headRepositoryOwner: { login: 'somebody' } })
+    await started(second)
+    assert.deepEqual([hub.asked().length, hub.pulls().map(({ state }) => state)], [1, ['MERGED', 'OPEN']])
+  })
+
   test('once somebody has merged one of them, it goes on from the default branch of that project', async () => {
     const { hub, second, head, theirs, mergeTheirs, waiting, started } = await inAFork()
     hub.git('branch', 'release', 'main')

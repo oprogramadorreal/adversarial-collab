@@ -34,10 +34,11 @@ if (process.argv[1] && existsSync('.git/hub')) {
   if (command === 'pr' && args[0] === 'list') {
     // A pull request can go `into` another repository. Without --repo, gh looks in the one that was `chosen`.
     const mine = `${owner}/${name}`
-    const wanted = has('--repo') ? after('--repo').split('/').slice(-2).join('/') : (hub.chosen ?? mine)
+    const named = has('--repo') ? after('--repo').split('/').slice(-2).join('/') : (hub.chosen ?? mine)
+    const wanted = hub.renamed?.[named] ?? named
     const isIn = ({ into = mine }) => into.toLowerCase() === wanted.toLowerCase()
     const isMine = wanted.toLowerCase() === mine.toLowerCase()
-    if (isMine ? has('--repo') && hub.isHidden : !hub.pulls.some(isIn)) fail(`GraphQL: Could not resolve to a Repository with the name '${wanted}'. (repository)`)
+    if (isMine ? has('--repo') && hub.isHidden : !hub.pulls.some(isIn) || hub.hides === wanted) fail(`GraphQL: Could not resolve to a Repository with the name '${wanted}'. (repository)`)
     const found = hub.pulls.filter(isIn).filter(({ head, base, state }) => (!has('--head') || after('--head') === head) && (!has('--base') || after('--base') === base) && ['all', state.toLowerCase()].includes(after('--state')))
     say(found.map(shown).reverse())
   }
