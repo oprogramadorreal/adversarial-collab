@@ -81,6 +81,8 @@ Press **Refine prompt** below your text. An agent looks at your project and at t
 
 It only takes out the usual steps, like "commit and push as you go", because the agents get the ones that fit what you choose under **Finish with**. So it doesn't matter if you choose that before or after. What goes beyond the usual stays, like "don't push" or the name of a branch.
 
+If your text asks for a plan only, or for commits on this branch, and something else is selected under **Finish with**, the panel asks you which one you want before anything starts. If you start without refining, nobody has read your text yet, so the lead is told to ask you before it changes anything.
+
 The new text then takes the place of yours, so read it before you start. If it's long, it's in several fields, and the agents get them as one text. **Undo** brings yours back. With the gear next to the button you choose which agent does this, with which model and effort.
 
 ### Ultracode

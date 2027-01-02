@@ -14,9 +14,11 @@ import type {
 /** The choice in a list that takes the choice back. */
 const DEFAULT = 'default'
 const EMPTY_FORM = { task: '', reviewers: '1', goal: 'pr' }
+const ENDINGS: Record<string, string> = { pr: 'A pull request', 'current-branch': 'Commits on this branch', plan: 'A plan only' }
 const optionsFor = (agents: Agent[]) => agents.map((agent) => ({ value: agent, label: AGENTS[agent] }))
 type Drafts = Partial<Record<Role, string>>
-type OtherTask = { text: string; isRefined: boolean; model: string }
+/** `asks` is the goal that the refined one asks for, until somebody changes its text or says that another one is fine. */
+type OtherTask = { text: string; isRefined: boolean; model: string; asks?: Refined['asks'] }
 /**
  * A task for the queue, while its form is open. What's chosen in there is only for this one, and changes nothing for
  * the others. `after` and `version` are the task that the start was chosen for.
@@ -292,7 +294,7 @@ async function followRefiner() {
     // What was written in the meantime stays, and the refined one is a press away.
     const { of = '' } = chat
     const isUntouched = formNow(of).task === chat.task
-    setOtherTask({ text: isUntouched ? chat.task : seen.text, isRefined: !isUntouched, model }, of)
+    setOtherTask({ text: isUntouched ? chat.task : seen.text, isRefined: !isUntouched, model, ...(seen.asks ? { asks: seen.asks } : {}) }, of)
     if (isUntouched) replaceTask(seen.text, of)
   } else {
     if (seen) set(refining, { ...chat, state: seen.state })
@@ -445,8 +447,25 @@ async function replaceEdits(change: Change) {
   if (mine === visit) applyChange(change)
 }
 
-/** Nothing starts before it's clear which texts and which agents it starts with. */
-const isUndecided = () => read(isReplacing) || question() !== null
+/** What the refined text in the form asks for, when something else is chosen. A plan stays one, whatever the text says, because it changes nothing. */
+function otherEnding() {
+  const { goal } = formNow()
+  const other = otherNow()
+  return other?.asks && !other.isRefined && goal !== 'plan' && goal !== other.asks ? other.asks : null
+}
+
+function forgetEnding() {
+  const other = otherNow()
+  if (other?.asks && !other.isRefined) setOtherTask(without(other, ['asks']))
+}
+
+function chooseGoal(goal: string) {
+  changeForm({ goal })
+  refreshPrompts()
+}
+
+/** Nothing starts before it's clear which texts and which agents it starts with, and how it finishes. */
+const isUndecided = () => read(isReplacing) || question() !== null || otherEnding() !== null
 
 const without = <T extends object>(object: T, keys: string[]) => Object.fromEntries(Object.entries(object).filter(([key]) => !keys.includes(key))) as T
 
@@ -515,6 +534,8 @@ function write(index: number, text: string) {
   set(openFields, fields)
   // From an empty field on, it's another task.
   if (!formNow().task.trim()) setOtherTask(null)
+  // Only the refiner read the text as a whole, and now it's another one.
+  forgetEnding()
   changeForm({ task })
 }
 
@@ -923,6 +944,22 @@ function Question({ about }: { about: keyof Team }) {
   )
 }
 
+/** Right below Finish with. Only the person knows which of the two they want. */
+function EndingQuestion() {
+  const asks = otherEnding()
+  if (!asks) return null
+  const now = ENDINGS[formNow().goal]
+  return (
+    <Callout tone="warning" title={`Your prompt asks for ${ENDINGS[asks].toLowerCase()}`}>
+      <Text>{`But "${now}" is selected here. If you keep that, change your text so that it fits, because the agents get both.`}</Text>
+      <Row gap="sm" wrap>
+        <Button onPress={() => chooseGoal(asks)}>{`Choose "${ENDINGS[asks]}"`}</Button>
+        <Button onPress={forgetEnding}>{`Keep "${now}"`}</Button>
+      </Row>
+    </Callout>
+  )
+}
+
 /** Who sits there, and what it starts with. It only offers who can sit there, so with one there's nothing to choose. */
 function SeatRow({ seat, agent, agents, name, who, label, note }: { seat: 'lead' | 'A' | 'B'; agent: Agent; agents: Agent[]; name: string; who: string; label: string; note?: string }) {
   const isChoice = agents.length > 1
@@ -1117,9 +1154,9 @@ function endingsFor(before: Before | null) {
     if (!isOnTop) update = ''
   }
   return [
-    { value: 'pr', label: 'A pull request', description: pullRequest },
-    { value: 'current-branch', label: 'Commits on this branch', description: `Pushed to ${place} before the review is over, if there's a remote.${update}` },
-    { value: 'plan', label: 'A plan only', description: 'Nothing in your project changes.' }
+    { value: 'pr', label: ENDINGS.pr, description: pullRequest },
+    { value: 'current-branch', label: ENDINGS['current-branch'], description: `Pushed to ${place} before the review is over, if there's a remote.${update}` },
+    { value: 'plan', label: ENDINGS.plan, description: 'Nothing in your project changes.' }
   ]
 }
 
@@ -1179,15 +1216,10 @@ function Form({ last }: { last: View | null }) {
         <RefineRow />
       </Stack>
       {queuedTask && before ? <StartOfQueued of={queuedTask} before={before} /> : null}
-      <RadioGroup
-        label="Finish with"
-        value={goal}
-        options={endingsFor(before)}
-        onChange={(value) => {
-          changeForm({ goal: value })
-          refreshPrompts()
-        }}
-      />
+      <Stack gap="xs">
+        <RadioGroup label="Finish with" value={goal} options={endingsFor(before)} onChange={chooseGoal} />
+        <EndingQuestion />
+      </Stack>
       <SeatRow seat="lead" agent={leader} agents={read(available)} name="Lead" who="the lead" label="Who leads" />
       <Stack gap="xs">
         <RadioGroup

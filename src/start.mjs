@@ -266,6 +266,9 @@ const RULES = {
   }
 }
 
+/** The request can ask for something else than what was chosen, and nobody has to refine it before it starts. */
+const OTHER_ENDING = 'If my request asks for another way to finish than these instructions, stop before you change or push anything and ask me, because `review` can only approve this one.'
+
 /** What a role's text can't do without, and what would happen. */
 const NEEDED = {
   lead: {
@@ -307,7 +310,10 @@ function valuesFor({ lead, reviewers, goal, project, repos, run, task }) {
 
 /** What comes from the queue goes first, because the reviewers' text goes on right after the rules. The original for the lead says already what a task ends with. The reviewers' one doesn't, and a person's own text can leave it out. */
 const rulesFor = (role, details, isOriginal) =>
-  [details.before && [handover(role, details.goal, details.before), isOriginal && role === 'lead' ? '' : endingFor(role, details.goal)].filter(Boolean).join('\n'), limitsFor(role, details)].filter(Boolean).join('\n\n')
+  [details.before && [handover(role, details.goal, details.before), isOriginal && role === 'lead' ? '' : endingFor(role, details.goal)].filter(Boolean).join('\n'), limitsFor(role, details), role === 'lead' && canPush(details) && OTHER_ENDING].filter(Boolean).join('\n\n')
+
+/** A plan changes nothing. And without a remote, a request to push or to open a pull request is no reason to stop: the lead hears that there's nowhere to do it. */
+const canPush = ({ goal, project, repos }) => goal === 'pr' || (goal === 'current-branch' && Boolean(repos || project?.remote))
 
 /** Which of the rules apply. Without a repository there's no branch to stay on yet. */
 function limitsFor(role, { goal, project, repos }) {

@@ -1309,6 +1309,79 @@ test('a refined prompt never replaces what was written in the meantime', async (
   assert.ok(!panel.find({ role: 'button', text: 'Use refined' }), 'that was about another task')
 })
 
+const ENDING = { label: 'Finish with' }
+const ASKS_PLAN = 'Your prompt asks for a plan only'
+const ASKS_HERE = 'Your prompt asks for commits on this branch'
+/** The title of the question about the ending, or nothing while there's none. */
+const question = () => String(panel.findAll({ type: 'Callout' }).find(({ props }) => /^Your prompt asks for/.test(String(props.title)))?.props.title ?? '')
+/** Somebody wrote this text, and it was refined. */
+async function refineIt(world: Parameters<typeof open>[0]) {
+  await open(world)
+  await panel.type(TEXT, 'Only a plan')
+  await press('Refine prompt')
+  assert.equal(panel.valueOf(TEXT), REFINED)
+}
+
+test('a refined prompt that asks for only a plan starts nothing else before the person has said so', async () => {
+  await refineIt({ refined: { ...done, asks: 'plan' } })
+  assert.ok(question() === ASKS_PLAN && sees(/^But "A pull request" is selected here\./))
+  assert.equal(panel.valueOf(ENDING), 'pr', 'nothing is switched on its own')
+  assert.equal(isOff('Start'), true)
+  await panel.submit(TEXT)
+  assert.equal(asked('collab.start').length, 0)
+  await press('Choose "A plan only"')
+  assert.ok(question() === '' && panel.valueOf(ENDING) === 'plan')
+  // Whatever is chosen afterwards, it's about that.
+  await panel.select(ENDING, 'current-branch')
+  assert.ok(question() === ASKS_PLAN && sees(/^But "Commits on this branch" is selected here\./))
+  await press('Keep "Commits on this branch"')
+  assert.ok(question() === '')
+  await press('Start')
+  assert.deepEqual([asked('collab.start')[0].input.goal, asked('collab.start')[0].input.task], ['current-branch', REFINED])
+  isClean()
+})
+
+test('an ending that was chosen before, or that fits, is not asked about', async () => {
+  const world: Parameters<typeof open>[0] = { refined: { ...done, asks: 'current-branch' } }
+  await open(world)
+  await panel.select(ENDING, 'current-branch')
+  await panel.type(TEXT, 'Fix it right here')
+  await press('Refine prompt')
+  assert.ok(question() === '' && !isOff('Start'))
+  await panel.select(ENDING, 'plan')
+  assert.ok(question() === '' && !isOff('Start'), 'a plan changes nothing, so it always fits')
+  await panel.select(ENDING, 'pr')
+  assert.ok(question() === ASKS_HERE && isOff('Start'))
+  isClean()
+})
+
+test('the question about the ending is only there for the text that the refiner wrote', async () => {
+  const world: Parameters<typeof open>[0] = { refined: { ...done, asks: 'plan' } }
+  await refineIt(world)
+  await press('Undo')
+  assert.ok(question() === '' && !isOff('Start'), 'that one is the own text')
+  await panel.type(TEXT, '!')
+  await press('Use refined')
+  assert.ok(question() === ASKS_PLAN)
+  await panel.type(TEXT, ' And do it.')
+  assert.ok(question() === '' && !isOff('Start'), 'nobody has read that one as a whole')
+  await press('Undo')
+  await press('Use refined')
+  assert.ok(question() === '')
+  assert.equal(panel.valueOf(TEXT), `${REFINED} And do it.`)
+
+  // While somebody writes, the refined text waits, and so does its question.
+  world.refined = undefined
+  await press('Refine prompt')
+  await panel.type(TEXT, ' Now.')
+  world.refined = { ...done, asks: 'plan' }
+  await lookAgain()
+  assert.ok(question() === '' && !isOff('Start'))
+  await press('Use refined')
+  assert.ok(question() === ASKS_PLAN)
+  isClean()
+})
+
 const LONG = Array.from({ length: 700 }, (_, number) => `${number}. Keep the filter that is already there.`).join('\n')
 const part = (number: number, of: number) => ({ label: `Part ${number} of ${of}` })
 const taskOf = () => (panel.persisted.workspace.form as { task: string }).task
@@ -1853,6 +1926,27 @@ test('a task for the queue can be refined, for the model that will lead it', asy
   await press('Undo')
   assert.equal(panel.valueOf(TEXT), 'A task')
   assert.equal((panel.persisted.workspace.form as { task: string } | undefined)?.task ?? '', '', 'the form for a new task has nothing of it')
+  isClean()
+})
+
+test('a task for the queue also waits for an answer about how it finishes', async () => {
+  await open({ run: running, last: before(), refined: { state: 'done', text: 'A better task', asks: 'plan' } })
+  await press(QUEUE)
+  await panel.type(TEXT, 'A task')
+  await press('Refine prompt')
+  const add = () => panel.find({ role: 'button', text: 'Add to the queue' })?.props.disabled
+  assert.ok(question() === ASKS_PLAN && add())
+  await press('Back')
+  await press('New task')
+  assert.ok(question() === '', 'the other form has nothing of it')
+  await press('Show it')
+  await press(QUEUE)
+  assert.ok(question() === ASKS_PLAN && add())
+  await panel.submit(TEXT)
+  assert.equal(asked('collab.queue').length, 0)
+  await press('Choose "A plan only"')
+  await press('Add to the queue')
+  assert.equal(asked('collab.queue')[0].input.goal, 'plan')
   isClean()
 })
 

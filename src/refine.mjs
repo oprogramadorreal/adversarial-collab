@@ -6,7 +6,7 @@ import { chosenModels, nameOfModel, setupsFor } from './models.mjs'
 import * as realOrca from './orca.mjs'
 import { Problem } from './problem.mjs'
 import { fillPrompt } from './prompts.mjs'
-import { titleOf } from './start.mjs'
+import { textOf, titleOf } from './start.mjs'
 import { fitsInACommand } from './text.mjs'
 
 /** Opens the chat behind the others. `mark` is the tag around its answer, and `model` is who the prompt is for. A task for the queue has its own `chosen` models. */
@@ -21,7 +21,10 @@ export async function refine({ task, lead, agent, workspace, chosen }, orca = re
   // A task can be about a tag like this one. Otherwise it's a plain one, because small models get others wrong.
   let mark = 'improved_prompt'
   for (let number = 2; task.toLowerCase().includes(mark); number++) mark = `improved_prompt_${number}`
-  const prompt = fillPrompt('refiner', { task: task.trim(), lead_agent: AGENTS[lead], lead_model: leadModel, mark })
+  // A person's own text for the lead can leave out how a task finishes. Then the usual steps stay in the task, or
+  // nobody would say them. In the queue, the lead always hears that.
+  const comeLater = Boolean(chosen) || /#if\s+pull_request\b/.test(textOf('lead').text)
+  const prompt = fillPrompt('refiner', { task: task.trim(), lead_agent: AGENTS[lead], lead_model: leadModel, mark, steps_come_later: comeLater })
   if (!fitsInACommand(prompt)) throw new Problem('This is too long to refine. Make it shorter, or start it as it is.')
   const sessionId = await orca.launchChat({ agent, workspace, prompt, model, effort })
   // A plain tab name is only cosmetic.
@@ -31,8 +34,9 @@ export async function refine({ task, lead, agent, workspace, chosen }, orca = re
 
 /**
  * What came of it so far, as { state, text }. The text is the refined prompt when it's `done`, and what went
- * wrong when it `failed`. Without the tags it's something else, like a question or a message about a limit. Then
- * it `stopped`, and what the user writes in its tab can still bring the prompt.
+ * wrong when it `failed`. `asks` is there when it asks for only a plan or for commits on this branch, as a goal.
+ * Without the tags it's something else, like a question or a message about a limit. Then it `stopped`, and what
+ * the user writes in its tab can still bring the prompt.
  */
 export async function refined({ sessionId, mark }, orca = realOrca) {
   const chat = (await orca.agents()).find(({ orcaSessionId }) => orcaSessionId === sessionId)
@@ -51,7 +55,8 @@ export async function refined({ sessionId, mark }, orca = realOrca) {
   const text = state === 'done' ? answerIn(said, mark) : ''
   if (!text) return chat ? { state: 'stopped', text: '' } : { state: 'failed', text: "The refiner's tab was closed before it finished." }
   if (!fitsInTheForm(text)) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
-  return { state: 'done', text }
+  const asks = endingIn(said.at(-1).text, mark)
+  return { state: 'done', text, ...(asks && { asks }) }
 }
 
 /**
@@ -63,4 +68,12 @@ function answerIn(messages, mark) {
   const texts = messages.map(({ text }) => text)
   if (messages.some(({ shortened }) => shortened) || texts.join('\n').match(new RegExp(`</?${mark}`, 'gi'))?.length !== 2) return ''
   return texts.at(-1).match(new RegExp(`^[ \\t]*<${mark}>(.*)</${mark}>[ \\t]*$`, 'ms'))?.[1].trim() ?? ''
+}
+
+const ENDINGS = new Map([['a plan only', 'plan'], ['commits on this branch', 'current-branch']])
+
+/** What the refiner says below its answer about how the task wants to finish. Undefined when that isn't clear: the prompt is just as good without it. */
+function endingIn(message, mark) {
+  const lines = [...message.slice(message.lastIndexOf(`</${mark}>`)).matchAll(/^[\s*_`]*Finish with:[\s*_`]*(.*?)[\s*_`.]*$/gim)]
+  return lines.length === 1 ? ENDINGS.get(lines[0][1].toLowerCase()) : undefined
 }

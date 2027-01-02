@@ -32,8 +32,8 @@ export type TaskLine = { id: string; title: string; text: string; tone: Tone; is
 
 /** The chat that refines a task, the tag around its answer, and what to call the model that the prompt is for. */
 export type Refiner = { sessionId: string; mark: string; model: string }
-/** `text` is the refined prompt when it's done, and what went wrong when it failed. */
-export type Refined = { state: 'working' | 'needs-user' | 'stopped' | 'done' | 'failed'; text: string }
+/** `text` is the refined prompt when it's done, and what went wrong when it failed. `asks` is the goal that it asks for, when that's clear and isn't a pull request. */
+export type Refined = { state: 'working' | 'needs-user' | 'stopped' | 'done' | 'failed'; text: string; asks?: 'current-branch' | 'plan' }
 
 export type Role = 'lead' | 'reviewer'
 /** `text` is what a person can edit, and `results` what each agent would get with the choices in the form. */

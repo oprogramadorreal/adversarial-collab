@@ -182,6 +182,16 @@ test('what the refiner takes out of a task is what the lead hears anyway, howeve
   assert.deepEqual(await heard('plan'), [])
 })
 
+test('only a lead that can push is told to ask when the request wants another ending', async () => {
+  const rule = 'If my request asks for another way to finish than these instructions, stop before you change or push anything and ask me'
+  const [remote, local] = [newProject(), newProject({ remote: false })]
+  for (const [goal, workspace, times] of [['pr', remote, 1], ['current-branch', remote, 1], ['plan', remote, 0], ['pr', local, 0], ['current-branch', local, 0]]) {
+    const { lead, reviewers } = await prompts({ lead: 'claude', goal, workspace, task: 'Fix it' })
+    assert.equal(lead.split(rule).length - 1, times, `${goal} ${workspace}`)
+    for (const text of reviewers) assert.ok(!text.includes(rule))
+  }
+})
+
 test('a mistake in a prompt file is explained, not sent to an agent', () => {
   assert.throws(() => fill('Hi {{nmae}}', { name: 'x', task: 'y' }, 'prompts/lead.md'), /prompts\/lead\.md: \{\{nmae\}\} isn't one I know\. There are name, task\./)
   assert.throws(() => fill('{{#if a}}open', { a: true }, 'x'), /never closed/)
