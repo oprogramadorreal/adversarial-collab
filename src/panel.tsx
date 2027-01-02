@@ -15,7 +15,8 @@ import type {
 const DEFAULT = 'default'
 /** `wants` is the goal that the task asks for, when the refiner said so and nobody has changed the text since. */
 type FormFields = { task: string; reviewers: string; goal: string; wants?: Wants }
-type Wants = Refined['wants'] | ''
+/** Empty and never undefined, because Orca wouldn't store that. */
+type Wants = NonNullable<Refined['wants']> | ''
 const EMPTY_FORM: FormFields = { task: '', reviewers: '1', goal: 'pr', wants: '' }
 const ENDINGS: Record<string, string> = { pr: 'A pull request', 'current-branch': 'Commits on this branch', plan: 'A plan only' }
 const optionsFor = (agents: Agent[]) => agents.map((agent) => ({ value: agent, label: AGENTS[agent] }))
@@ -295,10 +296,13 @@ async function followRefiner() {
     set(refining, null)
     // What was written in the meantime stays, and the refined one is a press away.
     const { of = '' } = chat
-    const isUntouched = formNow(of).task === chat.task
-    const { text, wants = '' } = seen
-    setOtherTask(isUntouched ? { text: chat.task, isRefined: false, model } : { text, wants, isRefined: true, model }, of)
-    if (isUntouched) replaceTask({ task: text, wants }, of)
+    const { task, wants = '' } = formNow(of)
+    const refined = { task: seen.text, wants: seen.wants ?? '' }
+    // Each text keeps what it asks for. The one from before can be a refined one too.
+    if (task === chat.task) {
+      setOtherTask({ text: task, wants, isRefined: false, model }, of)
+      replaceTask(refined, of)
+    } else setOtherTask({ text: refined.task, wants: refined.wants, isRefined: true, model }, of)
   } else {
     if (seen) set(refining, { ...chat, state: seen.state })
     nextFollow = setTimeout(followRefiner, 3000)

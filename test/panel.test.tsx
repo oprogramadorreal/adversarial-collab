@@ -1381,6 +1381,15 @@ test('the question about the ending is only there for the text that the refiner 
   await press('Use refined')
   assert.ok(question() === ASKS_PLAN && isOff('Start'))
 
+  // Refined once more, the one from before can come back, with what that one asks for.
+  world.refined = { state: 'done', text: 'Do it.' }
+  await press('Refine prompt')
+  assert.ok(panel.valueOf(TEXT) === 'Do it.' && question() === '')
+  await press('Undo')
+  assert.ok(panel.valueOf(TEXT) === REFINED && question() === ASKS_PLAN && isOff('Start'))
+  await press('Use refined')
+  assert.ok(panel.valueOf(TEXT) === 'Do it.' && question() === '')
+
   // While somebody writes, the refined text waits, and so does its question.
   world.refined = undefined
   await press('Refine prompt')
