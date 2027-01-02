@@ -169,6 +169,19 @@ test('work on this branch gives clean prompts that never ask for a new branch or
   }
 })
 
+test('what the refiner takes out of a task is what the lead hears anyway, however it finishes', async () => {
+  const steps = ['create a branch', 'commit and push as you go', 'open a draft PR']
+  for (const step of steps) assert.ok(originalPrompt('refiner').includes(`"${step}"`), step)
+  const workspace = newProject()
+  const heard = async (goal) => {
+    const { lead } = await prompts({ lead: 'claude', goal, workspace, task: 'Fix it' })
+    return steps.filter((step) => lead.toLowerCase().includes(step.toLowerCase()))
+  }
+  assert.deepEqual(await heard('pr'), steps)
+  assert.deepEqual(await heard('current-branch'), ['commit and push as you go'])
+  assert.deepEqual(await heard('plan'), [])
+})
+
 test('a mistake in a prompt file is explained, not sent to an agent', () => {
   assert.throws(() => fill('Hi {{nmae}}', { name: 'x', task: 'y' }, 'prompts/lead.md'), /prompts\/lead\.md: \{\{nmae\}\} isn't one I know\. There are name, task\./)
   assert.throws(() => fill('{{#if a}}open', { a: true }, 'x'), /never closed/)

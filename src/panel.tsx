@@ -975,7 +975,7 @@ function RefineRow() {
         <IconButton size="sm" variant="ghost" icon="settings" label="Choose who refines it" onPress={() => update(isChoosingRefiner, (isOpen) => !isOpen)} />
         {other ? <Button size="sm" onPress={swapTasks}>{other.isRefined ? 'Use refined' : 'Undo'}</Button> : null}
       </Row>
-      {other ? <Text muted size="xs">{other.isRefined ? 'This is your own text.' : `Refined for ${other.model}.`}</Text> : null}
+      {other ? <Text muted size="xs">{other.isRefined ? 'This is your own text.' : `Refined for ${other.model}. Steps like "commit and push" come from what you choose under Finish with.`}</Text> : null}
       {read(isChoosingRefiner) ? (
         <Stack gap="xs">
           <RadioGroup label="Who refines it" orientation="horizontal" value={agent} options={optionsFor(read(available))} onChange={(value) => set(refiner, value as Agent)} />

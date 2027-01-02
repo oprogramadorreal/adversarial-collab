@@ -1273,7 +1273,7 @@ test('a refined prompt takes the place of the task, and both can come back', asy
   await lookAgain()
   assert.deepEqual(asked('collab.refined').at(-1)?.input, { sessionId: 'refiner-id', mark: 'tag' })
   assert.equal(panel.valueOf(TEXT), REFINED)
-  assert.ok(sees('Refined for Opus 5.6.'))
+  assert.ok(sees('Refined for Opus 5.6. Steps like "commit and push" come from what you choose under Finish with.'))
 
   await panel.type(TEXT, ' Mine.')
   await press('Undo')
@@ -1281,8 +1281,11 @@ test('a refined prompt takes the place of the task, and both can come back', asy
   assert.ok(sees('This is your own text.'))
   await press('Use refined')
   assert.equal(panel.valueOf(TEXT), `${REFINED} Mine.`, 'with what was changed in it')
+  // The refiner never hears how the task finishes, so it's fine to choose that now.
+  await panel.select({ label: 'Finish with' }, 'plan')
   await press('Start')
-  assert.equal(asked('collab.start')[0].input.task, `${REFINED} Mine.`)
+  assert.deepEqual([asked('collab.start')[0].input.task, asked('collab.start')[0].input.goal], [`${REFINED} Mine.`, 'plan'])
+  assert.equal(asked('collab.refine').length, 1)
   await press('New task')
   assert.ok(!panel.find({ role: 'button', text: 'Undo' }), 'the next task has nothing to undo')
   isClean()
