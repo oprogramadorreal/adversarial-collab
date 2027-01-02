@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "adversarial-collab",
   "name": "Adversarial Collab",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Claude Code, Codex and Antigravity check each other's work. One leads the task and one or two others try to break it, in open chat tabs, until they agree on the exact final commit.",
   "author": { "name": "oprogramadorreal", "url": "https://github.com/oprogramadorreal" },
   "repository": "https://github.com/oprogramadorreal/adversarial-collab",

@@ -153,6 +153,14 @@ describe('changing the queue', { concurrency: 6 }, () => {
     await assert.rejects(change(second, { task: 'Too late' }), /has started already, so it can't be changed any more/)
   })
 
+  test('the form of a task still knows what the refiner said about its text', async () => {
+    const { add, change } = await plans()
+    const second = await add({ task: 'Two', goal: 'plan', wants: 'plan' })
+    assert.equal(formOf(second).wants, 'plan')
+    await change(second, { task: 'Another two', goal: 'plan', wants: undefined })
+    assert.ok(!('wants' in formOf(second)))
+  })
+
   test('what does not go together is refused', async () => {
     const { first, add, change, approved } = await newQueue()
     const together = /Those choices don't go together after "The first thing"/

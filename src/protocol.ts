@@ -24,16 +24,16 @@ export type OwnSettings = { chosen: ChosenModels; texts: Partial<Record<Role, st
 /** `version` is another one when somebody changed what that task should do. */
 export type Before = { id: string; version: string; title: string; goal: string; branch: string | null }
 /** `after` and `version` are the task that the user saw as the one before. */
-export type QueueRequest = Choices & QueueChoices & OwnSettings & { workspaceId: string; runId?: string; after: string; version: string; task: string; ultracode: Seat[] }
+export type QueueRequest = Choices & QueueChoices & OwnSettings & { workspaceId: string; runId?: string; after: string; version: string; task: string; ultracode: Seat[]; wants?: Refined['wants'] }
 /** Here, they're the task that the start was chosen for. `after` is empty when it has to be chosen again. */
-export type QueuedForm = Choices & QueueChoices & OwnSettings & { after: string; version: string; task: string }
+export type QueuedForm = Choices & QueueChoices & OwnSettings & { after: string; version: string; task: string; wants?: Refined['wants'] }
 /** A line in the list of tasks. `note` says why a task in the queue is waiting. */
 export type TaskLine = { id: string; title: string; text: string; tone: Tone; isQueued: boolean; note: string | null; chats: string[] }
 
 /** The chat that refines a task, the tag around its answer, and what to call the model that the prompt is for. */
 export type Refiner = { sessionId: string; mark: string; model: string }
-/** `text` is the refined prompt when it's done, and what went wrong when it failed. */
-export type Refined = { state: 'working' | 'needs-user' | 'stopped' | 'done' | 'failed'; text: string }
+/** `text` is the refined prompt when it's done, and what went wrong when it failed. `wants` is the goal that it asks for, when that's clear and isn't a pull request. */
+export type Refined = { state: 'working' | 'needs-user' | 'stopped' | 'done' | 'failed'; text: string; wants?: 'current-branch' | 'plan' }
 
 export type Role = 'lead' | 'reviewer'
 /** `text` is what a person can edit, and `results` what each agent would get with the choices in the form. */
@@ -112,7 +112,7 @@ declare module 'orca' {
     /** What the reviewers wrote in a round that's over. */
     'collab.reviews': { input: { runId: string; number: number }; output: Review[] }
     /** Opens a chat that rewrites the task for the lead. Answers when the chat is open. */
-    'collab.refine': { input: { workspaceId: string; task: string; lead: Agent; agent: Agent; chosen?: ChosenModels }; output: Refiner }
+    'collab.refine': { input: { workspaceId: string; task: string; lead: Agent; agent: Agent } & Partial<OwnSettings>; output: Refiner }
     /** How far that chat is, right now. */
     'collab.refined': { input: { sessionId: string; mark: string }; output: Refined }
     /** Who can be chosen, with their models. Takes a second or two, because Orca asks all of them. */

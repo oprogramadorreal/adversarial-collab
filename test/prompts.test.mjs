@@ -169,6 +169,29 @@ test('work on this branch gives clean prompts that never ask for a new branch or
   }
 })
 
+test('what the refiner takes out of a task is what the lead hears anyway, however it finishes', async () => {
+  const steps = ['create a branch', 'commit and push as you go', 'open a draft PR']
+  for (const step of steps) assert.ok(originalPrompt('refiner').includes(`"${step}"`), step)
+  const workspace = newProject()
+  const heard = async (goal) => {
+    const { lead } = await prompts({ lead: 'claude', goal, workspace, task: 'Fix it' })
+    return steps.filter((step) => lead.toLowerCase().includes(step.toLowerCase()))
+  }
+  assert.deepEqual(await heard('pr'), steps)
+  assert.deepEqual(await heard('current-branch'), ['commit and push as you go'])
+  assert.deepEqual(await heard('plan'), [])
+})
+
+test('only a lead that can push is told to ask when the request wants another ending', async () => {
+  const rule = 'If my request asks for another way to finish than these instructions, stop before you change or push anything and ask me'
+  const [remote, local] = [newProject(), newProject({ remote: false })]
+  for (const [goal, workspace, times] of [['pr', remote, 1], ['current-branch', remote, 1], ['plan', remote, 0], ['pr', local, 0], ['current-branch', local, 0], ['current-branch', folderWith({ api: newProject({ remote: false }), web: newProject() }), 1], ['current-branch', folderWith({ api: newProject({ remote: false }) }), 0]]) {
+    const { lead, reviewers } = await prompts({ lead: 'claude', goal, workspace, task: 'Fix it' })
+    assert.equal(lead.split(rule).length - 1, times, `${goal} ${workspace}`)
+    for (const text of reviewers) assert.ok(!text.includes(rule))
+  }
+})
+
 test('a mistake in a prompt file is explained, not sent to an agent', () => {
   assert.throws(() => fill('Hi {{nmae}}', { name: 'x', task: 'y' }, 'prompts/lead.md'), /prompts\/lead\.md: \{\{nmae\}\} isn't one I know\. There are name, task\./)
   assert.throws(() => fill('{{#if a}}open', { a: true }, 'x'), /never closed/)

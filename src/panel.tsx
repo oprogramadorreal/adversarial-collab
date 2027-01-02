@@ -13,15 +13,20 @@ import type {
 
 /** The choice in a list that takes the choice back. */
 const DEFAULT = 'default'
-const EMPTY_FORM = { task: '', reviewers: '1', goal: 'pr' }
+/** `wants` is the goal that the task asks for, when the refiner said so and nobody has changed the text since. */
+type FormFields = { task: string; reviewers: string; goal: string; wants?: Wants }
+/** Empty and never undefined, because Orca wouldn't store that. */
+type Wants = NonNullable<Refined['wants']> | ''
+const EMPTY_FORM: FormFields = { task: '', reviewers: '1', goal: 'pr', wants: '' }
+const ENDINGS: Record<string, string> = { pr: 'A pull request', 'current-branch': 'Commits on this branch', plan: 'A plan only' }
 const optionsFor = (agents: Agent[]) => agents.map((agent) => ({ value: agent, label: AGENTS[agent] }))
 type Drafts = Partial<Record<Role, string>>
-type OtherTask = { text: string; isRefined: boolean; model: string }
+type OtherTask = { text: string; isRefined: boolean; model: string; wants?: Wants }
 /**
  * A task for the queue, while its form is open. What's chosen in there is only for this one, and changes nothing for
  * the others. `after` and `version` are the task that the start was chosen for.
  */
-type Queued = typeof EMPTY_FORM & QueueChoices & OwnSettings & { after: string; version: string; lead: Agent; drafts: Drafts; otherTask: OtherTask | null }
+type Queued = FormFields & QueueChoices & OwnSettings & { after: string; version: string; lead: Agent; drafts: Drafts; otherTask: OtherTask | null }
 const START: QueueChoices = { when: 'finished', from: 'default', merge: false, deleteBranch: false }
 
 // What's typed belongs to a workspace. Who leads is a habit, so it's remembered everywhere.
@@ -108,7 +113,7 @@ const own = (id = read(queueing)): Queued | undefined => (id ? read(queued)[id] 
 const changeOwn = (id: string, change: Partial<Queued>) => update(queued, (now) => ({ ...now, [id]: { ...now[id], ...change } }))
 
 const formNow = (id?: string) => own(id) ?? read(form)
-function changeForm(change: Partial<typeof EMPTY_FORM>, id = read(queueing)) {
+function changeForm(change: Partial<FormFields>, id = read(queueing)) {
   if (own(id)) changeOwn(id, change)
   else update(form, (now) => ({ ...now, ...change }))
 }
@@ -291,9 +296,13 @@ async function followRefiner() {
     set(refining, null)
     // What was written in the meantime stays, and the refined one is a press away.
     const { of = '' } = chat
-    const isUntouched = formNow(of).task === chat.task
-    setOtherTask({ text: isUntouched ? chat.task : seen.text, isRefined: !isUntouched, model }, of)
-    if (isUntouched) replaceTask(seen.text, of)
+    const { task, wants = '' } = formNow(of)
+    const refined = { task: seen.text, wants: seen.wants ?? '' }
+    // Each text keeps what it asks for. The one from before can be a refined one too.
+    if (task === chat.task) {
+      setOtherTask({ text: task, wants, isRefined: false, model }, of)
+      replaceTask(refined, of)
+    } else setOtherTask({ text: refined.task, wants: refined.wants, isRefined: true, model }, of)
   } else {
     if (seen) set(refining, { ...chat, state: seen.state })
     nextFollow = setTimeout(followRefiner, 3000)
@@ -445,8 +454,19 @@ async function replaceEdits(change: Change) {
   if (mine === visit) applyChange(change)
 }
 
-/** Nothing starts before it's clear which texts and which agents it starts with. */
-const isUndecided = () => read(isReplacing) || question() !== null
+/** What the text in the form asks for, when something else is chosen. A plan stays one, whatever the text says, because it changes nothing. */
+function otherEnding() {
+  const { goal, wants } = formNow()
+  return wants && goal !== 'plan' && goal !== wants ? wants : null
+}
+
+function chooseGoal(goal: string) {
+  changeForm({ goal })
+  refreshPrompts()
+}
+
+/** Nothing starts before it's clear which texts and which agents it starts with, and how it finishes. */
+const isUndecided = () => read(isReplacing) || question() !== null || otherEnding() !== null
 
 const without = <T extends object>(object: T, keys: string[]) => Object.fromEntries(Object.entries(object).filter(([key]) => !keys.includes(key))) as T
 
@@ -462,10 +482,10 @@ async function refine() {
   const agent = ifAvailable(read(refiner))
   const workspaceId = read(workspace)?.id ?? ''
   const of = read(queueing)
-  const ownModels = own() ? { chosen: own()!.chosen } : {}
+  const { chosen, texts } = own() ?? {}
   set(isOpeningRefiner, true)
   try {
-    const chat = await plugin.request('collab.refine', { workspaceId, task, lead: team().lead, agent, ...ownModels }, { timeoutMs: 120_000 })
+    const chat = await plugin.request('collab.refine', { workspaceId, task, lead: team().lead, agent, ...(chosen ? { chosen, texts } : {}) }, { timeoutMs: 120_000 })
     // The first tab in a plain folder makes it look like another place, until the next look.
     await look()
     if (read(workspace)?.id === workspaceId && (!of || own(of))) {
@@ -480,11 +500,11 @@ async function refine() {
 
 /** Neither of the two is lost, also when it was changed since. */
 function swapTasks() {
-  const { task } = formNow()
+  const { task, wants = '' } = formNow()
   const other = otherNow()
   if (!other) return
-  replaceTask(other.text)
-  setOtherTask(task.trim() ? { ...other, text: task, isRefined: !other.isRefined } : null)
+  replaceTask({ task: other.text, wants: other.wants ?? '' })
+  setOtherTask(task.trim() ? { ...other, text: task, wants, isRefined: !other.isRefined } : null)
 }
 
 /**
@@ -498,9 +518,9 @@ function taskFields() {
   return fields.length && fields.join('') === task ? fields : fieldsOf(task)
 }
 
-function replaceTask(task: string, id = read(queueing)) {
+function replaceTask(text: { task: string; wants: Wants }, id = read(queueing)) {
   if (id === read(queueing)) set(openFields, [])
-  changeForm({ task }, id)
+  changeForm(text, id)
 }
 
 function isTooLong(task: string) {
@@ -515,7 +535,8 @@ function write(index: number, text: string) {
   set(openFields, fields)
   // From an empty field on, it's another task.
   if (!formNow().task.trim()) setOtherTask(null)
-  changeForm({ task })
+  // Nobody has read the new text as a whole.
+  changeForm({ task, wants: '' })
 }
 
 const offeredBy = (agent: Agent) => read(models)[agent] ?? []
@@ -596,7 +617,7 @@ async function queue() {
   const task = own()
   const before = beforeNow()
   if (!task?.task.trim() || !before || isBusy() || isUndecided() || hasUnsaved()) return
-  const request = { ...choices(), ...queueSettings(task, before), task: task.task, ultracode: withUltracode(), ...(id === NEW ? {} : { runId: id }) }
+  const request = { ...choices(), ...queueSettings(task, before), task: task.task, ultracode: withUltracode(), ...(task.wants ? { wants: task.wants } : {}), ...(id === NEW ? {} : { runId: id }) }
   if (isTooLong(JSON.stringify(request))) return
   const isStillHere = () => read(workspace)?.id === request.workspaceId
   set(isStarting, true)
@@ -755,7 +776,7 @@ async function newTask({ id, retry: request, isFromQueue }: View) {
   // The form is empty after a start. If it isn't, the person has already changed the task.
   if (retry && !read(form).task.trim()) {
     const { task, goal, lead, reviewers: [A, B = team().B] } = retry
-    set(form, { task, goal, reviewers: String(retry.reviewers.length) })
+    set(form, { ...EMPTY_FORM, task, goal, reviewers: String(retry.reviewers.length) })
     seat(lead, { A, B })
     // It was about the team from before.
     set(asking, null)
@@ -810,7 +831,7 @@ async function changeQueued({ id }: View) {
   if (typeof found === 'string') return set(problem, found)
   const { reviewers, chosen, ...others } = found
   const [A, B = chosen.reviewers?.B ?? A] = reviewers
-  changeOwn(id, { ...others, reviewers: String(reviewers.length), chosen: { ...chosen, reviewers: { A, B } }, drafts: {}, otherTask: null })
+  changeOwn(id, { wants: '', ...others, reviewers: String(reviewers.length), chosen: { ...chosen, reviewers: { A, B } }, drafts: {}, otherTask: null })
   openForm(id)
 }
 
@@ -923,6 +944,22 @@ function Question({ about }: { about: keyof Team }) {
   )
 }
 
+/** Right below Finish with. Only the person knows which of the two they want. */
+function EndingQuestion() {
+  const asks = otherEnding()
+  if (!asks) return null
+  const now = ENDINGS[formNow().goal]
+  return (
+    <Callout tone="warning" title={`Your prompt asks for ${ENDINGS[asks].toLowerCase()}`}>
+      <Text>{`But "${now}" is selected here. If that's what you want, change your text so that it fits, because the agents get both.`}</Text>
+      <Row gap="sm" wrap>
+        <Button onPress={() => chooseGoal(asks)}>{`Choose "${ENDINGS[asks]}"`}</Button>
+        <Button onPress={() => changeForm({ wants: '' })}>My text already fits</Button>
+      </Row>
+    </Callout>
+  )
+}
+
 /** Who sits there, and what it starts with. It only offers who can sit there, so with one there's nothing to choose. */
 function SeatRow({ seat, agent, agents, name, who, label, note }: { seat: 'lead' | 'A' | 'B'; agent: Agent; agents: Agent[]; name: string; who: string; label: string; note?: string }) {
   const isChoice = agents.length > 1
@@ -948,6 +985,7 @@ function RefineRow() {
   const chat = refiningHere()
   const agent = ifAvailable(read(refiner))
   const other = otherNow()
+  const wants = otherEnding()
   if (chat || read(isOpeningRefiner)) {
     const name = AGENTS[chat?.agent ?? agent]
     return (
@@ -975,7 +1013,8 @@ function RefineRow() {
         <IconButton size="sm" variant="ghost" icon="settings" label="Choose who refines it" onPress={() => update(isChoosingRefiner, (isOpen) => !isOpen)} />
         {other ? <Button size="sm" onPress={swapTasks}>{other.isRefined ? 'Use refined' : 'Undo'}</Button> : null}
       </Row>
-      {other ? <Text muted size="xs">{other.isRefined ? 'This is your own text.' : `Refined for ${other.model}.`}</Text> : null}
+      {wants ? <Text tone="warning" size="xs">{`It asks for ${ENDINGS[wants].toLowerCase()}, and something else is selected under Finish with.`}</Text>
+        : other ? <Text muted size="xs">{other.isRefined ? 'This is your own text.' : `Refined for ${other.model}. Steps like "commit and push" come from what you choose under Finish with.`}</Text> : null}
       {read(isChoosingRefiner) ? (
         <Stack gap="xs">
           <RadioGroup label="Who refines it" orientation="horizontal" value={agent} options={optionsFor(read(available))} onChange={(value) => set(refiner, value as Agent)} />
@@ -1117,9 +1156,9 @@ function endingsFor(before: Before | null) {
     if (!isOnTop) update = ''
   }
   return [
-    { value: 'pr', label: 'A pull request', description: pullRequest },
-    { value: 'current-branch', label: 'Commits on this branch', description: `Pushed to ${place} before the review is over, if there's a remote.${update}` },
-    { value: 'plan', label: 'A plan only', description: 'Nothing in your project changes.' }
+    { value: 'pr', label: ENDINGS.pr, description: pullRequest },
+    { value: 'current-branch', label: ENDINGS['current-branch'], description: `Pushed to ${place} before the review is over, if there's a remote.${update}` },
+    { value: 'plan', label: ENDINGS.plan, description: 'Nothing in your project changes.' }
   ]
 }
 
@@ -1179,15 +1218,10 @@ function Form({ last }: { last: View | null }) {
         <RefineRow />
       </Stack>
       {queuedTask && before ? <StartOfQueued of={queuedTask} before={before} /> : null}
-      <RadioGroup
-        label="Finish with"
-        value={goal}
-        options={endingsFor(before)}
-        onChange={(value) => {
-          changeForm({ goal: value })
-          refreshPrompts()
-        }}
-      />
+      <Stack gap="xs">
+        <RadioGroup label="Finish with" value={goal} options={endingsFor(before)} onChange={chooseGoal} />
+        <EndingQuestion />
+      </Stack>
       <SeatRow seat="lead" agent={leader} agents={read(available)} name="Lead" who="the lead" label="Who leads" />
       <Stack gap="xs">
         <RadioGroup
@@ -1214,6 +1248,7 @@ function Form({ last }: { last: View | null }) {
         </Button>
         <Text muted size="xs">or Ctrl/⌘ Enter</Text>
       </Row>
+      {otherEnding() ? <Text size="sm">Answer the question under Finish with first.</Text> : null}
       {hasUnsaved() ? <Text size="sm">Save or cancel the text you're editing below first.</Text> : null}
       <Text muted size="xs">
         {isForQueue ? `When its turn comes, it opens ${isPair ? 'three' : 'two'} chat tabs here, behind the one you're in. The tabs of the other tasks stay open.`

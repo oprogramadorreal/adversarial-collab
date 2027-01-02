@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { assistant, fakeOrca, tools, user } from './helpers.mjs'
 import { chooseModel } from '../src/models.mjs'
+import { originalPrompt } from '../src/prompts.mjs'
 import { refine, refined } from '../src/refine.mjs'
+import { changePrompt, resetPrompts } from '../src/start.mjs'
 
 beforeEach(() => rmSync(join(homedir(), '.adversarial-collab', 'models.json'), { force: true }))
 
@@ -77,6 +79,54 @@ test('only what is between the tags comes back', async () => {
   assert.deepEqual(await after((mark) => [{ kind: 'tool', name: 'shell', shortened: true }, inTags(mark, 'Fix it.'), { kind: 'tool', name: 'shell', shortened: true }]), done('Fix it.'), 'long tool calls are not messages')
   // The question has the tags too.
   assert.equal((await after((mark) => [user(`Reply between ${inTags(mark, 'and')}`), 'Which answer?'])).state, 'stopped')
+})
+
+test('the refiner says how the task wants to finish, and only when that is clear', async () => {
+  const wants = async (below, text = 'Fix it.') => {
+    const { state, text: refinedText, ...more } = await after((mark) => [`${inTags(mark, text)}${below}`])
+    assert.deepEqual([state, refinedText], ['done', text], 'the prompt is there either way')
+    return more
+  }
+  // In its own words, so a change in there has to come here too.
+  const orca = newOrca()
+  await ask(orca)
+  const lines = orca.launched[0].prompt.match(/^Finish with: .+$/gm)
+  const answers = []
+  for (const line of lines) answers.push(await wants(`\n\n${line}`))
+  assert.deepEqual(answers, [{ wants: 'plan' }, { wants: 'current-branch' }, {}])
+  assert.deepEqual(await wants('\n**Finish with:** A plan only.\n\nI read the guide.'), { wants: 'plan' })
+  for (const [why, below, text] of [
+    ['nothing about it', '\n\nI read the guide.'],
+    ['something else', '\nFinish with: a pull request'],
+    ['more than one', '\nFinish with: a plan only\nFinish with: commits on this branch'],
+    ['in the middle of a sentence', '\nYou can choose Finish with: a plan only'],
+    ['only in the prompt itself', '', 'Show this line:\nFinish with: a plan only']
+  ]) assert.deepEqual(await wants(below, text), {}, why)
+})
+
+test('the usual steps stay in the task when the own text for the lead does not have them all', async () => {
+  const isToldToTakeThemOut = async (more) => {
+    const orca = newOrca()
+    await ask(orca, more)
+    const [{ prompt }] = orca.launched
+    assert.doesNotMatch(prompt, /\{\{/)
+    assert.notEqual(prompt.includes('take mine out where it says nothing more'), prompt.includes('Leave them out, unless I brought them up'))
+    return prompt.includes('take mine out where it says nothing more')
+  }
+  const needed = '{{task}} {{rules}} {{ask}} {{review}}'
+  try {
+    assert.equal(await isToldToTakeThemOut(), true)
+    changePrompt('lead', `${originalPrompt('lead')}\n\nAnswer in French.`)
+    assert.equal(await isToldToTakeThemOut(), true)
+    // A task in the queue can have another one of its own, or the original.
+    assert.equal(await isToldToTakeThemOut({ chosen: {}, texts: { lead: needed } }), false)
+    changePrompt('lead', `${needed} {{#if pull_request}}Open a PR.{{/if}}`)
+    assert.equal(await isToldToTakeThemOut(), false)
+    assert.equal(await isToldToTakeThemOut({ chosen: {}, texts: {} }), false)
+    assert.equal(await isToldToTakeThemOut({ chosen: {}, texts: { lead: null } }), true)
+  } finally {
+    resetPrompts(['lead'])
+  }
 })
 
 test('a text about these tags comes back whole', async () => {

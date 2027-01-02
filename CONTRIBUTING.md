@@ -21,7 +21,7 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 | What the agents hear about the task before theirs in the queue | [src/handover.mjs](src/handover.mjs) |
 | What a task in the queue can wait for and start from | [src/follow.mjs](src/follow.mjs) |
 
-In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files and, when the work stays on this branch, how to commit and push. Nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
+In a prompt, `{{name}}` puts in a value, and `{{#if name}} … {{else}} … {{/if}}` keeps a part only when it applies. The names are in `src/start.mjs` (for the refiner in `src/refine.mjs`), and so is what `{{rules}}` says about who may change files, when the lead has to ask first and, when the work stays on this branch, how to commit and push. Nobody can take that out of their own text. **See and edit the prompts** in the panel shows the result.
 
 The originals have to fit every team: any agent can lead, with one or two of the others as reviewers. `{{reviewer_a_agent}}` and `{{reviewer_b_agent}}` say who they are, and `{{lead_agent}}` who leads. `{{reviewer_agent}}` is all of them in the lead's text, and the one who reads it in the reviewers' text.
 
@@ -61,7 +61,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `collab.mjs` | The commands that the agents run: `start`, `ask`, `review`, `status` |
 | `src/start.mjs`, `src/prompts.mjs` | Opens the chats and fills in the prompts, the original ones or a person's own |
-| `src/refine.mjs` | Opens the chat that refines a prompt, and finds the new text in what it says |
+| `src/refine.mjs` | Opens the chat that refines a prompt, and finds the new text in what it says, and how that wants to finish |
 | `src/agents.mjs` | The agents this works with, and who can review whom. The panel and Node both use it |
 | `src/models.mjs` | Who reviews, and the model, effort and Ultracode chosen for each agent |
 | `src/ultracode.mjs` | Turns Ultracode on or off in a Claude Code chat, before it gets its task |
