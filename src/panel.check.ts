@@ -141,7 +141,7 @@ export default defineCheck({
   'the refiner stopped': refining({ 'collab.refined': { state: 'stopped', text: '' } }),
   'the refiner is gone': refining({ 'collab.refined': { state: 'failed', text: "The refiner's tab was closed before it finished." } }),
   'refined task': refining({ 'collab.refined': { state: 'done', text: 'Add a CSV export to the reports page.\n\nIt has every row that matches the current filters, not only the visible page.' } }),
-  'refined task that asks for another ending': refining({ 'collab.refined': { state: 'done', text: 'Write a plan for a CSV export on the reports page. Nothing in the project changes for now.', asks: 'plan' } }),
+  'refined task that asks for another ending': refining({ 'collab.refined': { state: 'done', text: 'Write a plan for a CSV export on the reports page. Nothing in the project changes for now.', wants: 'plan' } }),
   'long refined task': refining({ 'collab.refined': { state: 'done', text: 'Add a CSV export to the reports page. Keep the current filters.\n\n'.repeat(300) } }),
   'refined task next to newer text': {
     ...seeing(null),

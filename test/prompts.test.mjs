@@ -185,7 +185,7 @@ test('what the refiner takes out of a task is what the lead hears anyway, howeve
 test('only a lead that can push is told to ask when the request wants another ending', async () => {
   const rule = 'If my request asks for another way to finish than these instructions, stop before you change or push anything and ask me'
   const [remote, local] = [newProject(), newProject({ remote: false })]
-  for (const [goal, workspace, times] of [['pr', remote, 1], ['current-branch', remote, 1], ['plan', remote, 0], ['pr', local, 0], ['current-branch', local, 0]]) {
+  for (const [goal, workspace, times] of [['pr', remote, 1], ['current-branch', remote, 1], ['plan', remote, 0], ['pr', local, 0], ['current-branch', local, 0], ['current-branch', folderWith({ api: newProject({ remote: false }), web: newProject() }), 1], ['current-branch', folderWith({ api: newProject({ remote: false }) }), 0]]) {
     const { lead, reviewers } = await prompts({ lead: 'claude', goal, workspace, task: 'Fix it' })
     assert.equal(lead.split(rule).length - 1, times, `${goal} ${workspace}`)
     for (const text of reviewers) assert.ok(!text.includes(rule))

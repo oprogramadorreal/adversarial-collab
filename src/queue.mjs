@@ -106,9 +106,9 @@ export const settingsOf = ({ chosen, texts = {} }) => {
   return { chosen: chosen ?? now.chosen, texts: Object.fromEntries(Object.entries(now.texts).map(([role, text]) => [role, texts[role] === undefined ? text : textOf(role, texts[role])])) }
 }
 
-/** What the run keeps about the queue. `after` and `version` are the task that the user saw as the one before, and `withRemote` the repositories that had a remote then. */
+/** What the run keeps about the queue. `after` and `version` are the task that the user saw as the one before, and `withRemote` the repositories that had a remote then. `wants` is only for the form, when somebody changes this task. */
 async function queueFor(request, previous, { chosen, texts }) {
-  const { when, from, merge: isMergedForMe, deleteBranch: isDeleted, ultracode, workspace, after, version, goal } = request
+  const { when, from, merge: isMergedForMe, deleteBranch: isDeleted, ultracode, workspace, after, version, goal, wants } = request
   if (!previous) throw new Problem("There's no task here that this one could wait for. Start it as a new task.")
   const choices = { when, from, merge: Boolean(isMergedForMe), deleteBranch: Boolean(isDeleted) }
   const now = seenBefore(previous)
@@ -124,7 +124,7 @@ async function queueFor(request, previous, { chosen, texts }) {
   }
   const own = Object.fromEntries(Object.entries(texts).map(([role, { text, isOwn }]) => [role, isOwn ? text : null]))
   const withRemote = await onlyWithRemote(workspace, isRepo ? [''] : await reposIn(workspace))
-  return { after: previous.id, afterGoal: kindOf(previous.goal), afterVersion: now.version, ...choices, ultracode, settings: { chosen, texts: own }, withRemote, waiting: null }
+  return { after: previous.id, afterGoal: kindOf(previous.goal), afterVersion: now.version, ...choices, ultracode, settings: { chosen, texts: own }, wants, withRemote, waiting: null }
 }
 
 async function onlyWithRemote(folder, repos) {
@@ -221,9 +221,9 @@ async function findLostLead(id, orca) {
 /** A queued task as the form needs it, to change it. */
 export function formOf(id) {
   const run = refuseIfStarted(loadRun(id), 'changed')
-  const { task, goal, lead, reviewers, queue: { when, from, merge, deleteBranch, settings, afterVersion: version } } = run
+  const { task, goal, lead, reviewers, queue: { when, from, merge, deleteBranch, settings, wants, afterVersion: version } } = run
   const before = oneBefore(run)
-  return { after: before.previous && !whyChooseAgain(run, before) ? before.previous.id : '', version, task, goal, lead: lead.agent, reviewers: reviewers.map(({ agent }) => agent), when, from, merge, deleteBranch, ...settings }
+  return { after: before.previous && !whyChooseAgain(run, before) ? before.previous.id : '', version, task, goal, lead: lead.agent, reviewers: reviewers.map(({ agent }) => agent), when, from, merge, deleteBranch, ...settings, ...(wants && { wants }) }
 }
 
 /**

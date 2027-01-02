@@ -148,7 +148,7 @@ test('starting a task sends every choice, empties the form and shows the run', a
   ])
   assert.ok(!draws('Antigravity'), 'nobody hears about an agent that is not there')
   assert.ok(sees('Add a CSV export') && sees('Writing its own take'))
-  assert.deepEqual(panel.persisted.workspace.form, { task: '', reviewers: '1', goal: 'pr' })
+  assert.deepEqual(panel.persisted.workspace.form, { task: '', reviewers: '1', goal: 'pr', wants: '' })
   assert.equal(panel.persisted.plugin.lead, 'codex')
   isClean()
 })
@@ -1323,7 +1323,7 @@ async function refineIt(world: Parameters<typeof open>[0]) {
 }
 
 test('a refined prompt that asks for only a plan starts nothing else before the person has said so', async () => {
-  await refineIt({ refined: { ...done, asks: 'plan' } })
+  await refineIt({ refined: { ...done, wants: 'plan' } })
   assert.ok(question() === ASKS_PLAN && sees(/^But "A pull request" is selected here\./))
   assert.equal(panel.valueOf(ENDING), 'pr', 'nothing is switched on its own')
   assert.equal(isOff('Start'), true)
@@ -1334,15 +1334,19 @@ test('a refined prompt that asks for only a plan starts nothing else before the 
   // Whatever is chosen afterwards, it's about that.
   await panel.select(ENDING, 'current-branch')
   assert.ok(question() === ASKS_PLAN && sees(/^But "Commits on this branch" is selected here\./))
-  await press('Keep "Commits on this branch"')
-  assert.ok(question() === '')
+  assert.ok(sees(/^It asks for a plan only, and something else is selected/) && sees('Answer the question under Finish with first.'))
+  await press('My text already fits')
+  assert.ok(question() === '' && !sees(/^It asks for a plan only/) && !sees(/^Answer the question/))
+  await panel.select(ENDING, 'pr')
+  assert.ok(question() === '', 'the refiner was wrong about this text, and the person said so')
+  await panel.select(ENDING, 'current-branch')
   await press('Start')
   assert.deepEqual([asked('collab.start')[0].input.goal, asked('collab.start')[0].input.task], ['current-branch', REFINED])
   isClean()
 })
 
 test('an ending that was chosen before, or that fits, is not asked about', async () => {
-  const world: Parameters<typeof open>[0] = { refined: { ...done, asks: 'current-branch' } }
+  const world: Parameters<typeof open>[0] = { refined: { ...done, wants: 'current-branch' } }
   await open(world)
   await panel.select(ENDING, 'current-branch')
   await panel.type(TEXT, 'Fix it right here')
@@ -1356,7 +1360,7 @@ test('an ending that was chosen before, or that fits, is not asked about', async
 })
 
 test('the question about the ending is only there for the text that the refiner wrote', async () => {
-  const world: Parameters<typeof open>[0] = { refined: { ...done, asks: 'plan' } }
+  const world: Parameters<typeof open>[0] = { refined: { ...done, wants: 'plan' } }
   await refineIt(world)
   await press('Undo')
   assert.ok(question() === '' && !isOff('Start'), 'that one is the own text')
@@ -1370,11 +1374,18 @@ test('the question about the ending is only there for the text that the refiner 
   assert.ok(question() === '')
   assert.equal(panel.valueOf(TEXT), `${REFINED} And do it.`)
 
+  // An empty field has nothing to undo, but the refined text still asks for the same.
+  await press('Refine prompt')
+  await press('Undo')
+  await panel.type(TEXT, '', { replace: true })
+  await press('Use refined')
+  assert.ok(question() === ASKS_PLAN && isOff('Start'))
+
   // While somebody writes, the refined text waits, and so does its question.
   world.refined = undefined
   await press('Refine prompt')
   await panel.type(TEXT, ' Now.')
-  world.refined = { ...done, asks: 'plan' }
+  world.refined = { ...done, wants: 'plan' }
   await lookAgain()
   assert.ok(question() === '' && !isOff('Start'))
   await press('Use refined')
@@ -1921,7 +1932,7 @@ test('a task for the queue can be refined, for the model that will lead it', asy
   await panel.type(TEXT, 'A task')
   await panel.select(model('the lead'), 'haiku')
   await press('Refine prompt')
-  assert.deepEqual(lastAsked('collab.refine').chosen, { lead: { claude: { model: 'haiku', effort: '' } } })
+  assert.deepEqual([lastAsked('collab.refine').chosen, lastAsked('collab.refine').texts], [{ lead: { claude: { model: 'haiku', effort: '' } } }, {}])
   assert.equal(panel.valueOf(TEXT), 'A better task')
   await press('Undo')
   assert.equal(panel.valueOf(TEXT), 'A task')
@@ -1930,7 +1941,7 @@ test('a task for the queue can be refined, for the model that will lead it', asy
 })
 
 test('a task for the queue also waits for an answer about how it finishes', async () => {
-  await open({ run: running, last: before(), refined: { state: 'done', text: 'A better task', asks: 'plan' } })
+  await open({ run: running, last: before(), refined: { state: 'done', text: 'A better task', wants: 'plan' } })
   await press(QUEUE)
   await panel.type(TEXT, 'A task')
   await press('Refine prompt')
@@ -1946,7 +1957,21 @@ test('a task for the queue also waits for an answer about how it finishes', asyn
   assert.equal(asked('collab.queue').length, 0)
   await press('Choose "A plan only"')
   await press('Add to the queue')
-  assert.equal(asked('collab.queue')[0].input.goal, 'plan')
+  assert.deepEqual([asked('collab.queue')[0].input.goal, asked('collab.queue')[0].input.wants], ['plan', 'plan'])
+  isClean()
+})
+
+test('a task in the queue still knows what its text asks for when somebody changes how it finishes', async () => {
+  const form: QueuedForm = { after: running.id, version: '1', task: 'Write a plan', lead: 'claude', reviewers: ['codex'], goal: 'plan', when: 'finished', from: 'default', merge: false, deleteBranch: false, chosen: {}, texts: {}, wants: 'plan' }
+  await open({ run: inQueue('two', 'Two'), form, persisted: { workspace: { shown: 'two' } } })
+  await press('Edit')
+  assert.ok(question() === '' && !isOff('Save changes'))
+  await panel.select(ENDING, 'pr')
+  assert.ok(question() === ASKS_PLAN && isOff('Save changes'))
+  await panel.type(TEXT, ' and do it')
+  assert.ok(question() === '')
+  await press('Save changes')
+  assert.deepEqual([lastAsked('collab.queue').goal, lastAsked('collab.queue').wants], ['pr', undefined])
   isClean()
 })
 

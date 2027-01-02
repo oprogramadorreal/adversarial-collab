@@ -9,8 +9,11 @@ import { fillPrompt } from './prompts.mjs'
 import { textOf, titleOf } from './start.mjs'
 import { fitsInACommand } from './text.mjs'
 
-/** Opens the chat behind the others. `mark` is the tag around its answer, and `model` is who the prompt is for. A task for the queue has its own `chosen` models. */
-export async function refine({ task, lead, agent, workspace, chosen }, orca = realOrca) {
+/** How the lead's original says it. */
+const USUAL_STEPS = 'Create a branch, commit and push as you go, and open a draft PR'
+
+/** Opens the chat behind the others. `mark` is the tag around its answer, and `model` is who the prompt is for. A task for the queue has its own `chosen` models and `texts`. */
+export async function refine({ task, lead, agent, workspace, chosen, texts = {} }, orca = realOrca) {
   if (!task.trim()) throw new Problem('Write what you want done first.')
   if (![lead, agent].every((name) => Object.hasOwn(AGENTS, name))) throw new Problem("There's no such agent.")
   if (!(await orca.installedAgents()).includes(agent)) throw new Problem(`Orca can't find ${AGENTS[agent]} on this computer.`)
@@ -21,9 +24,8 @@ export async function refine({ task, lead, agent, workspace, chosen }, orca = re
   // A task can be about a tag like this one. Otherwise it's a plain one, because small models get others wrong.
   let mark = 'improved_prompt'
   for (let number = 2; task.toLowerCase().includes(mark); number++) mark = `improved_prompt_${number}`
-  // A person's own text for the lead can leave out how a task finishes. Then the usual steps stay in the task, or
-  // nobody would say them. In the queue, the lead always hears that.
-  const comeLater = Boolean(chosen) || /#if\s+pull_request\b/.test(textOf('lead').text)
+  // A person's own text for the lead can leave them out, or say something else. Then they stay in the task.
+  const comeLater = textOf('lead', texts.lead).text.includes(USUAL_STEPS)
   const prompt = fillPrompt('refiner', { task: task.trim(), lead_agent: AGENTS[lead], lead_model: leadModel, mark, steps_come_later: comeLater })
   if (!fitsInACommand(prompt)) throw new Problem('This is too long to refine. Make it shorter, or start it as it is.')
   const sessionId = await orca.launchChat({ agent, workspace, prompt, model, effort })
@@ -34,7 +36,7 @@ export async function refine({ task, lead, agent, workspace, chosen }, orca = re
 
 /**
  * What came of it so far, as { state, text }. The text is the refined prompt when it's `done`, and what went
- * wrong when it `failed`. `asks` is there when it asks for only a plan or for commits on this branch, as a goal.
+ * wrong when it `failed`. `wants` is there when it asks for only a plan or for commits on this branch, as a goal.
  * Without the tags it's something else, like a question or a message about a limit. Then it `stopped`, and what
  * the user writes in its tab can still bring the prompt.
  */
@@ -55,8 +57,8 @@ export async function refined({ sessionId, mark }, orca = realOrca) {
   const text = state === 'done' ? answerIn(said, mark) : ''
   if (!text) return chat ? { state: 'stopped', text: '' } : { state: 'failed', text: "The refiner's tab was closed before it finished." }
   if (!fitsInTheForm(text)) return { state: 'failed', text: "The refined prompt is too long for this form. It's in the refiner's tab." }
-  const asks = endingIn(said.at(-1).text, mark)
-  return { state: 'done', text, ...(asks && { asks }) }
+  const wants = endingIn(said.at(-1).text, mark)
+  return { state: 'done', text, ...(wants && { wants }) }
 }
 
 /**

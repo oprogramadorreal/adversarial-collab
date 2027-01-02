@@ -313,7 +313,7 @@ const rulesFor = (role, details, isOriginal) =>
   [details.before && [handover(role, details.goal, details.before), isOriginal && role === 'lead' ? '' : endingFor(role, details.goal)].filter(Boolean).join('\n'), limitsFor(role, details), role === 'lead' && canPush(details) && OTHER_ENDING].filter(Boolean).join('\n\n')
 
 /** A plan changes nothing. And without a remote, a request to push or to open a pull request is no reason to stop: the lead hears that there's nowhere to do it. */
-const canPush = ({ goal, project, repos }) => goal === 'pr' || (goal === 'current-branch' && Boolean(repos || project?.remote))
+const canPush = ({ goal, project, repos }) => goal === 'pr' || (goal === 'current-branch' && Object.values(repos ?? { project }).some((each) => each?.remote || each?.unclear))
 
 /** Which of the rules apply. Without a repository there's no branch to stay on yet. */
 function limitsFor(role, { goal, project, repos }) {
